@@ -172,7 +172,7 @@ function requestAccountId(args: JsonValue | undefined): string | undefined {
   const account = isJsonObject(first) ? first["account"] : undefined;
   const accountId = isJsonObject(account) ? account["accountId"] : undefined;
 
-  return isString(accountId) ? accountId : undefined;
+  return isString(accountId) && accountId.trim() ? accountId : undefined;
 }
 
 /** Reads the version from this package's own package.json, one level above both `src` and `dist`. */

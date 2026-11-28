@@ -548,7 +548,7 @@ it("social-sdk mcp validates against the caller's account on direct adapters", a
 
       const codes = array(data["issues"]).map((issue) => string(object(issue)["code"]));
       assert.ok(
-        !codes.includes(`${platform}.account`),
+        !codes.includes(`${platform}.account`) && !codes.includes("adapter.prepare_failed"),
         `${platform} tool ${id}: ${codes.join(", ")}`,
       );
     }
@@ -558,6 +558,7 @@ it("social-sdk mcp validates against the caller's account on direct adapters", a
 it("social-sdk mcp reports account IDs a direct adapter cannot be configured with as issues", async () => {
   const cases = [
     { platform: "facebook", accountId: " " },
+    { platform: "threads", accountId: " " },
     { platform: "linkedin", accountId: "urn:li:person:" },
   ] as const;
 
