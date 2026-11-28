@@ -332,7 +332,38 @@ async function runCommand(args: readonly string[], io: CliIO): Promise<number> {
   if (command === "mcp") {
     if (io.stdin === undefined) return finish(2, { error: "mcp requires a stdin stream." });
 
-    const toolkit = createSocialToolkit(createSocial({ backend: createDiagnosticAdapter(name) }), {
+    const adapter = createDiagnosticAdapter(name);
+    const posts = adapter.posts;
+
+    const declared = JSON.stringify(adapter.capabilities);
+
+    // Direct adapters accept only their own account, so bind each target's checks to its account
+    // when that account declares the same capabilities the session reports.
+    const accountPosts = (accountId: string) => {
+      if (!accountId.trim()) return undefined;
+
+      try {
+        const bound = createDiagnosticAdapter(name, accountId);
+
+        return JSON.stringify(bound.capabilities) === declared ? bound.posts : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+
+    const backend: SocialAdapter<unknown> =
+      posts === undefined
+        ? adapter
+        : {
+            ...adapter,
+            posts: {
+              ...posts,
+              prepareTarget: (target) =>
+                (accountPosts(target.account.accountId) ?? posts).prepareTarget(target),
+            },
+          };
+
+    const toolkit = createSocialToolkit(createSocial({ backend }), {
       writes: "preview",
       tools: offlineMcpTools,
       checks: () => [
