@@ -507,14 +507,14 @@ it("social-sdk mcp serves offline diagnostics over stdio without printing values
 
 it("social-sdk mcp validates against the caller's account on direct adapters", async () => {
   const cases = [
-    { platform: "pinterest", accountId: "1234567890" },
-    { platform: "facebook", accountId: "1234567890" },
-    { platform: "instagram", accountId: "1234567890" },
-    { platform: "threads", accountId: "1234567890" },
-    { platform: "linkedin", accountId: "urn:li:person:abc123" },
+    { platform: "pinterest", accountId: "1234567890", mismatch: "pinterest.account" },
+    { platform: "facebook", accountId: "1234567890", mismatch: "facebook.account" },
+    { platform: "instagram", accountId: "1234567890", mismatch: "instagram.account" },
+    { platform: "threads", accountId: "1234567890", mismatch: "adapter.prepare_failed" },
+    { platform: "linkedin", accountId: "urn:li:person:abc123", mismatch: "linkedin.author" },
   ] as const;
 
-  for (const { platform, accountId } of cases) {
+  for (const { platform, accountId, mismatch } of cases) {
     const request = {
       targets: [
         {
@@ -554,7 +554,7 @@ it("social-sdk mcp validates against the caller's account on direct adapters", a
 
       const codes = array(data["issues"]).map((issue) => string(object(issue)["code"]));
       assert.ok(
-        !codes.includes(`${platform}.account`) && !codes.includes("adapter.prepare_failed"),
+        !codes.includes(mismatch) && !codes.includes("adapter.prepare_failed"),
         `${platform} tool ${id}: ${codes.join(", ")}`,
       );
     }
