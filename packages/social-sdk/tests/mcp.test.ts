@@ -505,6 +505,56 @@ it("social-sdk mcp serves offline diagnostics over stdio without printing values
   assert.equal(noStdin, 2);
 });
 
+it("social-sdk mcp validates against the caller's account on direct adapters", async () => {
+  const platforms = ["pinterest", "facebook", "instagram", "threads"] as const;
+
+  for (const platform of platforms) {
+    const request = {
+      targets: [
+        {
+          account: {
+            kind: "connected-account",
+            version: 1,
+            backend: "default",
+            platform,
+            accountId: "1234567890",
+          },
+        },
+      ],
+      content: { text: "Hello from Social SDK" },
+    };
+
+    const output: string[] = [];
+
+    await runCli(["mcp", "--adapter", platform], {
+      env: {},
+      readInput: async () => "",
+      write: (text) => output.push(text),
+      stdin: lines(
+        `${JSON.stringify(rpc(1, "initialize", { protocolVersion: "2025-06-18" }))}\n`,
+        `${JSON.stringify(rpc(2, "tools/call", { name: "social_validate", arguments: { request } }))}\n`,
+        `${JSON.stringify(rpc(3, "tools/call", { name: "social_plan_publish", arguments: { request } }))}\n`,
+      ),
+    });
+
+    const byId = new Map(
+      output.map((line) => parsed(line)).map((message) => [message["id"], message]),
+    );
+
+    for (const id of [2, 3]) {
+      const data = object(
+        object(object(byId.get(id)?.["result"] ?? null)["structuredContent"])["data"],
+      );
+
+      const codes = array(data["issues"]).map((issue) => string(object(issue)["code"]));
+      assert.ok(
+        !codes.includes(`${platform}.account`),
+        `${platform} tool ${id}: ${codes.join(", ")}`,
+      );
+    }
+  }
+});
+
 it("transports reject limits that would stall or disable them", async () => {
   const server = createMcpServer(createSocialToolkit(createSocial({ backend: mockBackend() })));
 
