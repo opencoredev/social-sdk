@@ -342,8 +342,17 @@ async function runCommand(args: readonly string[], io: CliIO): Promise<number> {
   if (command === "mcp") {
     if (io.stdin === undefined) return finish(2, { error: "mcp requires a stdin stream." });
 
+    const diagnosticBackend = (accountId?: string) => {
+      try {
+        return createDiagnosticAdapter(name, accountId);
+      } catch {
+        // An ID the adapter cannot be configured with is reported by validation instead.
+        return createDiagnosticAdapter(name);
+      }
+    };
+
     const diagnosticToolkit = (accountId?: string) =>
-      createSocialToolkit(createSocial({ backend: createDiagnosticAdapter(name, accountId) }), {
+      createSocialToolkit(createSocial({ backend: diagnosticBackend(accountId) }), {
         writes: "preview",
         tools: offlineMcpTools,
         checks: () => [

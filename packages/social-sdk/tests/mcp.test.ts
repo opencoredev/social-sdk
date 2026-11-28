@@ -555,6 +555,56 @@ it("social-sdk mcp validates against the caller's account on direct adapters", a
   }
 });
 
+it("social-sdk mcp reports account IDs a direct adapter cannot be configured with as issues", async () => {
+  const cases = [
+    { platform: "facebook", accountId: " " },
+    { platform: "linkedin", accountId: "urn:li:person:" },
+  ] as const;
+
+  for (const { platform, accountId } of cases) {
+    const request = {
+      targets: [
+        {
+          account: {
+            kind: "connected-account",
+            version: 1,
+            backend: "default",
+            platform,
+            accountId,
+          },
+        },
+      ],
+      content: { text: "Hello from Social SDK" },
+    };
+
+    const output: string[] = [];
+
+    await runCli(["mcp", "--adapter", platform], {
+      env: {},
+      readInput: async () => "",
+      write: (text) => output.push(text),
+      stdin: lines(
+        `${JSON.stringify(rpc(1, "initialize", { protocolVersion: "2025-06-18" }))}\n`,
+        `${JSON.stringify(rpc(2, "tools/call", { name: "social_validate", arguments: { request } }))}\n`,
+        `${JSON.stringify(rpc(3, "tools/call", { name: "social_plan_publish", arguments: { request } }))}\n`,
+      ),
+    });
+
+    const byId = new Map(
+      output.map((line) => parsed(line)).map((message) => [message["id"], message]),
+    );
+
+    for (const id of [2, 3]) {
+      const data = object(
+        object(object(byId.get(id)?.["result"] ?? null)["structuredContent"])["data"],
+      );
+
+      assert.equal(data["ok"], false, `${platform} tool ${id}`);
+      assert.ok(array(data["issues"]).length > 0, `${platform} tool ${id}`);
+    }
+  }
+});
+
 it("transports reject limits that would stall or disable them", async () => {
   const server = createMcpServer(createSocialToolkit(createSocial({ backend: mockBackend() })));
 
