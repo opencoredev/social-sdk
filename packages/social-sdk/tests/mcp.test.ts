@@ -606,6 +606,52 @@ it("social-sdk mcp reports account IDs a direct adapter cannot be configured wit
   }
 });
 
+it("social-sdk mcp keeps one session toolkit across direct-adapter validations", async () => {
+  const request = {
+    targets: [
+      {
+        account: {
+          kind: "connected-account",
+          version: 1,
+          backend: "default",
+          platform: "threads",
+          accountId: "1234567890",
+        },
+      },
+    ],
+    content: { text: "Hello from Social SDK" },
+  };
+
+  const output: string[] = [];
+
+  await runCli(["mcp", "--adapter", "threads"], {
+    env: {},
+    readInput: async () => "",
+    write: (text) => output.push(text),
+    stdin: lines(
+      `${JSON.stringify(rpc(1, "initialize", { protocolVersion: "2025-06-18" }))}\n`,
+      `${JSON.stringify(rpc(2, "tools/call", { name: "social_validate", arguments: { request } }))}\n`,
+      `${JSON.stringify(rpc(3, "tools/call", { name: "social_doctor", arguments: {} }))}\n`,
+    ),
+  });
+
+  const byId = new Map(
+    output.map((line) => parsed(line)).map((message) => [message["id"], message]),
+  );
+
+  const validated = object(
+    object(object(byId.get(2)?.["result"] ?? null)["structuredContent"])["data"],
+  );
+
+  assert.equal(validated["ok"], true);
+
+  const report = object(
+    object(object(byId.get(3)?.["result"] ?? null)["structuredContent"])["data"],
+  );
+
+  assert.equal(object(report["limits"])["callsUsed"], 2);
+});
+
 it("transports reject limits that would stall or disable them", async () => {
   const server = createMcpServer(createSocialToolkit(createSocial({ backend: mockBackend() })));
 

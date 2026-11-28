@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createSocial } from "./core/client.js";
 import { definedFields } from "./core/fields.js";
-import type { JsonValue, SocialAdapter } from "./core/index.js";
+import type { SocialAdapter } from "./core/index.js";
 import { decodePublishRequest, PublishRequestInputError } from "./cli-request.js";
 import { parseJson } from "./transport/json.js";
 import { isJsonObject, isString } from "./transport/validation.js";
@@ -24,7 +24,7 @@ import { instagram } from "./platforms/instagram.js";
 import { linkedin } from "./platforms/linkedin.js";
 import { facebook } from "./platforms/facebook.js";
 import { pinterest } from "./platforms/pinterest.js";
-import { createSocialToolkit, type SocialToolkit, type SocialToolName } from "./ai/toolkit.js";
+import { createSocialToolkit, type SocialToolName } from "./ai/toolkit.js";
 import { createMcpServer } from "./mcp/server.js";
 import { serveMcpStdio } from "./mcp/stdio.js";
 import {
@@ -163,16 +163,6 @@ export function createDiagnosticAdapter(
         fetch: noNetwork,
       });
   }
-}
-
-function requestAccountId(args: JsonValue | undefined): string | undefined {
-  const request = isJsonObject(args) ? args["request"] : undefined;
-  const targets = isJsonObject(request) ? request["targets"] : undefined;
-  const first = Array.isArray(targets) ? targets[0] : undefined;
-  const account = isJsonObject(first) ? first["account"] : undefined;
-  const accountId = isJsonObject(account) ? account["accountId"] : undefined;
-
-  return isString(accountId) && accountId.trim() ? accountId : undefined;
 }
 
 /** Reads the version from this package's own package.json, one level above both `src` and `dist`. */
@@ -342,36 +332,45 @@ async function runCommand(args: readonly string[], io: CliIO): Promise<number> {
   if (command === "mcp") {
     if (io.stdin === undefined) return finish(2, { error: "mcp requires a stdin stream." });
 
-    const diagnosticBackend = (accountId?: string) => {
+    const adapter = createDiagnosticAdapter(name);
+    const posts = adapter.posts;
+
+    // Direct adapters accept only their own account, so bind each target's checks to its account.
+    const accountPosts = (accountId: string) => {
+      if (!accountId.trim()) return undefined;
+
       try {
-        return createDiagnosticAdapter(name, accountId);
+        return createDiagnosticAdapter(name, accountId).posts;
       } catch {
-        // An ID the adapter cannot be configured with is reported by validation instead.
-        return createDiagnosticAdapter(name);
+        return undefined;
       }
     };
 
-    const diagnosticToolkit = (accountId?: string) =>
-      createSocialToolkit(createSocial({ backend: diagnosticBackend(accountId) }), {
-        writes: "preview",
-        tools: offlineMcpTools,
-        checks: () => [
-          {
-            name: "environment",
-            ok: missing.length === 0,
-            detail: missing.length
-              ? `Missing on this machine: ${missing.join(", ")}. Values are never read or printed.`
-              : "Configuration names are present. Values were not read, printed or sent.",
-          },
-        ],
-      });
+    const backend: SocialAdapter<unknown> =
+      posts === undefined
+        ? adapter
+        : {
+            ...adapter,
+            posts: {
+              ...posts,
+              prepareTarget: (target) =>
+                (accountPosts(target.account.accountId) ?? posts).prepareTarget(target),
+            },
+          };
 
-    // Direct adapters accept only their own account, so bind each call to its first target's.
-    const toolkit: SocialToolkit = {
-      tools: diagnosticToolkit().tools,
-      call: (tool, args, callOptions) =>
-        diagnosticToolkit(requestAccountId(args)).call(tool, args, callOptions),
-    };
+    const toolkit = createSocialToolkit(createSocial({ backend }), {
+      writes: "preview",
+      tools: offlineMcpTools,
+      checks: () => [
+        {
+          name: "environment",
+          ok: missing.length === 0,
+          detail: missing.length
+            ? `Missing on this machine: ${missing.join(", ")}. Values are never read or printed.`
+            : "Configuration names are present. Values were not read, printed or sent.",
+        },
+      ],
+    });
 
     // Stdout carries protocol messages only from here on.
     await serveMcpStdio(
