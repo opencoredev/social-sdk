@@ -506,9 +506,15 @@ it("social-sdk mcp serves offline diagnostics over stdio without printing values
 });
 
 it("social-sdk mcp validates against the caller's account on direct adapters", async () => {
-  const platforms = ["pinterest", "facebook", "instagram", "threads"] as const;
+  const cases = [
+    { platform: "pinterest", accountId: "1234567890" },
+    { platform: "facebook", accountId: "1234567890" },
+    { platform: "instagram", accountId: "1234567890" },
+    { platform: "threads", accountId: "1234567890" },
+    { platform: "linkedin", accountId: "urn:li:person:abc123" },
+  ] as const;
 
-  for (const platform of platforms) {
+  for (const { platform, accountId } of cases) {
     const request = {
       targets: [
         {
@@ -517,7 +523,7 @@ it("social-sdk mcp validates against the caller's account on direct adapters", a
             version: 1,
             backend: "default",
             platform,
-            accountId: "1234567890",
+            accountId,
           },
         },
       ],
@@ -555,11 +561,12 @@ it("social-sdk mcp validates against the caller's account on direct adapters", a
   }
 });
 
-it("social-sdk mcp reports account IDs a direct adapter cannot be configured with as issues", async () => {
+it("social-sdk mcp reports account IDs the session adapter cannot check as issues", async () => {
   const cases = [
     { platform: "facebook", accountId: " " },
     { platform: "threads", accountId: " " },
     { platform: "linkedin", accountId: "urn:li:person:" },
+    { platform: "linkedin", accountId: "urn:li:organization:1234" },
   ] as const;
 
   for (const { platform, accountId } of cases) {

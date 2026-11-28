@@ -335,12 +335,17 @@ async function runCommand(args: readonly string[], io: CliIO): Promise<number> {
     const adapter = createDiagnosticAdapter(name);
     const posts = adapter.posts;
 
-    // Direct adapters accept only their own account, so bind each target's checks to its account.
+    const declared = JSON.stringify(adapter.capabilities);
+
+    // Direct adapters accept only their own account, so bind each target's checks to its account
+    // when that account declares the same capabilities the session reports.
     const accountPosts = (accountId: string) => {
       if (!accountId.trim()) return undefined;
 
       try {
-        return createDiagnosticAdapter(name, accountId).posts;
+        const bound = createDiagnosticAdapter(name, accountId);
+
+        return JSON.stringify(bound.capabilities) === declared ? bound.posts : undefined;
       } catch {
         return undefined;
       }
