@@ -590,10 +590,7 @@ export function managedOptionIssues(
     const media = target.content.media ?? [];
     const video = media.length === 1 && media[0]?.kind === "video";
 
-    if (
-      media.some((item) => item.kind === "video") &&
-      (media.length !== 1 || media[0]?.kind !== "video")
-    )
+    if (!video && media.some((item) => item.kind === "video"))
       fail("tiktok.media_mix", "Select one video or an image-only photo post.");
 
     if (media.length > 35)
