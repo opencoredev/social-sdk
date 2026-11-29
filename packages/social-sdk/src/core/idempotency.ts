@@ -1,3 +1,4 @@
+import { isObjectInput } from "./client-support.js";
 import { hex } from "./hex.js";
 import type { DeliveryOutcome, JsonValue } from "./types.js";
 
@@ -50,11 +51,6 @@ function isNumber<Value>(value: Value): value is Value & number {
   return typeof value === "number";
 }
 
-/** Arrays and plain or class objects; excludes bigints, symbols, and functions. */
-function isWalkableObject<Value>(value: Value): value is Value & object {
-  return typeof value === "object" && value !== null;
-}
-
 /**
  * Parses an arbitrary caller value into canonical JSON: object keys are sorted,
  * undefined properties are dropped, and values JSON cannot represent throw a TypeError.
@@ -70,7 +66,7 @@ function normalizeForJson<Payload>(value: Payload, seen: Set<object>): JsonValue
 
   if (value === undefined) return undefined;
 
-  if (!isWalkableObject(value)) throw new TypeError("Idempotency payload must be JSON-safe");
+  if (!isObjectInput(value)) throw new TypeError("Idempotency payload must be JSON-safe");
 
   if (Array.isArray(value)) {
     if (seen.has(value)) throw new TypeError("Idempotency payload must not contain cycles");
