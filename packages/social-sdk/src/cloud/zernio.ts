@@ -512,6 +512,17 @@ function zernioMediaFields(reader: OptionReader, target: PreparedPublishTarget):
   return fields;
 }
 
+/** The public HTTPS URL `value` names, normalized, or `undefined`. */
+function httpsHref(value: JsonValue | undefined): string | undefined {
+  if (!isString(value)) return undefined;
+
+  try {
+    return httpsUrl(value).href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** SRT or WebVTT tracks: 1 to 20, HTTPS URLs, each language once. */
 function subtitleTracks(value: JsonValue): JsonObject | undefined {
   if (!isJsonArray(value) || value.length < 1 || value.length > 20) return undefined;
@@ -522,17 +533,17 @@ function subtitleTracks(value: JsonValue): JsonObject | undefined {
   for (const entry of value) {
     const { url, language } = isJsonObject(entry) ? entry : {};
 
-    if (!isString(url) || !isString(language)) return undefined;
+    const href = httpsHref(url);
 
-    if (!/^[A-Za-z]{2}(-[A-Za-z0-9]{1,8})*$/.test(language) || languages.has(language))
+    if (
+      href === undefined ||
+      !isString(language) ||
+      !/^[A-Za-z]{2}(-[A-Za-z0-9]{1,8})*$/.test(language) ||
+      languages.has(language)
+    )
       return undefined;
 
-    try {
-      tracks.push({ url: httpsUrl(url).href, language });
-    } catch {
-      return undefined;
-    }
-
+    tracks.push({ url: href, language });
     languages.add(language);
   }
 
@@ -737,20 +748,11 @@ const discordEmbedKeys = ["title", "description", "url", "color", "image", "thum
 function discordEmbed(entry: JsonObject): JsonObject | undefined {
   const { title, description, url, color, image, thumbnail } = entry;
 
-  const imageUrl = (value: JsonValue | undefined) => {
-    if (value === undefined) return true;
-
-    if (!isJsonObject(value) || !isString(value["url"]) || Object.keys(value).length !== 1)
-      return false;
-
-    try {
-      httpsUrl(value["url"]);
-
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const imageUrl = (value: JsonValue | undefined) =>
+    value === undefined ||
+    (isJsonObject(value) &&
+      Object.keys(value).length === 1 &&
+      httpsHref(value["url"]) !== undefined);
 
   if (
     Object.keys(entry).some((key) => !discordEmbedKeys.includes(key)) ||
@@ -759,19 +761,10 @@ function discordEmbed(entry: JsonObject): JsonObject | undefined {
     (description !== undefined && (!isString(description) || description.length > 4096)) ||
     (color !== undefined && !integerIn(color, 0, 0xffffff)) ||
     !imageUrl(image) ||
-    !imageUrl(thumbnail)
+    !imageUrl(thumbnail) ||
+    (url !== undefined && httpsHref(url) === undefined)
   )
     return undefined;
-
-  if (url !== undefined) {
-    if (!isString(url)) return undefined;
-
-    try {
-      httpsUrl(url);
-    } catch {
-      return undefined;
-    }
-  }
 
   return entry;
 }
@@ -1176,9 +1169,10 @@ function facebookData(
     { min: 2, max: 10 },
     (entry) => {
       const { link, name, description } = entry;
+      const href = httpsHref(link);
 
       if (
-        !isString(link) ||
+        href === undefined ||
         Object.keys(entry).some((key) => !["link", "name", "description"].includes(key))
       )
         return undefined;
@@ -1186,11 +1180,7 @@ function facebookData(
       for (const value of [name, description])
         if (value !== undefined && (!isString(value) || value.length > 255)) return undefined;
 
-      try {
-        return { link: httpsUrl(link).href, ...definedFields({ name, description }) };
-      } catch {
-        return undefined;
-      }
+      return { link: href, ...definedFields({ name, description }) };
     },
     "carouselCards lists 2 to 10 cards with a public HTTPS link and optional name and description up to 255 characters.",
   );
