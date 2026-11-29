@@ -54,7 +54,14 @@ import {
   type ManagedOptions,
   type PublishFormats,
 } from "./common.js";
-import { planChecks } from "./plan-checks.js";
+import {
+  httpsOrigin,
+  isPublicHttps,
+  planChecks,
+  postRecordId,
+  reject,
+  withoutKeys,
+} from "./shared.js";
 
 /** Buffer publishes document assets to LinkedIn only. */
 const bufferFormats: PublishFormats = (platform) =>
@@ -151,22 +158,6 @@ interface BufferPlan {
   readonly thumbnailOffset?: number;
   /** User tags by image position. */
   readonly userTags: ReadonlyMap<number, readonly JsonObject[]>;
-}
-
-function withoutKeys(config: JsonObject, keys: readonly string[]): JsonObject {
-  return Object.fromEntries(Object.entries(config).filter(([key]) => !keys.includes(key)));
-}
-
-function isPublicHttps(value: JsonField): value is string {
-  if (!isString(value)) return false;
-
-  try {
-    httpsUrl(value);
-
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function isDateTime(value: JsonField): value is string {
@@ -1084,10 +1075,6 @@ function contentConfiguration(value: JsonValue): BufferContentConfiguration {
 
 const metricsSelection = ` metrics { type value unit name } metricsUpdatedAt `;
 
-const reject = (operation: string, message: string): never => {
-  throw new SocialError({ code: "invalid_input", operation, message });
-};
-
 function accountOf(ref: BufferPostRef): ConnectedAccountRef {
   return {
     kind: "connected-account",
@@ -1096,22 +1083,6 @@ function accountOf(ref: BufferPostRef): ConnectedAccountRef {
     platform: ref.platform,
     accountId: ref.accountId,
   };
-}
-
-function postRecordId(ref: BufferPostRef): string {
-  switch (ref.kind) {
-    case "delivery":
-      return ref.deliveryId;
-    case "scheduled-job":
-      return ref.jobId;
-    case "backend-post":
-      return ref.recordId;
-    default: {
-      const exhaustive: never = ref;
-
-      return exhaustive;
-    }
-  }
 }
 
 function isBufferId(value: JsonField): value is string {
@@ -1124,24 +1095,12 @@ function bufferId(value: string, operation: string, label: string): string {
   return value;
 }
 
-function originUrl(value: string, operation: string): URL {
-  let url: URL | undefined;
-
-  try {
-    url = new URL(value);
-  } catch {
-    url = undefined;
-  }
-
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
-    throw new SocialError({
-      code: "invalid_config",
-      operation,
-      message: "Configure the Buffer redirect URI as an HTTPS URL without credentials.",
-    });
-
-  return url;
-}
+const originUrl = (value: string, operation: string) =>
+  httpsOrigin(
+    value,
+    operation,
+    "Configure the Buffer redirect URI as an HTTPS URL without credentials.",
+  );
 
 /** Token endpoint statuses that reject the request outright. */
 const tokenRejections = new Map<number | undefined, readonly [SocialErrorCode, string]>([
