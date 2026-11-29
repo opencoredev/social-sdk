@@ -16,7 +16,7 @@ const testsDir = "packages/social-sdk/tests";
 
 const srcDir = "packages/social-sdk/src";
 
-const failureMarker = "property failed on run";
+const failureMarker = "AssertionError: property failed on run";
 
 const decoder = new TextDecoder();
 
@@ -56,13 +56,31 @@ function runTest(checkout: string, name: string) {
 
   const out = decoder.decode(result.stdout) + decoder.decode(result.stderr);
   const count = (pattern: RegExp) => Number(pattern.exec(out)?.[1] ?? "0");
+  let segment: string[] = [];
+  let failures = 0;
+  let unexplained = 0;
+
+  for (const line of out.split("\n")) {
+    if (!/^\((pass|fail|skip|todo)\) /.test(line)) {
+      segment.push(line);
+      continue;
+    }
+
+    if (line.startsWith("(fail)")) {
+      failures += 1;
+
+      if (!segment.some((previous) => previous.startsWith(failureMarker))) unexplained += 1;
+    }
+
+    segment = [];
+  }
 
   return {
     exitCode: result.exitCode,
     passed: count(/^\s*(\d+) pass/m),
     failed: count(/^\s*(\d+) fail/m),
     errors: count(/^\s*(\d+) errors?/m),
-    propertyFailure: out.includes(failureMarker),
+    propertyFailure: failures > 0 && unexplained === 0,
   };
 }
 
@@ -74,8 +92,10 @@ function changesByFile(patch: string) {
     const header = /^diff --git a\/\S+ b\/(\S+)$/.exec(line);
 
     if (header !== null) {
-      current = { added: [], removed: [] };
-      files.set(header[1] ?? "", current);
+      const path = header[1] ?? "";
+
+      current = files.get(path) ?? { added: [], removed: [] };
+      files.set(path, current);
       continue;
     }
 
