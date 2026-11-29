@@ -1,5 +1,5 @@
 import { defineAdapter, type SocialAdapter } from "../core/adapter.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode } from "../core/errors.js";
 import type {
   AccountRecord,
   FacebookAudienceTargeting,
@@ -1737,11 +1737,7 @@ export interface FacebookCommentBody {
  */
 export function facebookMention(ids: readonly [string, ...string[]]): string {
   if (!ids.every((id) => numericId.test(id)))
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "facebook.mention",
-      message: "Mention IDs must be numeric Page-scoped IDs.",
-    });
+    fail("facebook.mention", "Mention IDs must be numeric Page-scoped IDs.");
 
   return `@[${ids.join(",")}]`;
 }
@@ -1813,8 +1809,18 @@ export interface FacebookPageGrant {
   readonly canPublish: boolean;
 }
 
-function fail(operation: string, message: string): never {
-  throw new SocialError({ code: "invalid_input", operation, message });
+function fail(operation: string, message: string, code: SocialErrorCode = "invalid_input"): never {
+  throw new SocialError({ code, operation, message });
+}
+
+/** A dispatched write whose answer cannot confirm it: reconcile instead of repeating it. */
+function uncertain(operation: string, message: string): never {
+  throw new SocialError({
+    code: "ambiguous_outcome",
+    operation,
+    message,
+    retryDisposition: { kind: "reconcile-first" },
+  });
 }
 
 function pageLimit(limit: number | undefined, operation: string, max = 100): number {
@@ -1861,11 +1867,11 @@ function withAppSecretProof(
   if (appSecret === undefined) return graphRequest;
 
   if (!appSecret.trim())
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
-      message: "The Facebook app secret for appsecret_proof is empty.",
-    });
+    fail(
+      "createAdapter",
+      "The Facebook app secret for appsecret_proof is empty.",
+      "invalid_config",
+    );
 
   let proof: Promise<string> | undefined;
 
@@ -2224,11 +2230,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   const pageId = options.auth.pageId;
 
   if (!pageId.trim())
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
-      message: "Configure the Facebook Page ID that the Page access token belongs to.",
-    });
+    fail(
+      "createAdapter",
+      "Configure the Facebook Page ID that the Page access token belongs to.",
+      "invalid_config",
+    );
 
   const http = {
     apiKey: options.auth.accessToken,
@@ -2292,11 +2298,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       ref.platform !== "facebook" ||
       ref.accountId !== pageId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "facebook",
-        message: "Account reference does not match this Facebook Page authorization.",
-      });
+      fail(
+        "facebook",
+        "Account reference does not match this Facebook Page authorization.",
+        "unauthorized",
+      );
   };
 
   /** Run a native method after checking that its input account is the configured Page. */
@@ -2323,12 +2329,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   const writeObject = (value: JsonField, operation: string): JsonObject => {
     if (isJsonObject(value)) return value;
 
-    throw new SocialError({
-      code: "ambiguous_outcome",
+    uncertain(
       operation,
-      message: "Facebook returned an unreadable answer to the write. Reconcile before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+      "Facebook returned an unreadable answer to the write. Reconcile before retrying.",
+    );
   };
 
   /** Read the ID a write returned; without it the write is uncertain, not failed. */
@@ -2337,12 +2341,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     if (isString(id) && id.length > 0) return id;
 
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation,
-      message: `Facebook returned no ${key} for the write. Reconcile before retrying.`,
-      retryDisposition: { kind: "reconcile-first" },
-    });
+    uncertain(operation, `Facebook returned no ${key} for the write. Reconcile before retrying.`);
   };
 
   /**
@@ -2357,13 +2356,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     result[key] === undefined ? undefined : writeId(result, key, operation);
 
   const confirmSuccess = (value: JsonField, operation: string, message: string): void => {
-    if (!isJsonObject(value) || value["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message,
-        retryDisposition: { kind: "reconcile-first" },
-      });
+    if (!isJsonObject(value) || value["success"] !== true) uncertain(operation, message);
   };
 
   const deleteObject = async (
@@ -2412,12 +2405,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     const at = scheduledTimeMs(node["scheduled_publish_time"]);
 
     if (!unpublished || at === undefined || at <= clock().getTime())
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.cancelScheduled",
-        message:
-          "Only an unpublished Facebook post or video with a future publish time can be cancelled. Reconcile a due or published item.",
-      });
+      fail(
+        "posts.cancelScheduled",
+        "Only an unpublished Facebook post or video with a future publish time can be cancelled. Reconcile a due or published item.",
+      );
   };
 
   const scheduleSeconds = (at: string) => String(Math.floor(Date.parse(at) / 1000));
@@ -2725,11 +2716,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     const parsed = isString(value) && /^\d+$/.test(value) ? Number(value) : value;
 
     if (!isFiniteNumber(parsed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > size)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "facebook.videos.upload",
-        message: "Facebook returned an upload offset outside the file.",
-      });
+      fail(
+        "facebook.videos.upload",
+        "Facebook returned an upload offset outside the file.",
+        "upstream_failure",
+      );
 
     return parsed;
   };
@@ -2778,25 +2769,20 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         // A transfer answer that does not move the offset forward is malformed: the chunk may
         // or may not have landed, so the upload is uncertain rather than failed.
         if (next <= start)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "facebook.videos.upload",
-            message: "Facebook did not advance the chunked video upload. Reconcile it.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(
+            "facebook.videos.upload",
+            "Facebook did not advance the chunked video upload. Reconcile it.",
+          );
 
         start = next;
         end = byteOffset(moved["end_offset"], blob.size);
       }
 
       if (start !== blob.size)
-        throw new SocialError({
-          code: "ambiguous_outcome",
-          operation: "facebook.videos.upload",
-          message:
-            "Facebook ended the chunked upload before receiving the whole file. Reconcile it.",
-          retryDisposition: { kind: "reconcile-first" },
-        });
+        uncertain(
+          "facebook.videos.upload",
+          "Facebook ended the chunked upload before receiving the whole file. Reconcile it.",
+        );
 
       confirmSuccess(
         await videoRequest(
@@ -2884,12 +2870,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     // The start phase already created the container, so an unusable upload URL is a malformed
     // answer to a dispatched write: the caller reconciles the container rather than retrying.
     if (uploadUrl?.protocol !== "https:" || uploadUrl.hostname !== "rupload.facebook.com")
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Facebook returned no usable rupload.facebook.com upload URL. Reconcile it.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Facebook returned no usable rupload.facebook.com upload URL. Reconcile it.",
+      );
 
     confirmSuccess(
       await ruploadRequest(uploadUrl.pathname, context, upload.body, {}, "POST", upload.headers),
@@ -3772,12 +3756,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     if (result["id"] !== id && result["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Facebook did not confirm the live video update. Read it before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Facebook did not confirm the live video update. Read it before retrying.",
+      );
   });
 
   const liveFields = [
@@ -3994,12 +3976,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     if (result["id"] !== id && result["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: "facebook.live.end",
-        message: "Facebook did not confirm that the live video ended. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(
+        "facebook.live.end",
+        "Facebook did not confirm that the live video ended. Reconcile before retrying.",
+      );
   });
 
   const updatePost: FacebookNative["updatePost"] = authorized(async (input) => {
@@ -4310,12 +4290,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     if (result[input.userId] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message: "Facebook did not confirm the block. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(operation, "Facebook did not confirm the block. Reconcile before retrying.");
   });
 
   const listBlockedUsers: FacebookNative["listBlockedUsers"] = async (input) =>
@@ -4613,12 +4588,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     const messageId = optionalString(result?.["message_id"]);
 
     if (result === undefined || messageId === undefined || messageId.length === 0)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message: "Facebook returned no message ID. Reconcile before sending again.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(operation, "Facebook returned no message ID. Reconcile before sending again.");
 
     return {
       messageId,
@@ -4784,12 +4754,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     // The Send API answers a sender action with the recipient's ID.
     // https://developers.facebook.com/docs/messenger-platform/send-messages/sender-actions
     if (result["recipient_id"] !== recipient.id)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Facebook did not confirm the sender action. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Facebook did not confirm the sender action. Reconcile before retrying.",
+      );
 
     return { recipientId: recipient.id };
   });
@@ -4999,11 +4967,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       const edge = result["messages"];
 
       if (!isJsonObject(edge))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "messages.read",
-          message: "Facebook returned no messages for the conversation.",
-        });
+        fail(
+          "messages.read",
+          "Facebook returned no messages for the conversation.",
+          "upstream_failure",
+        );
 
       return {
         items: array(edge["data"]).map((entry) => {
@@ -5207,12 +5175,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   /** Messenger Profile writes answer `{ result: "success" }` rather than `{ success: true }`. */
   const confirmResult = (value: JsonField, operation: string, message: string): void => {
     if (!isJsonObject(value) || (value["result"] !== "success" && value["success"] !== true))
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message,
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(operation, message);
   };
 
   const getMessengerProfile: FacebookNative["getMessengerProfile"] = authorized(async (input) => {
@@ -5722,11 +5685,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     if (result["id"] !== pageId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
-        message: "Facebook returned a Page different from the configured Page.",
-      });
+      fail(
+        "accounts.read",
+        "Facebook returned a Page different from the configured Page.",
+        "unauthorized",
+      );
 
     const handle = optionalString(result["username"]);
 
@@ -6277,11 +6240,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         );
 
         if (result["id"] !== pageId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "analytics.account.read",
-            message: "Facebook returned metrics for a different Page.",
-          });
+          fail(
+            "analytics.account.read",
+            "Facebook returned metrics for a different Page.",
+            "unauthorized",
+          );
 
         const metrics = (["followers_count", "fan_count"] as const).flatMap((name) => {
           const value = optionalNumber(result[name]);
