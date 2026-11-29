@@ -54,9 +54,8 @@ import {
 const socialError = (
   code: SocialErrorCode,
   operation: string,
-  message: string,
-  extra?: Omit<SocialErrorOptions, "code" | "operation" | "message">,
-) => new SocialError({ code, operation, message, ...extra });
+  details: Omit<SocialErrorOptions, "code" | "operation">,
+) => new SocialError({ code, operation, ...details });
 
 export interface TikTokOptions {
   readonly auth: { readonly accessToken: string; readonly openId: string };
@@ -314,7 +313,9 @@ export function tiktokEmbedPlayerUrl(
   options: TikTokEmbedPlayerOptions = {},
 ): string {
   if (!/^\d{1,32}$/.test(postId))
-    throw socialError("invalid_input", "tiktok.embedPlayer", "TikTok post IDs are decimal digits.");
+    throw socialError("invalid_input", "tiktok.embedPlayer", {
+      message: "TikTok post IDs are decimal digits.",
+    });
 
   const url = new URL(`https://www.tiktok.com/player/v1/${postId}`);
 
@@ -343,11 +344,9 @@ export function tiktokPlayerMessage(command: TikTokPlayerCommand): JsonObject {
       command.value < 0 ||
       (command.type === "navigateTo" && !Number.isSafeInteger(command.value)))
   )
-    throw socialError(
-      "invalid_input",
-      "tiktok.embedPlayer",
-      "TikTok player seek and navigation values must be nonnegative numbers.",
-    );
+    throw socialError("invalid_input", "tiktok.embedPlayer", {
+      message: "TikTok player seek and navigation values must be nonnegative numbers.",
+    });
 
   return "value" in command
     ? { type: command.type, value: command.value, "x-tiktok-player": true }
@@ -482,20 +481,16 @@ export function tiktok(
   options: TikTokOptions,
 ): import("../core/adapter.js").SocialAdapter<TikTokNative> {
   if (!options.auth.accessToken.trim())
-    throw socialError(
-      "invalid_config",
-      "createAdapter",
-      "Configure the selected provider's server-side API key.",
-    );
+    throw socialError("invalid_config", "createAdapter", {
+      message: "Configure the selected provider's server-side API key.",
+    });
 
   const chunkBytes = options.uploadChunkBytes ?? tiktokDefaultChunkBytes;
 
   if (!isTikTokChunkBytes(chunkBytes))
-    throw socialError(
-      "invalid_config",
-      "createAdapter",
-      "TikTok uploadChunkBytes must be an integer from 5 MiB through 64 MiB.",
-    );
+    throw socialError("invalid_config", "createAdapter", {
+      message: "TikTok uploadChunkBytes must be an integer from 5 MiB through 64 MiB.",
+    });
 
   const request: ReturnType<typeof managedHttp> = async (...args) => {
     let upstreamCode: string | undefined;
@@ -527,12 +522,10 @@ export function tiktok(
       const envelope = isJsonObject(result) ? result["error"] : undefined;
 
       if (isJsonObject(envelope) && envelope["code"] === "rate_limit_exceeded")
-        throw socialError(
-          "rate_limited",
-          "tiktok",
-          "TikTok rejected the operation because its rate limit was exceeded.",
-          { upstreamCode: "rate_limit_exceeded" },
-        );
+        throw socialError("rate_limited", "tiktok", {
+          message: "TikTok rejected the operation because its rate limit was exceeded.",
+          upstreamCode: "rate_limit_exceeded",
+        });
 
       return result;
     } catch (error) {
@@ -572,11 +565,9 @@ export function tiktok(
       ref.platform !== "tiktok" ||
       ref.accountId !== options.auth.openId
     )
-      throw socialError(
-        "unauthorized",
-        "tiktok",
-        "Account reference does not belong to this TikTok authorization.",
-      );
+      throw socialError("unauthorized", "tiktok", {
+        message: "Account reference does not belong to this TikTok authorization.",
+      });
   };
 
   const checked = (value: JsonField): JsonObject => {
@@ -660,11 +651,9 @@ export function tiktok(
     const id = Number(requestId);
 
     if (!/^[1-9]\d*$/.test(requestId) || !Number.isSafeInteger(id))
-      throw socialError(
-        "invalid_input",
-        "native",
-        "TikTok data request IDs must be positive decimal integers.",
-      );
+      throw socialError("invalid_input", "native", {
+        message: "TikTok data request IDs must be positive decimal integers.",
+      });
 
     return id;
   };
@@ -706,11 +695,9 @@ export function tiktok(
     authorize(input.account, input.context);
 
     if (input.fields.some((field) => !isTikTokUserInfoField(field)))
-      throw socialError(
-        "invalid_input",
-        input.operation,
-        "Request only fields that TikTok documents for /v2/user/info/.",
-      );
+      throw socialError("invalid_input", input.operation, {
+        message: "Request only fields that TikTok documents for /v2/user/info/.",
+      });
 
     const fields = [...new Set(["open_id", ...input.fields])];
 
@@ -721,7 +708,9 @@ export function tiktok(
     const user = object(response["user"]);
 
     if (user["open_id"] !== input.account.accountId)
-      throw socialError("unauthorized", input.operation, "TikTok creator identity mismatch.");
+      throw socialError("unauthorized", input.operation, {
+        message: "TikTok creator identity mismatch.",
+      });
 
     return publicFields(user, fields);
   };
@@ -1086,11 +1075,9 @@ export function tiktok(
         const user = object(response["user"]);
 
         if (user["open_id"] !== options.auth.openId)
-          throw socialError(
-            "unauthorized",
-            "accounts.read",
-            "TikTok returned a different authorized creator.",
-          );
+          throw socialError("unauthorized", "accounts.read", {
+            message: "TikTok returned a different authorized creator.",
+          });
 
         return {
           items: [
@@ -1118,7 +1105,9 @@ export function tiktok(
         const user = object(response["user"]);
 
         if (user["open_id"] !== account.accountId)
-          throw socialError("unauthorized", "accounts.read", "TikTok creator identity mismatch.");
+          throw socialError("unauthorized", "accounts.read", {
+            message: "TikTok creator identity mismatch.",
+          });
 
         return {
           ref: account,
@@ -1134,11 +1123,9 @@ export function tiktok(
           input.handle !== undefined ||
           (input.profileId !== undefined && input.profileId !== account.accountId)
         )
-          throw socialError(
-            "unauthorized",
-            "profiles.read",
-            "TikTok profile reads are limited to the authorized creator.",
-          );
+          throw socialError("unauthorized", "profiles.read", {
+            message: "TikTok profile reads are limited to the authorized creator.",
+          });
 
         const user = await userInfo({
           account,
@@ -1185,11 +1172,9 @@ export function tiktok(
           .find((video) => video["id"] === ref.postId);
 
         if (!row)
-          throw socialError(
-            "upstream_failure",
-            "posts.read",
-            "TikTok video was not found for this authorization.",
-          );
+          throw socialError("upstream_failure", "posts.read", {
+            message: "TikTok video was not found for this authorization.",
+          });
 
         return publicFields(row, videoFields);
       },
@@ -1210,11 +1195,9 @@ export function tiktok(
           cursor < 0 ||
           input.cursor === ""
         )
-          throw socialError(
-            "invalid_input",
-            "posts.read",
-            "TikTok requires a nonnegative cursor and page size from 1 to 20.",
-          );
+          throw socialError("invalid_input", "posts.read", {
+            message: "TikTok requires a nonnegative cursor and page size from 1 to 20.",
+          });
 
         const result = data(
           await request(
@@ -1250,11 +1233,9 @@ export function tiktok(
         const draft = config["draft"] === true;
 
         if (!draft && config["brandedContent"] === true && config["privacy"] === "SELF_ONLY")
-          throw socialError(
-            "invalid_input",
-            "posts.publish",
-            "TikTok branded content cannot use private visibility.",
-          );
+          throw socialError("invalid_input", "posts.publish", {
+            message: "TikTok branded content cannot use private visibility.",
+          });
 
         const media = target.content.media ?? [];
         const first = media[0];
@@ -1268,26 +1249,26 @@ export function tiktok(
               : undefined;
 
           if (resolved?.kind !== "valid")
-            throw socialError(
-              "invalid_input",
-              "posts.publish",
-              resolved?.message ??
+            throw socialError("invalid_input", "posts.publish", {
+              message:
+                resolved?.message ??
                 "TikTok photos use PULL_FROM_URL. Stage local photos to a verified origin first.",
-            );
+            });
           local = resolved.video;
         } else if (!first || media.some((item) => item.source.kind !== "https-url"))
-          throw socialError("invalid_input", "posts.publish", "Verified media URL required.");
+          throw socialError("invalid_input", "posts.publish", {
+            message: "Verified media URL required.",
+          });
 
         const latest = draft ? undefined : await creatorInfo(target.account, context);
 
         const privacy = config["privacy"];
 
         if (latest && (privacy === undefined || !array(latest["privacyLevels"]).includes(privacy)))
-          throw socialError(
-            "invalid_input",
-            "posts.publish",
-            "Creator privacy choices changed. Refresh the preview and ask the creator to select again.",
-          );
+          throw socialError("invalid_input", "posts.publish", {
+            message:
+              "Creator privacy choices changed. Refresh the preview and ask the creator to select again.",
+          });
 
         for (const [remote, choice] of [
           ["commentDisabled", "disableComments"],
@@ -1302,11 +1283,10 @@ export function tiktok(
             latest[remote] === true &&
             config[choice] !== true
           )
-            throw socialError(
-              "invalid_input",
-              "posts.publish",
-              "Creator interaction restrictions changed. Refresh the preview before publishing.",
-            );
+            throw socialError("invalid_input", "posts.publish", {
+              message:
+                "Creator interaction restrictions changed. Refresh the preview before publishing.",
+            });
 
         const maxDuration = latest?.["maxVideoDurationSeconds"];
 
@@ -1315,11 +1295,9 @@ export function tiktok(
           isFiniteNumber(maxDuration) &&
           (first.durationSeconds ?? Infinity) > maxDuration
         )
-          throw socialError(
-            "invalid_input",
-            "posts.publish",
-            "Video exceeds this creator's allowed duration.",
-          );
+          throw socialError("invalid_input", "posts.publish", {
+            message: "Video exceeds this creator's allowed duration.",
+          });
 
         // TikTok documents these post_info fields for DIRECT_POST only.
         const directPostInfo: JsonObject = {
@@ -1598,11 +1576,9 @@ export function tiktok(
           .find((video) => video["id"] === post.postId);
 
         if (!row)
-          throw socialError(
-            "upstream_failure",
-            "analytics.read",
-            "TikTok video was not found for this authorization.",
-          );
+          throw socialError("upstream_failure", "analytics.read", {
+            message: "TikTok video was not found for this authorization.",
+          });
         const fetchedAt = now();
 
         return normalizeMetrics(
@@ -1643,11 +1619,9 @@ export function tiktok(
         const user = object(response["user"]);
 
         if (user["open_id"] !== account.accountId)
-          throw socialError(
-            "unauthorized",
-            "analytics.account.read",
-            "TikTok creator identity mismatch.",
-          );
+          throw socialError("unauthorized", "analytics.account.read", {
+            message: "TikTok creator identity mismatch.",
+          });
         const fetchedAt = now();
 
         // likes_count counts likes received across all videos, so it has no canonical counter.
@@ -1690,11 +1664,10 @@ export function tiktok(
           categories.length === 0 ||
           categories.some((category) => !portabilityCategories.has(category))
         )
-          throw socialError(
-            "invalid_input",
-            "native",
-            "Choose data_format text or json and at least one documented portability category.",
-          );
+          throw socialError("invalid_input", "native", {
+            message:
+              "Choose data_format text or json and at least one documented portability category.",
+          });
 
         // TikTok may have created the export (a .single scope allows only one) once it answers
         // "ok", so an unusable success response is uncertain, not a failed create.
@@ -1785,7 +1758,9 @@ export function tiktok(
         const abort = () => controller.abort();
 
         if (context.signal?.aborted)
-          throw socialError("cancelled", "native", "The TikTok data download was cancelled.");
+          throw socialError("cancelled", "native", {
+            message: "The TikTok data download was cancelled.",
+          });
         // The budget covers the wait for response headers; the caller paces the body stream.
         const timeoutMs = remainingBudget(context);
         context.signal?.addEventListener("abort", abort, { once: true });
@@ -1824,7 +1799,7 @@ export function tiktok(
                 ? "timeout"
                 : "upstream_failure",
             "native",
-            "The TikTok data download request did not complete.",
+            { message: "The TikTok data download request did not complete." },
           );
         } finally {
           clearTimeout(timer);
@@ -1838,12 +1813,11 @@ export function tiktok(
             void response.body?.cancel().catch(() => undefined);
             context.signal?.removeEventListener("abort", abort);
 
-            throw socialError(
-              "rate_limited",
-              "native",
-              "TikTok rejected the operation because its rate limit was exceeded.",
-              { upstreamStatus: 429, retryDisposition: { kind: "after-delay", delayMs: 60_000 } },
-            );
+            throw socialError("rate_limited", "native", {
+              message: "TikTok rejected the operation because its rate limit was exceeded.",
+              upstreamStatus: 429,
+              retryDisposition: { kind: "after-delay", delayMs: 60_000 },
+            });
           }
 
           let envelope: JsonField;
@@ -1862,12 +1836,10 @@ export function tiktok(
 
           if (isJsonObject(envelope) && isJsonObject(envelope["error"])) checked(envelope);
 
-          throw socialError(
-            "upstream_failure",
-            "native",
-            "TikTok did not return the data archive.",
-            { upstreamStatus: response.status },
-          );
+          throw socialError("upstream_failure", "native", {
+            message: "TikTok did not return the data archive.",
+            upstreamStatus: response.status,
+          });
         }
 
         const reader = response.body.getReader();
@@ -1884,11 +1856,9 @@ export function tiktok(
               release();
               void reader.cancel().catch(() => undefined);
               stream.error(
-                socialError(
-                  context.signal?.aborted ? "cancelled" : "upstream_failure",
-                  "native",
-                  "The TikTok data archive stream did not complete.",
-                ),
+                socialError(context.signal?.aborted ? "cancelled" : "upstream_failure", "native", {
+                  message: "The TikTok data archive stream did not complete.",
+                }),
               );
 
               return;
@@ -1921,11 +1891,9 @@ export function tiktok(
           videoIds.length > 20 ||
           videoIds.some((videoId) => videoId.trim() === "")
         )
-          throw socialError(
-            "invalid_input",
-            "native",
-            "TikTok video queries require 1 to 20 nonempty video IDs.",
-          );
+          throw socialError("invalid_input", "native", {
+            message: "TikTok video queries require 1 to 20 nonempty video IDs.",
+          });
 
         return data(
           await request(
@@ -1969,11 +1937,9 @@ export function tiktok(
           parsedMaxCount < 1 ||
           parsedMaxCount > 20
         )
-          throw socialError(
-            "invalid_input",
-            "native",
-            "TikTok requires a nonnegative cursor and page size from 1 to 20.",
-          );
+          throw socialError("invalid_input", "native", {
+            message: "TikTok requires a nonnegative cursor and page size from 1 to 20.",
+          });
 
         return data(
           await request(
@@ -1995,7 +1961,9 @@ export function tiktok(
         authorize(account, context);
 
         if (!publishId.trim() || publishId.length > 256)
-          throw socialError("invalid_input", "native", "A TikTok publish_id is required.");
+          throw socialError("invalid_input", "native", {
+            message: "A TikTok publish_id is required.",
+          });
 
         // Success is the `ok` envelope; stated rejections such as publish_not_cancellable stay definite.
         await acknowledged(
