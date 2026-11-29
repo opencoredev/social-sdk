@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { it, mock } from "node:test";
@@ -392,8 +392,6 @@ it("the real CLI validate command reports machine-readable media limits offline"
   const directory = await mkdtemp(`${root}tmp-track6-cli-`);
 
   try {
-    const file = `${directory}/request.json`;
-
     const request = (count: number) => ({
       targets: [
         {
@@ -415,35 +413,54 @@ it("the real CLI validate command reports machine-readable media limits offline"
       },
     });
 
-    for (const [count, status] of [
-      [1, 0],
-      [21, 1],
-    ] as const) {
-      await writeFile(file, JSON.stringify(request(count)));
-
-      const result = spawnSync(
-        process.execPath,
+    const runs = await Promise.all(
+      (
         [
-          "--import",
-          "tsx",
-          "packages/social-sdk/src/cli.ts",
-          "validate",
-          "--adapter",
-          "instagram",
-          "--file",
-          file,
-          "--json",
-        ],
-        {
-          cwd: root,
-          encoding: "utf8",
-          env: { ...process.env, SOCIAL_SDK_TELEMETRY_DISABLED: "1" },
-          timeout: 15_000,
-        },
-      );
+          [1, 0],
+          [21, 1],
+        ] as const
+      ).map(async ([count, status]) => {
+        const file = `${directory}/request-${count}.json`;
 
-      assert.equal(result.status, status, result.stderr || result.stdout);
-      const output = object(parseJson(result.stdout));
+        await writeFile(file, JSON.stringify(request(count)));
+
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            "packages/social-sdk/src/cli.ts",
+            "validate",
+            "--adapter",
+            "instagram",
+            "--file",
+            file,
+            "--json",
+          ],
+          {
+            cwd: root,
+            env: { ...process.env, SOCIAL_SDK_TELEMETRY_DISABLED: "1" },
+            timeout: 15_000,
+          },
+        );
+
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+        child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+
+        const code = await new Promise<number | null>((resolveCode, reject) => {
+          child.once("error", reject);
+          child.once("close", resolveCode);
+        });
+
+        return { count, status, code, stdout, stderr };
+      }),
+    );
+
+    for (const { count, status, code, stdout, stderr } of runs) {
+      assert.equal(code, status, stderr || stdout);
+      const output = object(parseJson(stdout));
       const data = object(output["data"]);
       assert.equal(data["localOnly"], true);
 
@@ -451,7 +468,7 @@ it("the real CLI validate command reports machine-readable media limits offline"
         assert.ok(
           array(data["issues"]).some((issue) => object(issue)["code"] === "media.too_many"),
         );
-      assert.doesNotMatch(result.stdout, /private\.jpg|ig1/);
+      assert.doesNotMatch(stdout, /private\.jpg|ig1/);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
