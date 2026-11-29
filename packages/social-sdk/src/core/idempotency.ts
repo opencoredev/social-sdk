@@ -1,3 +1,5 @@
+import { isObjectInput } from "./client-support.js";
+import { hex } from "./hex.js";
 import type { DeliveryOutcome, JsonValue } from "./types.js";
 
 export interface IdempotencyClaimInput {
@@ -49,11 +51,6 @@ function isNumber<Value>(value: Value): value is Value & number {
   return typeof value === "number";
 }
 
-/** Arrays and plain or class objects; excludes bigints, symbols, and functions. */
-function isWalkableObject<Value>(value: Value): value is Value & object {
-  return typeof value === "object" && value !== null;
-}
-
 /**
  * Parses an arbitrary caller value into canonical JSON: object keys are sorted,
  * undefined properties are dropped, and values JSON cannot represent throw a TypeError.
@@ -69,7 +66,7 @@ function normalizeForJson<Payload>(value: Payload, seen: Set<object>): JsonValue
 
   if (value === undefined) return undefined;
 
-  if (!isWalkableObject(value)) throw new TypeError("Idempotency payload must be JSON-safe");
+  if (!isObjectInput(value)) throw new TypeError("Idempotency payload must be JSON-safe");
 
   if (Array.isArray(value)) {
     if (seen.has(value)) throw new TypeError("Idempotency payload must not contain cycles");
@@ -110,20 +107,11 @@ export function stableSerialize<Payload>(value: Payload): string {
   return JSON.stringify(normalizeForJson(value, new Set<object>()));
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let result = "";
-
-  for (const byte of bytes) result += byte.toString(16).padStart(2, "0");
-
-  return result;
-}
-
 /** SHA-256 hex digest of {@link stableSerialize}. */
 export async function fingerprint<Payload>(value: Payload): Promise<string> {
   const bytes = new TextEncoder().encode(stableSerialize(value));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
 
-  return bytesToHex(new Uint8Array(digest));
+  return hex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
 export async function deriveTargetIdempotencyKey(input: {

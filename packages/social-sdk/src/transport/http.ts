@@ -1,4 +1,4 @@
-import { parseJson, type JsonValue } from "./json.js";
+import { decodeUtf8, parseJson, type JsonValue } from "./json.js";
 import { fetchWithoutRedirects } from "./redirect.js";
 
 /** Portable, bounded HTTP transport. Construction performs no I/O. */
@@ -127,6 +127,25 @@ function sleep(milliseconds: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Sends without following redirects; a response that arrives after an abort has its body cancelled. */
+export function dispatch(
+  fetcher: typeof globalThis.fetch | undefined,
+  url: URL,
+  init: RequestInit,
+  signal: AbortSignal,
+): Promise<Response> {
+  const pending = fetchWithoutRedirects(fetcher ?? globalThis.fetch, url, init);
+
+  void pending.then(
+    (response) => {
+      if (signal.aborted) void response.body?.cancel().catch(() => undefined);
+    },
+    () => undefined,
+  );
+
+  return abortable(pending, signal);
+}
+
 /** Enforce cancellation even when an injected I/O implementation ignores signals. */
 export async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
@@ -221,7 +240,7 @@ export async function readJson(
   const bytes = await readBytes(response, limit, signal);
 
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const text = decodeUtf8(bytes);
 
     if (!text.trim()) return null;
 
@@ -318,19 +337,8 @@ export function createHttp(options: HttpOptions = {}) {
 
           if (input.body !== undefined) requestInit.body = input.body;
 
-          const pendingResponse = fetchWithoutRedirects(
-            options.fetch ?? globalThis.fetch,
-            input.url,
-            requestInit,
-          );
+          const response = await dispatch(options.fetch, input.url, requestInit, controller.signal);
 
-          void pendingResponse.then(
-            (response) => {
-              if (controller.signal.aborted) void response.body?.cancel().catch(() => undefined);
-            },
-            () => undefined,
-          );
-          const response = await abortable(pendingResponse, controller.signal);
           status = response.status;
 
           if (response.ok) {

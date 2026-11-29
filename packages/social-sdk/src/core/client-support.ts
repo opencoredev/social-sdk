@@ -1,6 +1,7 @@
 // Helpers shared by createSocial and its opt-in extensions. Not exported from the package.
 import type { InboxSource, PublishCallOptions, PublishRetryPolicy } from "./client.js";
 import { SocialError } from "./errors.js";
+import { definedFields } from "./fields.js";
 import type {
   AdapterOperationContext,
   PublishRequest,
@@ -38,11 +39,7 @@ export function preparationIssue(
   message: string,
   targetIndex?: number,
 ): PreparationIssue {
-  const issue: PreparationIssue = { code, message, severity: "error" };
-
-  if (targetIndex !== undefined) Object.assign(issue, { targetIndex });
-
-  return issue;
+  return { code, message, severity: "error", ...definedFields({ targetIndex }) };
 }
 
 export const terminalStates: ReadonlySet<DeliveryOutcome["state"]> = new Set([
@@ -89,21 +86,17 @@ export function makeContext(
   options: PublishCallOptions | undefined,
   targetIdempotencyKey?: string,
 ): AdapterOperationContext {
-  const context: AdapterOperationContext = {
+  return {
     backendInstance,
     correlationId,
     retryBudget: options?.retryBudget ?? { maxAttempts: 1, maxElapsedMs: 30_000 },
+    ...definedFields({
+      signal: options?.signal,
+      authorization: options?.authorization,
+      idempotencyKey: targetIdempotencyKey,
+      targetIdempotencyKey,
+    }),
   };
-
-  if (options?.signal !== undefined) Object.assign(context, { signal: options.signal });
-
-  if (options?.authorization !== undefined)
-    Object.assign(context, { authorization: options.authorization });
-
-  if (targetIdempotencyKey !== undefined)
-    Object.assign(context, { idempotencyKey: targetIdempotencyKey, targetIdempotencyKey });
-
-  return context;
 }
 
 /**

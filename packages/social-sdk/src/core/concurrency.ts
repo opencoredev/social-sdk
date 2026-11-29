@@ -12,7 +12,6 @@ type Work<T> = () => Promise<T>;
 
 interface Waiter {
   readonly resolve: () => void;
-  readonly reject: (reason: Error) => void;
   readonly signal: AbortSignal | undefined;
   readonly abort: () => void;
   settled: boolean;
@@ -39,7 +38,6 @@ export function createConcurrencyLimiter(options: ConcurrencyLimiterOptions) {
     await new Promise<void>((resolve, reject) => {
       const waiter: Waiter = {
         resolve,
-        reject,
         signal,
         abort: () => {
           if (waiter.settled) return;
@@ -97,19 +95,15 @@ function cancelled(operation: string): SocialError {
     code: "cancelled",
     operation,
     message: "The operation was cancelled while waiting for backend capacity",
-    retryDisposition: { kind: "never" },
   });
 }
 
 function saturated(operation: string, backend: string | undefined): SocialError {
-  const options: ConstructorParameters<typeof SocialError>[0] = {
+  return new SocialError({
     code: "rate_limited",
     operation,
     message: "Backend concurrency queue is full",
+    backend,
     retryDisposition: { kind: "after-delay", delayMs: 1000 },
-  };
-
-  if (backend !== undefined) Object.assign(options, { backend: backend });
-
-  return new SocialError(options);
+  });
 }
