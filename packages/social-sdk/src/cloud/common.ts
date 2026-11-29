@@ -340,19 +340,16 @@ export function managedConstraints(
   operation: string,
   mediaSources?: readonly CapabilityMediaSource[],
 ): CapabilityConstraints {
-  const eligibility =
-    operation === "accounts.read" || operation === "webhooks.verify"
-      ? undefined
-      : managedEligibility;
-
-  if (mediaSources !== undefined && eligibility !== undefined)
-    return { approval: managedApproval, eligibility, mediaSources };
-
-  if (mediaSources !== undefined) return { approval: managedApproval, mediaSources };
-
-  if (eligibility !== undefined) return { approval: managedApproval, eligibility };
-
-  return { approval: managedApproval };
+  return {
+    approval: managedApproval,
+    ...definedFields({
+      eligibility:
+        operation === "accounts.read" || operation === "webhooks.verify"
+          ? undefined
+          : managedEligibility,
+      mediaSources,
+    }),
+  };
 }
 
 export type CapabilityConstraintsFor = (
