@@ -1,6 +1,6 @@
 import { remainingBudget, requestBudget } from "../transport/budget.js";
 import { defineAdapter } from "../core/adapter.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode } from "../core/errors.js";
 import type {
   AccountRecord,
   AnalyticsReport,
@@ -780,8 +780,12 @@ function isOneOf<T extends string>(allowed: readonly T[], value: string): value 
   return allowed.some((candidate) => candidate === value);
 }
 
+function socialError(code: SocialErrorCode, operation: string, message: string): SocialError {
+  return new SocialError({ code, operation, message });
+}
+
 function invalidInput(operation: string, message: string): SocialError {
-  return new SocialError({ code: "invalid_input", operation, message });
+  return socialError("invalid_input", operation, message);
 }
 
 /** Validate a list of IDs: at least one, at most `max`, each non-empty without commas. */
@@ -957,11 +961,10 @@ function writeResource(
   operation: string,
 ): JsonObject {
   if (!body || (id !== undefined && body["id"] !== undefined && body["id"] !== id))
-    throw new SocialError({
-      code: "invalid_input",
+    throw invalidInput(
       operation,
-      message: "A write body is required and its ID must match the selected resource.",
-    });
+      "A write body is required and its ID must match the selected resource.",
+    );
 
   return id === undefined ? body : { ...body, id };
 }
@@ -974,11 +977,7 @@ function writeParts(
   const parts = Object.keys(body ?? {}).filter((key) => key !== "id");
 
   if (parts.length === 0 || parts.some((key) => !allowed.includes(key)))
-    throw new SocialError({
-      code: "invalid_input",
-      operation,
-      message: "Supply supported writable resource parts.",
-    });
+    throw invalidInput(operation, "Supply supported writable resource parts.");
 
   return parts.join(",");
 }
@@ -1223,11 +1222,11 @@ export function youtube(
       ref.platform !== "youtube" ||
       ref.accountId !== options.auth.channelId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "youtube",
-        message: "The selected channel does not belong to these configured credentials.",
-      });
+      throw socialError(
+        "unauthorized",
+        "youtube",
+        "The selected channel does not belong to these configured credentials.",
+      );
   };
 
   const get = async (
@@ -1249,20 +1248,16 @@ export function youtube(
       .find((item) => item["id"] === ref.postId);
 
     if (!video)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "posts.read",
-        message: "Video is absent or inaccessible to this authorization.",
-      });
+      throw socialError(
+        "upstream_failure",
+        "posts.read",
+        "Video is absent or inaccessible to this authorization.",
+      );
 
     const snippet = object(video["snippet"]);
 
     if (snippet["channelId"] !== options.auth.channelId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "posts.read",
-        message: "Video belongs to a different channel.",
-      });
+      throw socialError("unauthorized", "posts.read", "Video belongs to a different channel.");
 
     return video;
   };
@@ -1378,22 +1373,21 @@ export function youtube(
 
       if (pageToken) {
         if (seen.has(pageToken) || seen.size >= 99)
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "accounts.read",
-            message: "YouTube channel pagination did not terminate.",
-          });
+          throw socialError(
+            "upstream_failure",
+            "accounts.read",
+            "YouTube channel pagination did not terminate.",
+          );
         seen.add(pageToken);
       }
     } while (channel === undefined && pageToken);
 
     if (!channel)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
-        message:
-          "Configured channel was not returned for the authorized Google account. Select a channel through the connection flow.",
-      });
+      throw socialError(
+        "unauthorized",
+        "accounts.read",
+        "Configured channel was not returned for the authorized Google account. Select a channel through the connection flow.",
+      );
 
     return {
       ref: {
@@ -1416,11 +1410,7 @@ export function youtube(
 
   const mediaBlob = (media: MediaAttachment | undefined): Blob => {
     if (!media || media.source.kind !== "blob")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "native",
-        message: "This YouTube operation requires a Blob media source.",
-      });
+      throw invalidInput("native", "This YouTube operation requires a Blob media source.");
 
     return media.source.blob;
   };
@@ -1705,12 +1695,7 @@ export function youtube(
   const requireLiveChatId = (value: string | undefined, operation: string): string => {
     const id = value?.trim();
 
-    if (!id)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "liveChatId is required for this operation.",
-      });
+    if (!id) throw invalidInput(operation, "liveChatId is required for this operation.");
 
     return id;
   };
@@ -1750,20 +1735,20 @@ export function youtube(
 
       if (pageToken) {
         if (seen.has(pageToken) || seen.size >= 99)
-          throw new SocialError({
-            code: "upstream_failure",
+          throw socialError(
+            "upstream_failure",
             operation,
-            message: "YouTube live chat pagination did not terminate.",
-          });
+            "YouTube live chat pagination did not terminate.",
+          );
         seen.add(pageToken);
       }
     } while (pageToken);
 
-    throw new SocialError({
-      code: "unauthorized",
+    throw socialError(
+      "unauthorized",
       operation,
-      message: "The selected live chat resource does not belong to this live chat.",
-    });
+      "The selected live chat resource does not belong to this live chat.",
+    );
   };
 
   const assertChannelSection = async (
@@ -1785,11 +1770,11 @@ export function youtube(
       !section ||
       optionalString(object(section["snippet"])["channelId"]) !== options.auth.channelId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "channel.sections.write",
-        message: "The selected channel section does not belong to the configured channel.",
-      });
+      throw socialError(
+        "unauthorized",
+        "channel.sections.write",
+        "The selected channel section does not belong to the configured channel.",
+      );
   };
 
   const assertChannelSectionResult = (result: JsonObject, id: string): void => {
@@ -1801,11 +1786,11 @@ export function youtube(
       !section ||
       optionalString(object(section["snippet"])["channelId"]) !== options.auth.channelId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "channel.sections.read",
-        message: "The selected channel section does not belong to the configured channel.",
-      });
+      throw socialError(
+        "unauthorized",
+        "channel.sections.read",
+        "The selected channel section does not belong to the configured channel.",
+      );
   };
 
   return defineAdapter({
@@ -2213,11 +2198,10 @@ export function youtube(
         const limit = input.limit ?? 25;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50 || input.cursor === "")
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
-            message: "YouTube page size must be from 1 to 50 and page tokens must be nonempty.",
-          });
+          throw invalidInput(
+            "posts.read",
+            "YouTube page size must be from 1 to 50 and page tokens must be nonempty.",
+          );
 
         const channel = object(
           await request("/youtube/v3/channels", context, undefined, {
@@ -2231,11 +2215,7 @@ export function youtube(
           .find((item) => item["id"] === options.auth.channelId);
 
         if (!row)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "posts.list",
-            message: "Configured channel was not returned.",
-          });
+          throw socialError("unauthorized", "posts.list", "Configured channel was not returned.");
 
         const details = object(row["contentDetails"]),
           related = object(details["relatedPlaylists"]),
@@ -2261,11 +2241,11 @@ export function youtube(
               (snippet["videoOwnerChannelId"] !== undefined &&
                 snippet["videoOwnerChannelId"] !== options.auth.channelId)
             )
-              throw new SocialError({
-                code: "unauthorized",
-                operation: "posts.read",
-                message: "YouTube returned a video from another channel.",
-              });
+              throw socialError(
+                "unauthorized",
+                "posts.read",
+                "YouTube returned a video from another channel.",
+              );
 
             return {
               id: string(content["videoId"]),
@@ -2367,12 +2347,7 @@ export function youtube(
 
         const media = target.content.media?.[0];
 
-        if (!media)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.publish",
-            message: "Video required.",
-          });
+        if (!media) throw invalidInput("posts.publish", "Video required.");
 
         const config = optionsObject(target);
 
@@ -2399,11 +2374,10 @@ export function youtube(
         const extras = uploadExtras(config);
 
         if (extras.kind === "invalid")
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.publish",
-            message: extras.issues.map((issue) => issue.message).join(" "),
-          });
+          throw invalidInput(
+            "posts.publish",
+            extras.issues.map((issue) => issue.message).join(" "),
+          );
 
         // A schedule forces private visibility until YouTube publishes at `publishAt`.
         const status =
@@ -2500,11 +2474,7 @@ export function youtube(
         authorize(ref, context);
 
         if (!ref.jobId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.cancelScheduled",
-            message: "jobId must be the scheduled video's ID.",
-          });
+          throw invalidInput("posts.cancelScheduled", "jobId must be the scheduled video's ID.");
 
         const video = await get(
           {
@@ -2521,12 +2491,10 @@ export function youtube(
         const status = object(video["status"]);
 
         if (scheduledAt(status) === undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.cancelScheduled",
-            message:
-              "Only a private video with a future publishAt can be cancelled. Reconcile a due or published video.",
-          });
+          throw invalidInput(
+            "posts.cancelScheduled",
+            "Only a private video with a future publishAt can be cancelled. Reconcile a due or published video.",
+          );
 
         // videos.update replaces the whole status part: an omitted field is reset. Resend every
         // writable field read above, set privacyStatus to private, and omit publishAt to clear it.
@@ -2534,22 +2502,21 @@ export function youtube(
           const value = status[key];
 
           if (value === undefined || value === true || value === false) return value;
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "posts.cancelScheduled",
-            message: `YouTube returned an invalid status.${key} value.`,
-          });
+          throw socialError(
+            "upstream_failure",
+            "posts.cancelScheduled",
+            `YouTube returned an invalid status.${key} value.`,
+          );
         };
 
         const selfDeclaredMadeForKids = flag("selfDeclaredMadeForKids");
 
         if (selfDeclaredMadeForKids === undefined)
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "posts.cancelScheduled",
-            message:
-              "YouTube did not return the made-for-kids declaration, so the update could not preserve it. Nothing was changed.",
-          });
+          throw socialError(
+            "upstream_failure",
+            "posts.cancelScheduled",
+            "YouTube did not return the made-for-kids declaration, so the update could not preserve it. Nothing was changed.",
+          );
 
         const license = optionalString(status["license"]);
         const embeddable = flag("embeddable");
@@ -2609,12 +2576,7 @@ export function youtube(
       async removeFromPlatform(ref: PlatformPostRef, context: AdapterOperationContext) {
         authorize(ref, context);
 
-        if (!ref.postId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.removeFromPlatform",
-            message: "postId is required.",
-          });
+        if (!ref.postId) throw invalidInput("posts.removeFromPlatform", "postId is required.");
 
         await get(ref, context);
 
@@ -2635,18 +2597,10 @@ export function youtube(
         const limit = input.limit ?? 25;
 
         if (input.scope !== undefined && input.scope !== "recent")
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "search.posts",
-            message: "YouTube search supports only the recent scope.",
-          });
+          throw invalidInput("search.posts", "YouTube search supports only the recent scope.");
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "search.posts",
-            message: "YouTube search limit must be between 1 and 50.",
-          });
+          throw invalidInput("search.posts", "YouTube search limit must be between 1 and 50.");
 
         const page = object(
           await request("/youtube/v3/search", context, undefined, {
@@ -2718,11 +2672,11 @@ export function youtube(
           .find((item) => item["id"] === options.auth.channelId);
 
         if (!channel)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "analytics.account.read",
-            message: "Configured channel was not returned for this authorization.",
-          });
+          throw socialError(
+            "unauthorized",
+            "analytics.account.read",
+            "Configured channel was not returned for this authorization.",
+          );
 
         const stats = object(channel["statistics"]);
 
@@ -2769,12 +2723,10 @@ export function youtube(
           query.metrics.some((metric) => !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(metric)) ||
           query.dimensions?.some((dimension) => !/^[A-Za-z][A-Za-z0-9_.-]*$/.test(dimension))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "analytics.report.read",
-            message:
-              "YouTube reports require YYYY-MM-DD dates (from <= to) and provider-safe metric names.",
-          });
+          throw invalidInput(
+            "analytics.report.read",
+            "YouTube reports require YYYY-MM-DD dates (from <= to) and provider-safe metric names.",
+          );
 
         const result = object(
           await analyticsRequest("/v2/reports", context, undefined, {
@@ -2852,11 +2804,10 @@ export function youtube(
         const limit = input.limit ?? 25;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
-            message: "YouTube comment page size must be between 1 and 100.",
-          });
+          throw invalidInput(
+            "comments.read",
+            "YouTube comment page size must be between 1 and 100.",
+          );
 
         const result = object(
           await request("/youtube/v3/commentThreads", context, undefined, {
@@ -2927,21 +2878,21 @@ export function youtube(
 
           if (cursor) {
             if (seen.has(cursor))
-              throw new SocialError({
-                code: "upstream_failure",
-                operation: "comments.write",
-                message: "YouTube comment pagination did not terminate.",
-              });
+              throw socialError(
+                "upstream_failure",
+                "comments.write",
+                "YouTube comment pagination did not terminate.",
+              );
             seen.add(cursor);
           }
         } while (parentSnippet === undefined && cursor !== undefined);
 
         if (parentSnippet === undefined || parentSnippet["videoId"] !== ref.postId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "comments.write",
-            message: "YouTube comment does not belong to the supplied video.",
-          });
+          throw socialError(
+            "unauthorized",
+            "comments.write",
+            "YouTube comment does not belong to the supplied video.",
+          );
 
         const result = writtenObject(
           await request(
@@ -2968,11 +2919,11 @@ export function youtube(
         context: AdapterOperationContext,
       ) {
         if (session.channelId !== options.auth.channelId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "youtube.upload",
-            message: "Upload session belongs to another channel.",
-          });
+          throw socialError(
+            "unauthorized",
+            "youtube.upload",
+            "Upload session belongs to another channel.",
+          );
 
         // Begin and send (or query and send) share one deadline.
         const uploadOptions = withYouTubeUploadDeadline({
@@ -2990,11 +2941,11 @@ export function youtube(
       },
       async queryUpload(session: YouTubeUploadSession, context: AdapterOperationContext) {
         if (session.channelId !== options.auth.channelId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "youtube.upload",
-            message: "Upload session belongs to another channel.",
-          });
+          throw socialError(
+            "unauthorized",
+            "youtube.upload",
+            "Upload session belongs to another channel.",
+          );
 
         return queryYouTubeUpload(session, {
           timeoutMs: remainingBudget(context),
@@ -3027,12 +2978,7 @@ export function youtube(
         nativeAuthorize(context);
 
         if (action === "download") {
-          if (!captionId)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.download",
-              message: "captionId is required.",
-            });
+          if (!captionId) throw invalidInput("captions.download", "captionId is required.");
 
           const tfmt =
             optionalEnum(
@@ -3063,11 +3009,10 @@ export function youtube(
 
         if (action === "insert" || action === "update") {
           if (action === "insert" && (!body || !caption))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: `captions.${action}`,
-              message: "Caption metadata and media are required for insert.",
-            });
+            throw invalidInput(
+              `captions.${action}`,
+              "Caption metadata and media are required for insert.",
+            );
 
           const snippet = object(body?.["snippet"] ?? {});
 
@@ -3077,25 +3022,22 @@ export function youtube(
               Object.keys(snippet).some((field) => field !== "isDraft") ||
               (snippet["isDraft"] !== undefined && !isBoolean(snippet["isDraft"])))
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.update",
-              message: "Caption updates accept only id and a boolean snippet.isDraft.",
-            });
+            throw invalidInput(
+              "captions.update",
+              "Caption updates accept only id and a boolean snippet.isDraft.",
+            );
 
           if (action === "update" && !caption && !isBoolean(snippet["isDraft"]))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.update",
-              message: "Replacement media or an explicit isDraft change is required.",
-            });
+            throw invalidInput(
+              "captions.update",
+              "Replacement media or an explicit isDraft change is required.",
+            );
 
           if (action === "insert" && (!videoId || (snippet["videoId"] ?? videoId) !== videoId))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.insert",
-              message: "videoId is required and must match body.snippet.videoId.",
-            });
+            throw invalidInput(
+              "captions.insert",
+              "videoId is required and must match body.snippet.videoId.",
+            );
 
           const metadata: JsonObject =
             action === "update"
@@ -3113,11 +3055,7 @@ export function youtube(
           const part = action === "update" && snippet["isDraft"] === undefined ? "id" : "snippet";
 
           if (action === "update" && !isString(metadata["id"]))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.update",
-              message: "captionId or body.id is required.",
-            });
+            throw invalidInput("captions.update", "captionId or body.id is required.");
 
           // An update must answer with the caption it addressed.
           const updatedId = action === "update" ? optionalString(metadata["id"]) : undefined;
@@ -3138,12 +3076,7 @@ export function youtube(
               updatedId ?? "",
             );
 
-          if (!caption)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.insert",
-              message: "Caption media is required.",
-            });
+          if (!caption) throw invalidInput("captions.insert", "Caption media is required.");
 
           const boundary = `youtube-caption-${crypto.randomUUID()}`;
 
@@ -3173,12 +3106,7 @@ export function youtube(
         }
 
         if (action === "delete") {
-          if (!captionId)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "captions.delete",
-              message: "captionId is required.",
-            });
+          if (!captionId) throw invalidInput("captions.delete", "captionId is required.");
 
           noContent(
             await exchange(
@@ -3230,11 +3158,7 @@ export function youtube(
                 : "POST";
 
         if ((action === "delete" || action === "update") && !playlistId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: `playlists.${action}`,
-            message: "playlistId is required.",
-          });
+          throw invalidInput(`playlists.${action}`, "playlistId is required.");
 
         if (action === "delete") {
           noContent(
@@ -3293,11 +3217,7 @@ export function youtube(
         nativeAuthorize(context);
 
         if (action === "update" && !playlistItemId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "playlistItems.update",
-            message: "playlistItemId is required.",
-          });
+          throw invalidInput("playlistItems.update", "playlistItemId is required.");
 
         const method =
           action === "list"
@@ -3310,11 +3230,7 @@ export function youtube(
 
         if (action === "delete") {
           if (!playlistItemId)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "playlistItems.delete",
-              message: "playlistItemId is required.",
-            });
+            throw invalidInput("playlistItems.delete", "playlistItemId is required.");
 
           noContent(
             await exchange(
@@ -3367,12 +3283,7 @@ export function youtube(
       async updateVideo({ videoId, body, context }) {
         nativeAuthorize(context);
 
-        if (!videoId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "videos.update",
-            message: "videoId is required.",
-          });
+        if (!videoId) throw invalidInput("videos.update", "videoId is required.");
 
         if (
           Object.keys(body).some(
@@ -3381,12 +3292,10 @@ export function youtube(
           ) ||
           (body["id"] !== undefined && body["id"] !== videoId)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "videos.update",
-            message:
-              "Only snippet, status, recordingDetails and localizations patches with the selected ID are supported.",
-          });
+          throw invalidInput(
+            "videos.update",
+            "Only snippet, status, recordingDetails and localizations patches with the selected ID are supported.",
+          );
 
         const extraParts = (["recordingDetails", "localizations"] as const).filter(
           (part) => body[part] !== undefined,
@@ -3409,11 +3318,7 @@ export function youtube(
           const patch = object(body[part] ?? {});
 
           if (Object.keys(patch).some((key) => !keys.includes(key)))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "videos.update",
-              message: `Unsupported ${part} field.`,
-            });
+            throw invalidInput("videos.update", `Unsupported ${part} field.`);
 
           const retained = { ...publicFields(existing[part], keys) };
           const tags = object(existing[part])["tags"];
@@ -3451,11 +3356,7 @@ export function youtube(
           !isString(snippet["categoryId"]) ||
           !snippet["categoryId"]
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "videos.update",
-            message: "title and categoryId must be retained or supplied.",
-          });
+          throw invalidInput("videos.update", "title and categoryId must be retained or supplied.");
 
         const nextStatus = Object.fromEntries(
           Object.entries(status).filter(
@@ -3469,11 +3370,7 @@ export function youtube(
           const patch = body[part];
 
           if (!isJsonObject(patch))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "videos.update",
-              message: `${part} must be an object.`,
-            });
+            throw invalidInput("videos.update", `${part} must be an object.`);
 
           const valid =
             part === "recordingDetails"
@@ -3512,11 +3409,10 @@ export function youtube(
         const extras = Object.fromEntries(extraParts.map((part) => [part, mergePart(part)]));
 
         if (extras["localizations"] !== undefined && snippet["defaultLanguage"] === undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "videos.update",
-            message: "Set snippet.defaultLanguage before writing localizations.",
-          });
+          throw invalidInput(
+            "videos.update",
+            "Set snippet.defaultLanguage before writing localizations.",
+          );
 
         const merged = { id: videoId, snippet, status: nextStatus, ...extras };
 
@@ -3533,8 +3429,7 @@ export function youtube(
 
         const operation = "profile.update";
 
-        const invalid = (message: string) =>
-          new SocialError({ code: "invalid_input", operation, message });
+        const invalid = (message: string) => invalidInput(operation, message);
 
         if (part !== "brandingSettings" && part !== "localizations")
           throw invalid("part must be brandingSettings or localizations.");
@@ -3592,11 +3487,11 @@ export function youtube(
           .find((item) => item["id"] === options.auth.channelId);
 
         if (!channel)
-          throw new SocialError({
-            code: "unauthorized",
+          throw socialError(
+            "unauthorized",
             operation,
-            message: "Configured channel is absent or inaccessible to this authorization.",
-          });
+            "Configured channel is absent or inaccessible to this authorization.",
+          );
 
         const branding = optionalObject(channel["brandingSettings"]) ?? {};
 
@@ -3638,12 +3533,7 @@ export function youtube(
       async deleteVideo({ videoId, context }) {
         nativeAuthorize(context);
 
-        if (!videoId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "videos.delete",
-            message: "videoId is required.",
-          });
+        if (!videoId) throw invalidInput("videos.delete", "videoId is required.");
 
         await get(
           {
@@ -3727,18 +3617,10 @@ export function youtube(
         const method = action === "list" ? "GET" : action === "delete" ? "DELETE" : "POST";
 
         if (action === "delete" && !subscriptionId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "subscriptions.delete",
-            message: "subscriptionId is required.",
-          });
+          throw invalidInput("subscriptions.delete", "subscriptionId is required.");
 
         if (action === "insert" && !channelId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "subscriptions.insert",
-            message: "channelId is required.",
-          });
+          throw invalidInput("subscriptions.insert", "channelId is required.");
 
         const insertBody =
           action === "insert" && channelId
@@ -3961,12 +3843,7 @@ export function youtube(
       async commentsModeration({ action, commentId, moderationStatus, banAuthor, body, context }) {
         nativeAuthorize(context);
 
-        if (!commentId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.moderate",
-            message: "commentId is required.",
-          });
+        if (!commentId) throw invalidInput("comments.moderate", "commentId is required.");
 
         if (action === "setModerationStatus") {
           noContent(
@@ -3979,11 +3856,7 @@ export function youtube(
                 moderationStatus:
                   moderationStatus ??
                   (() => {
-                    throw new SocialError({
-                      code: "invalid_input",
-                      operation: "comments.moderate",
-                      message: "moderationStatus is required.",
-                    });
+                    throw invalidInput("comments.moderate", "moderationStatus is required.");
                   })(),
                 ...definedFields({ banAuthor: banAuthor ? "true" : undefined }),
               },
@@ -4005,11 +3878,10 @@ export function youtube(
         }
 
         if (!body || (body["id"] ?? commentId) !== commentId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.update",
-            message: "Provide a comment body whose id, if present, matches commentId.",
-          });
+          throw invalidInput(
+            "comments.update",
+            "Provide a comment body whose id, if present, matches commentId.",
+          );
 
         return writtenResourceFor(
           await request(
@@ -4027,12 +3899,7 @@ export function youtube(
         // Source: https://developers.google.com/youtube/v3/docs/comments/delete (accessed 2026-09-24).
         authorize(account, context);
 
-        if (!commentId.trim())
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.delete",
-            message: "commentId is required.",
-          });
+        if (!commentId.trim()) throw invalidInput("comments.delete", "commentId is required.");
 
         noContent(
           await exchange("/youtube/v3/comments", context, undefined, { id: commentId }, "DELETE"),
@@ -4237,11 +4104,7 @@ export function youtube(
 
         if (action === "transition") {
           if (!id || !broadcastStatus)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.broadcasts",
-              message: "id and broadcastStatus are required.",
-            });
+            throw invalidInput("live.broadcasts", "id and broadcastStatus are required.");
 
           const transitionOperation = "/youtube/v3/liveBroadcasts/transition";
 
@@ -4320,22 +4183,16 @@ export function youtube(
         if (action === "list") {
           const chatId = liveChatId?.trim();
 
-          if (!chatId)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.chat.messages",
-              message: "liveChatId is required for list.",
-            });
+          if (!chatId) throw invalidInput("live.chat.messages", "liveChatId is required for list.");
 
           if (
             maxResults !== undefined &&
             (!Number.isInteger(maxResults) || maxResults < 200 || maxResults > 2000)
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.chat.messages",
-              message: "maxResults must be an integer between 200 and 2000.",
-            });
+            throw invalidInput(
+              "live.chat.messages",
+              "maxResults must be an integer between 200 and 2000.",
+            );
 
           return object(
             await request("/youtube/v3/liveChat/messages", context, undefined, {
@@ -4355,12 +4212,7 @@ export function youtube(
         if (action === "delete") {
           requireLiveChatId(liveChatId, "live.chat.messages");
 
-          if (!id)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.chat.messages",
-              message: "messageId is required.",
-            });
+          if (!id) throw invalidInput("live.chat.messages", "messageId is required.");
           noContent(
             await exchange("/youtube/v3/liveChat/messages", context, undefined, { id }, "DELETE"),
             "/youtube/v3/liveChat/messages",
@@ -4370,19 +4222,14 @@ export function youtube(
         }
 
         if (!body)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "live.chat.messages",
-            message: "A live chat message body is required.",
-          });
+          throw invalidInput("live.chat.messages", "A live chat message body is required.");
         const chatId = bodyLiveChatId(body, "live.chat.messages");
 
         if (liveChatId !== undefined && liveChatId.trim() !== chatId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "live.chat.messages",
-            message: "liveChatId must match body.snippet.liveChatId.",
-          });
+          throw invalidInput(
+            "live.chat.messages",
+            "liveChatId must match body.snippet.liveChatId.",
+          );
 
         return writtenResource(
           await request(
@@ -4450,11 +4297,7 @@ export function youtube(
           const chatId = liveChatId?.trim();
 
           if (!chatId)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.chat.moderators",
-              message: "liveChatId is required for list.",
-            });
+            throw invalidInput("live.chat.moderators", "liveChatId is required for list.");
 
           return object(
             await request("/youtube/v3/liveChat/moderators", context, undefined, {
@@ -4473,12 +4316,7 @@ export function youtube(
         if (action === "delete") {
           const chatId = requireLiveChatId(liveChatId, "live.chat.moderators");
 
-          if (!id)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.chat.moderators",
-              message: "moderatorId is required.",
-            });
+          if (!id) throw invalidInput("live.chat.moderators", "moderatorId is required.");
           await assertLiveChatModerator(chatId, id, context, "live.chat.moderators");
           noContent(
             await exchange("/youtube/v3/liveChat/moderators", context, undefined, { id }, "DELETE"),
@@ -4489,19 +4327,14 @@ export function youtube(
         }
 
         if (!body)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "live.chat.moderators",
-            message: "A live chat moderator body is required.",
-          });
+          throw invalidInput("live.chat.moderators", "A live chat moderator body is required.");
         const chatId = bodyLiveChatId(body, "live.chat.moderators");
 
         if (liveChatId !== undefined && liveChatId.trim() !== chatId)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "live.chat.moderators",
-            message: "liveChatId must match body.snippet.liveChatId.",
-          });
+          throw invalidInput(
+            "live.chat.moderators",
+            "liveChatId must match body.snippet.liveChatId.",
+          );
 
         return writtenResource(
           await request(
@@ -4519,12 +4352,7 @@ export function youtube(
         const id = banId?.trim();
 
         if (action === "delete") {
-          if (!id)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "live.chat.bans",
-              message: "banId is required.",
-            });
+          if (!id) throw invalidInput("live.chat.bans", "banId is required.");
           noContent(
             await exchange("/youtube/v3/liveChat/bans", context, undefined, { id }, "DELETE"),
             "/youtube/v3/liveChat/bans",
@@ -4533,12 +4361,7 @@ export function youtube(
           return;
         }
 
-        if (!body)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "live.chat.bans",
-            message: "A live chat ban body is required.",
-          });
+        if (!body) throw invalidInput("live.chat.bans", "A live chat ban body is required.");
         bodyLiveChatId(body, "live.chat.bans");
 
         return writtenResource(
@@ -4574,11 +4397,7 @@ export function youtube(
           throw invalidInput("channel.sections.read", "hl must be a language code such as fr.");
 
         if (channelSectionId !== undefined && !id)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "channel.sections.read",
-            message: "channelSectionId cannot be blank.",
-          });
+          throw invalidInput("channel.sections.read", "channelSectionId cannot be blank.");
 
         if (action === "list") {
           const result = object(
@@ -4600,12 +4419,7 @@ export function youtube(
         }
 
         if (action === "delete") {
-          if (!id)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "channel.sections.write",
-              message: "channelSectionId is required.",
-            });
+          if (!id) throw invalidInput("channel.sections.write", "channelSectionId is required.");
           await assertChannelSection(id, context);
           noContent(
             await exchange("/youtube/v3/channelSections", context, undefined, { id }, "DELETE"),
@@ -4616,11 +4430,7 @@ export function youtube(
         }
 
         if (action === "update" && !id)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "channel.sections.write",
-            message: "channelSectionId is required for update.",
-          });
+          throw invalidInput("channel.sections.write", "channelSectionId is required for update.");
 
         const resource = writeResource(body, id, "channel.sections.write");
         const part = writeParts(resource, ["snippet", "contentDetails"], "channel.sections.write");
@@ -4631,19 +4441,18 @@ export function youtube(
             : optionalString(object(resource["snippet"])["channelId"]);
 
         if (resourceChannelId !== undefined && resourceChannelId !== options.auth.channelId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "channel.sections.write",
-            message: "The channel section body does not belong to the configured channel.",
-          });
+          throw socialError(
+            "unauthorized",
+            "channel.sections.write",
+            "The channel section body does not belong to the configured channel.",
+          );
 
         if (action === "update") {
           if (!id)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "channel.sections.write",
-              message: "channelSectionId is required for update.",
-            });
+            throw invalidInput(
+              "channel.sections.write",
+              "channelSectionId is required for update.",
+            );
           await assertChannelSection(id, context);
         }
 
@@ -5497,11 +5306,11 @@ export function youtube(
         nativeAuthorize(context);
 
         if (channelId && channelId !== options.auth.channelId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "channel.activity.read",
-            message: "Activities may only be read for the configured channel.",
-          });
+          throw socialError(
+            "unauthorized",
+            "channel.activity.read",
+            "Activities may only be read for the configured channel.",
+          );
 
         return object(
           await request("/youtube/v3/activities", context, undefined, {
