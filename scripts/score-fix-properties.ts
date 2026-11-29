@@ -132,19 +132,8 @@ function excess(lines: readonly string[], allowed: readonly string[]): string[] 
 function curatedProblems(curated: string, fix: string): string[] {
   const fixFiles = changesByFile(fix);
   const problems: string[] = [];
-  const parsed = changesByFile(curated);
-  const touched = git(root, ["apply", "--numstat", "-"], curated);
 
-  if (touched.code !== 0) problems.push("git cannot read the patch");
-
-  for (const line of touched.out.split("\n")) {
-    const path = line.split("\t")[2];
-
-    if (path !== undefined && (!parsed.has(path) || !path.startsWith(srcDir + "/")))
-      problems.push(`git would change ${path}, which the per-file check did not see`);
-  }
-
-  for (const [path, change] of parsed) {
+  for (const [path, change] of changesByFile(curated)) {
     if (!path.startsWith(srcDir + "/")) {
       problems.push(`${path} is outside ${srcDir}`);
       continue;
@@ -237,17 +226,6 @@ try {
     const curated = existsSync(curatedPath);
     const revert = curated ? readFileSync(curatedPath, "utf8") : fix;
 
-    if (curated) {
-      const problems = curatedProblems(revert, fix);
-
-      if (problems.length > 0) {
-        rows.push(
-          `FAIL ${short} curated revert is not part of the fix: ${problems.slice(0, 3).join("; ")}`,
-        );
-        continue;
-      }
-    }
-
     const applied = git(mutant, curated ? ["apply", "-"] : ["apply", "-R", "-"], revert);
 
     if (applied.code !== 0) {
@@ -255,10 +233,39 @@ try {
       continue;
     }
 
-    const reverted = runTest(mutant, name);
+    git(mutant, ["add", "--intent-to-add", "--all", "--", srcDir]);
 
-    if (git(mutant, ["checkout", "--", srcDir]).code !== 0) {
+    for (const line of git(mutant, [
+      "status",
+      "--porcelain",
+      "--untracked-files=all",
+      "--",
+      ".",
+      ":(exclude)" + testsDir,
+    ]).out.split("\n")) {
+      if (line !== "" && !line.slice(3).startsWith(srcDir + "/"))
+        throw new Error(`the revert for ${short} changed ${line.slice(3)}, outside ${srcDir}`);
+    }
+
+    const problems = curated
+      ? curatedProblems(git(mutant, ["diff", "HEAD", "--", srcDir]).out, fix)
+      : [];
+
+    const reverted = problems.length === 0 ? runTest(mutant, name) : undefined;
+
+    if (
+      git(mutant, ["reset", "--quiet", "--", srcDir]).code !== 0 ||
+      git(mutant, ["checkout", "--", srcDir]).code !== 0 ||
+      git(mutant, ["clean", "-fdq", "--", srcDir]).code !== 0
+    ) {
       throw new Error("could not reset the mutant worktree after " + short);
+    }
+
+    if (reverted === undefined) {
+      rows.push(
+        `FAIL ${short} applied revert is not part of the fix: ${problems.slice(0, 3).join("; ")}`,
+      );
+      continue;
     }
 
     if (
