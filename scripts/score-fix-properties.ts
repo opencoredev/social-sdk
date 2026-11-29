@@ -230,26 +230,29 @@ try {
     const curated = existsSync(curatedPath);
     const revert = curated ? readFileSync(curatedPath, "utf8") : fix;
 
-    const applied = git(mutant, curated ? ["apply", "-"] : ["apply", "-R", "-"], revert);
+    const before = git(mutant, ["write-tree"]).out.trim();
+
+    const applied = git(
+      mutant,
+      curated ? ["apply", "--index", "-"] : ["apply", "--index", "-R", "-"],
+      revert,
+    );
 
     if (applied.code !== 0) {
       rows.push(`FAIL ${short} revert does not apply: ${applied.out.split("\n")[0] ?? ""}`);
       continue;
     }
 
-    git(mutant, ["add", "--intent-to-add", "--all", "--", srcDir]);
+    const after = git(mutant, ["write-tree"]).out.trim();
 
-    const changedPaths = [
-      ...git(mutant, ["diff", "--name-only"]).out.split("\n"),
-      ...git(mutant, ["ls-files", "--others", "--exclude-standard"]).out.split("\n"),
-    ];
-
-    for (const path of changedPaths) {
+    for (const path of git(mutant, ["diff-tree", "-r", "--name-only", before, after]).out.split(
+      "\n",
+    )) {
       if (path !== "" && !path.startsWith(srcDir + "/"))
         throw new Error(`the revert for ${short} changed ${path}, outside ${srcDir}`);
     }
 
-    const appliedDiff = git(mutant, ["diff", "--", srcDir]).out;
+    const appliedDiff = git(mutant, ["diff-tree", "-r", "-p", before, after]).out;
     const problems = curated ? curatedProblems(appliedDiff, fix) : [];
 
     let revertedLines = 0;
@@ -265,9 +268,10 @@ try {
     const reverted = problems.length === 0 ? runTest(mutant, name) : undefined;
 
     if (
-      git(mutant, ["reset", "--quiet", "--", srcDir]).code !== 0 ||
+      git(mutant, ["read-tree", before]).code !== 0 ||
       git(mutant, ["checkout", "--", srcDir]).code !== 0 ||
-      git(mutant, ["clean", "-fdq", "--", srcDir]).code !== 0
+      git(mutant, ["clean", "-fdxq", "--", srcDir]).code !== 0 ||
+      git(mutant, ["write-tree"]).out.trim() !== before
     ) {
       throw new Error("could not reset the mutant worktree after " + short);
     }
