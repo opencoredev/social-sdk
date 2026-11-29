@@ -47,14 +47,10 @@ for (const signal of ["SIGINT", "SIGTERM"])
     process.exit(1);
   });
 
-let exitCode = 0;
-
 for (const [index, run] of runs.entries()) {
   const { code, output } = await run;
 
   process.stdout.write(`\n# shard ${index + 1}/${shards}\n${output}`);
 
-  if (code !== 0) exitCode = 1;
+  if (code !== 0) process.exitCode = 1;
 }
-
-process.exit(exitCode);
