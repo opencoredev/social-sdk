@@ -186,6 +186,8 @@ function uncertain(operation: string, message: string): never {
   });
 }
 
+const node = (id: string, edge = "") => `/${encodeURIComponent(id)}${edge}`;
+
 const invalidOption = (operation: string, message: string): never => {
   throw new SocialError({
     code: "invalid_input",
@@ -1959,7 +1961,7 @@ export function instagram(
           : invalidOption(operation, "Pass exactly one of mediaId or commentId.");
 
     const result: JsonValue = await request(
-      `/${encodeURIComponent(input.account.accountId)}/likes`,
+      node(input.account.accountId, "/likes"),
       input.context,
       undefined,
       target,
@@ -2007,13 +2009,7 @@ export function instagram(
         retryDisposition: { kind: "never" },
       });
 
-    const result: unknown = await request(
-      `/${encodeURIComponent(mediaId)}`,
-      context,
-      undefined,
-      {},
-      "DELETE",
-    );
+    const result: unknown = await remove(node(mediaId), context);
 
     const confirmed = isJsonValue(result) && isJsonObject(result) ? result["success"] : undefined;
 
@@ -2102,7 +2098,7 @@ export function instagram(
 
   const status = async (id: string, context: AdapterOperationContext) =>
     object(
-      await request(`/${encodeURIComponent(id)}`, context, undefined, {
+      await request(node(id), context, undefined, {
         fields: "id,status_code,status",
       }),
     );
@@ -2129,7 +2125,7 @@ export function instagram(
     };
 
     const result = object(
-      await request(`/${encodeURIComponent(selected.accountId)}/media`, context, undefined, query),
+      await request(node(selected.accountId, "/media"), context, undefined, query),
     );
 
     const items = array(result["data"]).map((entry) => publicFields(entry, mediaReadFields));
@@ -2153,7 +2149,7 @@ export function instagram(
 
     const result = object(
       await request(
-        flavor === "facebook-login" ? `/${encodeURIComponent(selected.accountId)}` : "/me",
+        flavor === "facebook-login" ? node(selected.accountId) : "/me",
         context,
         undefined,
         {
@@ -2263,7 +2259,7 @@ export function instagram(
 
     try {
       result = writeObject(
-        await request(`/${encodeURIComponent(account.accountId)}/media_publish`, context, {
+        await request(node(account.accountId, "/media_publish"), context, {
           creation_id: containerId,
         }),
         "instagram.posts.publish",
@@ -2377,7 +2373,7 @@ export function instagram(
     await workflows.update(workflow.id, { stage: "unknown" });
 
     const parent = writeObject(
-      await request(`/${encodeURIComponent(account.accountId)}/media`, context, {
+      await request(node(account.accountId, "/media"), context, {
         media_type: "CAROUSEL",
         children: workflow.childIds.join(","),
         caption: workflow.caption,
@@ -2454,7 +2450,7 @@ export function instagram(
   const readAccount = async (context: AdapterOperationContext) => {
     const response = object(
       await request(
-        flavor === "facebook-login" ? `/${encodeURIComponent(options.auth.accountId)}` : "/me",
+        flavor === "facebook-login" ? node(options.auth.accountId) : "/me",
         context,
         undefined,
         {
@@ -2556,7 +2552,7 @@ export function instagram(
     };
 
     const result = validatedObject(
-      await request(`/${encodeURIComponent(account.accountId)}/tags`, context, undefined, query),
+      await request(node(account.accountId, "/tags"), context, undefined, query),
       "instagram.mentions.read",
     );
 
@@ -2603,7 +2599,7 @@ export function instagram(
     const limit = input.limit === undefined ? undefined : pageLimit(input.limit, 100);
 
     const result = validatedObject(
-      await request(`/${encodeURIComponent(account.accountId)}/conversations`, context, undefined, {
+      await request(node(account.accountId, "/conversations"), context, undefined, {
         platform: "instagram",
         fields: conversationFields.join(","),
         ...definedFields({ after: input.cursor, limit: limit?.toString() }),
@@ -2624,7 +2620,7 @@ export function instagram(
     const cursor = input.cursor === undefined ? undefined : expansionCursor(input.cursor);
 
     const result = validatedObject(
-      await request(`/${encodeURIComponent(conversation.conversationId)}`, context, undefined, {
+      await request(node(conversation.conversationId), context, undefined, {
         fields: `messages${limit === undefined ? "" : `.limit(${limit})`}${cursor === undefined ? "" : `.after(${cursor})`}{${messageFields.join(",")}}`,
       }),
       "instagram.messages.read",
@@ -2652,7 +2648,7 @@ export function instagram(
     context: AdapterOperationContext,
   ): Promise<string> => {
     const result = validatedObject(
-      await request(`/${encodeURIComponent(conversation.conversationId)}`, context, undefined, {
+      await request(node(conversation.conversationId), context, undefined, {
         fields: "participants",
       }),
       "instagram.messages.write",
@@ -2699,7 +2695,7 @@ export function instagram(
   };
 
   const messengerProfile = (account: ConnectedAccountRef) =>
-    `/${encodeURIComponent(account.accountId)}/messenger_profile`;
+    node(account.accountId, "/messenger_profile");
 
   const confirmProfileWrite = (result: JsonValue) => {
     if (!isJsonObject(result) || result["success"] !== true)
@@ -2747,7 +2743,7 @@ export function instagram(
       );
 
     const result = writeObject(
-      await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+      await request(node(account.accountId, "/messages"), context, {
         recipient: { id: recipientId },
         message: { text },
       }),
@@ -3235,7 +3231,7 @@ export function instagram(
             await workflows.update(workflow.id, { stage: "unknown" });
 
             const created = writeObject(
-              await request(`/${encodeURIComponent(target.account.accountId)}/media`, context, {
+              await request(node(target.account.accountId, "/media"), context, {
                 ...(item.kind === "image"
                   ? {
                       image_url: item.source.url,
@@ -3304,7 +3300,7 @@ export function instagram(
         const fields = [...mediaReadFields, ...ownerCounterFields];
 
         return publicFields(
-          await request(`/${encodeURIComponent(ref.postId)}`, context, undefined, {
+          await request(node(ref.postId), context, undefined, {
             fields: fields.join(","),
           }),
           fields,
@@ -3403,7 +3399,7 @@ export function instagram(
         };
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(ref.postId)}/comments`, context, undefined, query),
+          await request(node(ref.postId, "/comments"), context, undefined, query),
           "instagram.comments.read",
         );
 
@@ -3417,7 +3413,7 @@ export function instagram(
         authorize(ref, context);
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(ref.commentId)}/replies`, context, {
+          await request(node(ref.commentId, "/replies"), context, {
             message: content.text,
           }),
           "instagram.comments.write",
@@ -3457,14 +3453,14 @@ export function instagram(
         authorize(ref, context);
 
         const media = validatedObject(
-          await request(`/${encodeURIComponent(ref.postId)}`, context, undefined, {
+          await request(node(ref.postId), context, undefined, {
             fields: "media_product_type",
           }),
           "instagram.analytics.read",
         );
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(ref.postId)}/insights`, context, undefined, {
+          await request(node(ref.postId, "/insights"), context, undefined, {
             metric:
               // `views` replaces the deprecated `impressions` metric (Graph v26.0).
               media["media_product_type"] === "STORY"
@@ -3506,7 +3502,7 @@ export function instagram(
 
         if (input.profileId === undefined && input.handle === undefined) {
           const own = validatedObject(
-            await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+            await request(node(account.accountId), context, undefined, {
               fields:
                 flavor === "facebook-login"
                   ? `id,${ownProfileFields}`
@@ -3521,7 +3517,7 @@ export function instagram(
           if (ownId !== undefined) profile = { ...profile, id: ownId };
         } else if (input.profileId !== undefined) {
           profile = publicFields(
-            await request(`/${encodeURIComponent(input.profileId)}`, context, undefined, {
+            await request(node(input.profileId), context, undefined, {
               fields:
                 "id,username,name,biography,profile_picture_url,followers_count,follows_count,media_count,website",
             }),
@@ -3541,7 +3537,7 @@ export function instagram(
             );
 
           const response = object(
-            await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+            await request(node(account.accountId), context, undefined, {
               fields: `business_discovery.username(${username}){id,username,biography,followers_count,media_count,website}`,
             }),
           );
@@ -3586,7 +3582,7 @@ export function instagram(
 
         confirmWrite(
           await request(
-            `/${encodeURIComponent(commentId)}`,
+            node(commentId),
             context,
             undefined,
             { hide: String(hidden) },
@@ -3600,7 +3596,7 @@ export function instagram(
         authorize(account, context);
 
         confirmWrite(
-          await request(`/${encodeURIComponent(commentId)}`, context, undefined, {}, "DELETE"),
+          await remove(node(commentId), context),
           "instagram.comments.delete",
           "Instagram did not confirm the comment deletion. Read the comment before retrying.",
         );
@@ -3610,7 +3606,7 @@ export function instagram(
 
         confirmWrite(
           await request(
-            `/${encodeURIComponent(mediaId)}`,
+            node(mediaId),
             context,
             undefined,
             { comment_enabled: String(enabled) },
@@ -3631,7 +3627,7 @@ export function instagram(
 
         return page(
           validatedObject(
-            await request(`/${encodeURIComponent(commentId)}/replies`, context, undefined, query),
+            await request(node(commentId, "/replies"), context, undefined, query),
             "instagram.comments.replies.read",
           ),
           ["id", "text", "timestamp", "username"],
@@ -3644,7 +3640,7 @@ export function instagram(
         requireFacebookLoginForMentionLookup("mentioned_media");
 
         return validatedObject(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: `mentioned_media.media_id(${encodeURIComponent(mediaId)}){id,caption,media_type,media_url,timestamp,username,comments_count,like_count}`,
           }),
           "instagram.mentions.read",
@@ -3655,7 +3651,7 @@ export function instagram(
         requireFacebookLoginForMentionLookup("mentioned_comment");
 
         return validatedObject(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: `mentioned_comment.comment_id(${encodeURIComponent(commentId)}){id,text,timestamp,like_count,media}`,
           }),
           "instagram.mentions.read",
@@ -3701,7 +3697,7 @@ export function instagram(
           `business_discovery.username(${username}){id,username,biography,followers_count,media_count,website,media.limit(25){id,caption,media_type,permalink,timestamp}}`;
 
         return object(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: selectedFields,
           }),
         );
@@ -3771,7 +3767,7 @@ export function instagram(
 
         return publicFields(
           validatedObject(
-            await request(`/${encodeURIComponent(audioId)}`, context, undefined, {
+            await request(node(audioId), context, undefined, {
               user_id: account.accountId,
             }),
             "instagram.audio.search",
@@ -3788,7 +3784,7 @@ export function instagram(
           stage === "container" ? "copyright_check_status" : "copyright_check_information";
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(id)}`, context, undefined, { fields: field }),
+          await request(node(id), context, undefined, { fields: field }),
           "instagram.posts.copyrightCheck",
         );
 
@@ -3835,7 +3831,7 @@ export function instagram(
 
         const created = writeObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/media`,
+            node(account.accountId, "/media"),
             context,
             {
               media_type: mediaType,
@@ -3985,7 +3981,7 @@ export function instagram(
         requireFacebookLogin("instagram.media.upload");
 
         return validatedObject(
-          await request(`/${encodeURIComponent(containerId)}`, context, undefined, {
+          await request(node(containerId), context, undefined, {
             fields: "id,status,status_code,video_status",
           }),
           "instagram.media.upload",
@@ -3996,7 +3992,7 @@ export function instagram(
 
         return page(
           validatedObject(
-            await request(`/${encodeURIComponent(mediaId)}/children`, context, undefined, {
+            await request(node(mediaId, "/children"), context, undefined, {
               fields: childFields.join(","),
             }),
             "instagram.posts.read",
@@ -4054,7 +4050,7 @@ export function instagram(
         requireFacebookLogin("instagram.collaboration.read");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(mediaId)}/collaborators`, context, undefined, {
+          await request(node(mediaId, "/collaborators"), context, undefined, {
             fields: "id,username,invite_status",
           }),
           "instagram.collaboration.read",
@@ -4095,7 +4091,7 @@ export function instagram(
 
         const result = writeObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/collaboration_invites`,
+            node(account.accountId, "/collaboration_invites"),
             context,
             { media_id: mediaId, accept },
           ),
@@ -4114,7 +4110,7 @@ export function instagram(
 
         const result = validatedObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/conversations`,
+            node(account.accountId, "/conversations"),
             context,
             undefined,
             {
@@ -4188,7 +4184,7 @@ export function instagram(
 
         const result = validatedObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/connected_threads_user`,
+            node(account.accountId, "/connected_threads_user"),
             context,
             undefined,
             { fields: "threads_user_id" },
@@ -4256,7 +4252,7 @@ export function instagram(
 
         const result = writeObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/upcoming_events`,
+            node(account.accountId, "/upcoming_events"),
             context,
             eventFields(event, "create"),
           ),
@@ -4277,7 +4273,7 @@ export function instagram(
           );
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(eventId)}`, context, fields),
+          await request(node(eventId), context, fields),
           "instagram.events.write",
         );
 
@@ -4309,7 +4305,7 @@ export function instagram(
         const message = nonEmptyText(text, "instagram.comments.write", "Comment text");
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(mediaId)}/comments`, context, { message }),
+          await request(node(mediaId, "/comments"), context, { message }),
           "instagram.comments.write",
         );
 
@@ -4331,7 +4327,7 @@ export function instagram(
         ];
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(commentId)}`, context, undefined, {
+          await request(node(commentId), context, undefined, {
             fields: fields.join(","),
           }),
           "instagram.comments.read",
@@ -4352,7 +4348,7 @@ export function instagram(
         requireFacebookLogin("instagram.comments.read");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(mediaId)}/ordered_comments`, context, undefined, {
+          await request(node(mediaId, "/ordered_comments"), context, undefined, {
             fields: commentFields.join(","),
             limit: String(pageLimit(limit)),
             ...definedFields({ after: cursor }),
@@ -4367,7 +4363,7 @@ export function instagram(
         const message = nonEmptyText(text, "instagram.mentions.reply", "Mention reply text");
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(account.accountId)}/mentions`, context, {
+          await request(node(account.accountId, "/mentions"), context, {
             media_id: nonEmptyText(mediaId, "instagram.mentions.reply", "mediaId"),
             message,
             ...definedFields({ comment_id: commentId }),
@@ -4382,7 +4378,7 @@ export function instagram(
         const message = outgoingMessageWire({ kind: "text", text });
 
         return sentMessage(
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { comment_id: nonEmptyText(commentId, messageOperation, "commentId") },
             message,
           }),
@@ -4400,7 +4396,7 @@ export function instagram(
         const body = outgoingMessageWire(message);
 
         return sentMessage(
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: nonEmptyText(recipientId, messageOperation, "recipientId") },
             message: body,
             ...definedFields({
@@ -4416,7 +4412,7 @@ export function instagram(
 
         senderActionAnswer(
           recipientId,
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: recipientId },
             sender_action: "react",
             payload: {
@@ -4431,7 +4427,7 @@ export function instagram(
 
         senderActionAnswer(
           recipientId,
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: recipientId },
             sender_action: "unreact",
             payload: { message_id: nonEmptyText(messageId, messageOperation, "messageId") },
@@ -4446,7 +4442,7 @@ export function instagram(
 
         senderActionAnswer(
           recipientId,
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: nonEmptyText(recipientId, messageOperation, "recipientId") },
             sender_action: action,
           }),
@@ -4570,7 +4566,7 @@ export function instagram(
         authorize(account, context);
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(recipientId)}`, context, undefined, {
+          await request(node(recipientId), context, undefined, {
             fields:
               "name,username,profile_pic,follower_count,is_user_follow_business,is_business_follow_user,is_verified_user",
           }),
@@ -4610,7 +4606,7 @@ export function instagram(
 
         return insightRows(
           validatedObject(
-            await request(`/${encodeURIComponent(mediaId)}/insights`, context, undefined, {
+            await request(node(mediaId, "/insights"), context, undefined, {
               metric: metrics.join(","),
               ...definedFields({ breakdown }),
             }),
@@ -4643,7 +4639,7 @@ export function instagram(
         return insightRows(
           validatedObject(
             await request(
-              `/${encodeURIComponent(account.accountId)}/insights`,
+              node(account.accountId, "/insights"),
               context,
               undefined,
               {
@@ -4681,7 +4677,7 @@ export function instagram(
         const [row] = insightRows(
           validatedObject(
             await request(
-              `/${encodeURIComponent(account.accountId)}/insights`,
+              node(account.accountId, "/insights"),
               context,
               undefined,
               {
@@ -4721,7 +4717,7 @@ export function instagram(
           pageId === undefined ? account.accountId : numericId(pageId, operation, "pageId");
 
         const result = await request(
-          `/${encodeURIComponent(target)}/subscribed_apps`,
+          node(target, "/subscribed_apps"),
           context,
           undefined,
           { subscribed_fields: fields.join(",") },
@@ -4772,7 +4768,7 @@ export function instagram(
           );
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(pageId)}`, context, undefined, {
+          await request(node(pageId), context, undefined, {
             fields: "instagram_business_account{id,username}",
           }),
           "instagram.accounts.discover",
@@ -4792,7 +4788,7 @@ export function instagram(
         requireFacebookLogin("instagram.product.tagging");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: "shopping_product_tag_eligibility",
           }),
           "instagram.product.tagging",
@@ -4848,7 +4844,7 @@ export function instagram(
         requireFacebookLogin("instagram.product.tagging");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(mediaId)}/product_tags`, context),
+          await request(node(mediaId, "/product_tags"), context),
           "instagram.product.tagging",
         );
 
@@ -4887,7 +4883,7 @@ export function instagram(
           };
         });
 
-        const result = await request(`/${encodeURIComponent(mediaId)}/product_tags`, context, {
+        const result = await request(node(mediaId, "/product_tags"), context, {
           updated_tags,
         });
 
@@ -4946,7 +4942,7 @@ export function instagram(
         });
 
         const created = writeObject(
-          await request(`/${encodeURIComponent(account.accountId)}/media`, context, {
+          await request(node(account.accountId, "/media"), context, {
             media_type: "REELS",
             video_url: videoUrl,
             ...definedFields({ caption: caption === "" ? undefined : caption }),
@@ -4982,7 +4978,7 @@ export function instagram(
         });
 
         const created = writeObject(
-          await request(`/${encodeURIComponent(account.accountId)}/media`, context, {
+          await request(node(account.accountId, "/media"), context, {
             media_type: "STORIES",
             ...(videoUrl === undefined ? { image_url: mediaUrl } : { video_url: videoUrl }),
             ...fields,
@@ -5033,7 +5029,7 @@ export function instagram(
 
         return object(
           await request(
-            `/${encodeURIComponent(account.accountId)}/content_publishing_limit`,
+            node(account.accountId, "/content_publishing_limit"),
             context,
             undefined,
             { fields: "config,quota_usage" },
