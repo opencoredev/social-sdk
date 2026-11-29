@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-11-25T08:38:39.584Z",
+  "recordedAt": "2026-11-29T07:24:49.482Z",
   "runtime": "v22.22.1",
   "methodology": "Fresh 256 KiB chunks, sequential upload, injected consuming fetch; peak sampled at each consumed chunk. GC only between runs. No provider/network verification.",
   "uploads": [
@@ -8,24 +8,24 @@
       "chunkBytes": 262144,
       "maxOutstandingBytes": 524288,
       "peakArrayBufferGrowthBytes": 16786308,
-      "peakRssGrowthBytes": 13496320,
-      "elapsedMs": 33.59024599999999
+      "peakRssGrowthBytes": 13426688,
+      "elapsedMs": 44.669895999999994
     },
     {
       "totalBytes": 134217728,
       "chunkBytes": 262144,
       "maxOutstandingBytes": 524288,
       "peakArrayBufferGrowthBytes": 33554432,
-      "peakRssGrowthBytes": 30953472,
-      "elapsedMs": 16.398661000000004
+      "peakRssGrowthBytes": 29831168,
+      "elapsedMs": 19.64424299999999
     },
     {
       "totalBytes": 536870912,
       "chunkBytes": 262144,
       "maxOutstandingBytes": 524288,
-      "peakArrayBufferGrowthBytes": 55836672,
-      "peakRssGrowthBytes": 33030144,
-      "elapsedMs": 40.79397900000001
+      "peakArrayBufferGrowthBytes": 49020928,
+      "peakRssGrowthBytes": 29138944,
+      "elapsedMs": 65.129862
     }
   ]
 }
