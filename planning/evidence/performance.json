@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-11-29T07:24:49.234Z",
+  "recordedAt": "2026-11-25T08:38:39.404Z",
   "runner": {
     "platform": "linux",
     "architecture": "x64",
@@ -16,29 +16,29 @@
   },
   "bundles": {
     "core": {
-      "minifiedBytes": 51902,
-      "gzipBytes": 14396
+      "minifiedBytes": 51941,
+      "gzipBytes": 14405
     },
     "managed": {
-      "minifiedBytes": 134747,
-      "gzipBytes": 40952
+      "minifiedBytes": 134783,
+      "gzipBytes": 40959
     }
   },
   "preparation": {
-    "coldMs": 1.328244999999999,
-    "p50Ms": 0.011659999999999116,
-    "p95Ms": 0.0207590000000053,
+    "coldMs": 0.5341529999999999,
+    "p50Ms": 0.008659999999999002,
+    "p95Ms": 0.01255000000000095,
     "samples": 1000
   },
   "dispatch": {
-    "p50Ms": 0.04294899999999302,
-    "p95Ms": 0.1005660000000006,
+    "p50Ms": 0.03453900000000232,
+    "p95Ms": 0.04979900000000015,
     "samples": 200
   },
   "baseline": {
-    "p50Ms": 0.0001299999999986312,
-    "p95Ms": 0.0003600000000005821,
+    "p50Ms": 0.00009000000000014552,
+    "p95Ms": 0.00023000000000195087,
     "samples": 200
   },
-  "dispatchOverheadP95Ms": 0.10020600000000002
+  "dispatchOverheadP95Ms": 0.0495689999999982
 }
