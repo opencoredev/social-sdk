@@ -5,6 +5,7 @@ import {
   sendYouTubeUpload,
   type YouTubeUploadSession,
 } from "../src/platforms/youtube-upload.js";
+import { fakeClock, settled, until } from "./fake-clock.js";
 
 it("bounds an uncooperative fetch without waiting for abort", async () => {
   const started = Date.now();
@@ -96,7 +97,9 @@ it("does not dispatch when the supplied deadline already expired", async () => {
   assert.equal(calls, 0);
 });
 
-it("shares timeout budget across multiple chunks", async () => {
+it("shares timeout budget across multiple chunks", async (t) => {
+  fakeClock(t);
+
   const session: YouTubeUploadSession = {
     url: "https://www.googleapis.com/upload/youtube/v3/videos",
     size: 16 * 1024 * 1024,
@@ -106,7 +109,8 @@ it("shares timeout budget across multiple chunks", async () => {
 
   const bytes = new Uint8Array(session.size);
   let calls = 0;
-  await assert.rejects(
+
+  const rejected = assert.rejects(
     () =>
       sendYouTubeUpload(
         session,
@@ -127,9 +131,9 @@ it("shares timeout budget across multiple chunks", async () => {
         },
         {
           accessToken: "token",
-          // Generous enough that the first chunk always dispatches on a slow
-          // runner, and exhausted long before the response, so a second chunk
-          // can never be sent.
+          // Fake time stands still until the test advances it, so the first chunk always
+          // dispatches, and the budget runs out before the response, so a second chunk can
+          // never be sent.
           timeoutMs: 500,
           fetch: async () => {
             calls++;
@@ -144,6 +148,10 @@ it("shares timeout budget across multiple chunks", async () => {
       ),
     (error: { code?: string }) => error.code === "timeout" || error.code === "ambiguous_outcome",
   );
+
+  await until(() => calls === 1);
+  t.mock.timers.tick(700);
+  await settled(rejected);
   assert.equal(calls, 1);
 });
 

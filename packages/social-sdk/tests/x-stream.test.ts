@@ -1,4 +1,4 @@
-import { it } from "node:test";
+import { it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { connectedAccountRef, createSocial, type AdapterOperationContext } from "../src/index.js";
 import { x, type XStreamEvent } from "../src/platforms/x.js";
@@ -52,6 +52,16 @@ function native(fetch: typeof globalThis.fetch, withAppToken = true) {
   if (api === undefined) throw new Error("The X adapter did not expose native operations.");
 
   return api;
+}
+
+/** Lets pending work run on the real clock until the condition holds or the wait ends. */
+async function eventually(condition: () => boolean, waitMs: number): Promise<boolean> {
+  const deadline = performance.now() + waitMs;
+
+  while (!condition() && performance.now() < deadline)
+    await new Promise((resolve) => setImmediate(resolve));
+
+  return condition();
 }
 
 async function collect(events: AsyncIterable<XStreamEvent>): Promise<XStreamEvent[]> {
@@ -173,13 +183,55 @@ it("X filtered stream stops with cancelled when the context signal aborts", asyn
 });
 
 it("X filtered stream fails with timeout when neither data nor keep-alive arrives", async () => {
-  const api = native(async () => new Response(openBody([], () => undefined)));
+  mock.timers.enable({ apis: ["setTimeout"] });
 
-  await assert.rejects(collect(api.stream({ account, context: context(), stallTimeoutMs: 1000 })), {
-    name: "SocialError",
-    code: "timeout",
-    message: /1000 ms/,
-  });
+  try {
+    let reading = false;
+    let settled = false;
+
+    const api = native(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>(
+            {
+              pull() {
+                reading = true;
+
+                return new Promise(() => undefined);
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        ),
+    );
+
+    const failure = assert
+      .rejects(collect(api.stream({ account, context: context(), stallTimeoutMs: 1000 })), {
+        name: "SocialError",
+        code: "timeout",
+        message: /1000 ms/,
+      })
+      .finally(() => {
+        settled = true;
+      });
+
+    assert.ok(await eventually(() => reading, 2000), "the stream must start waiting for data");
+    mock.timers.tick(999);
+    assert.equal(
+      await eventually(() => settled, 50),
+      false,
+      "the stream must stay open until the stall timeout elapses",
+    );
+
+    mock.timers.tick(1);
+    assert.ok(
+      await eventually(() => settled, 2000),
+      "the stream must fail once the stall timeout elapses",
+    );
+    await failure;
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 it("X filtered stream maps connection failures to structured errors", async () => {

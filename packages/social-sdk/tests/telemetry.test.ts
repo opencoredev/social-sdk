@@ -409,7 +409,7 @@ it("telemetry never rejects and gives up on a hanging endpoint after its timeout
 
     const hanging = createCliTelemetry(
       h.options({
-        timeoutMs: 50,
+        timeoutMs: 1,
         fetch: (_input, init) =>
           new Promise((_resolve, reject) => {
             // A real socket keeps the process alive; this timer stands in for it.
@@ -537,12 +537,15 @@ it(
   async () => {
     const root = await mkdtemp(join(tmpdir(), "social-sdk-telemetry-exit-"));
     const sockets: Socket[] = [];
+    const bounds = join(root, "bounds");
+    const stalled = join(root, "stalled");
     // Accepts TCP and never answers TLS, the case where fetch leaves a
     // connection attempt alive for about ten seconds after its abort.
 
     const server = createServer((socket) => {
       sockets.push(socket);
       socket.on("error", () => {});
+      writeFileSync(stalled, "");
     });
 
     try {
@@ -556,6 +559,20 @@ it(
         preload,
         `const original = globalThis.fetch;
 globalThis.fetch = (url, init) => original(String(url).replace("https://y.social-sdk.dev", "https://127.0.0.1:${address.port}"), init);
+// Records the bound the CLI asks for, then fires it as soon as the endpoint
+// holds a stalled connection instead of after waiting it out in real time.
+const { appendFileSync, existsSync } = await import("node:fs");
+AbortSignal.timeout = (ms) => {
+  appendFileSync(${JSON.stringify(bounds)}, ms + "\\n");
+  const controller = new AbortController();
+  const poll = setInterval(() => {
+    if (!existsSync(${JSON.stringify(stalled)})) return;
+    clearInterval(poll);
+    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  }, 5);
+  poll.unref();
+  return controller.signal;
+};
 `,
       );
 
@@ -608,8 +625,15 @@ globalThis.fetch = (url, init) => original(String(url).replace("https://y.social
       assert.equal(object(parseJson(stdout))["command"], "version");
       assert.ok(stderr.includes(TELEMETRY_NOTICE), "first run prints the notice on stderr");
       assert.ok(sockets.length > 0, "the event was attempted against the stalled endpoint");
-      // 1.5 s telemetry wait plus runtime and TypeScript loader startup.
-      assert.ok(elapsed < 7000, `process took ${elapsed} ms to exit`);
+      const requested = (await readFile(bounds, "utf8")).split("\n").filter(Boolean).map(Number);
+      assert.equal(requested.length, 1, "the CLI sets one bound, on the usage event");
+      const [bound = Number.NaN] = requested;
+      assert.ok(bound > 0, `the usage event is bounded, got ${bound} ms`);
+      // The telemetry wait the preload skipped, plus runtime and TypeScript loader startup.
+      assert.ok(
+        elapsed + bound < 7000,
+        `process took ${elapsed} ms plus its ${bound} ms bound to exit`,
+      );
     } finally {
       for (const socket of sockets) socket.destroy();
       server.close();

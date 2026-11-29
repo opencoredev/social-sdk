@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 for (const mode of ["billing", "transient", "rate-limited", "json", "utf8", "oversized"])
   it(`the documented stream loop handles ${mode} without replaying terminal errors`, async () => {
@@ -30,7 +29,7 @@ let calls = 0;
 const backoffs = [];
 const originalSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (callback, delay, ...args) => {
-  if (delay >= 60_000) {
+  if (delay === 250 || delay >= 60_000) {
     backoffs.push(delay);
     return originalSetTimeout(callback, 0, ...args);
   }
@@ -51,19 +50,18 @@ async function runSample() {
 ${sample.replace('import { SocialError } from "@opencoredev/social-sdk";', "")}
 }
 import { SocialError } from ${JSON.stringify(core)};
-await assert.rejects(runSample(), { code: ${JSON.stringify(mode === "billing" || mode === "transient" || mode === "rate-limited" ? "billing_required" : "upstream_failure")} });
+try {
+  await assert.rejects(runSample(), { code: ${JSON.stringify(mode === "billing" || mode === "transient" || mode === "rate-limited" ? "billing_required" : "upstream_failure")} });
+} finally {
+  globalThis.setTimeout = originalSetTimeout;
+}
 assert.equal(calls, ${mode === "transient" || mode === "rate-limited" ? 2 : 1});
 if (${JSON.stringify(mode)} === "rate-limited") assert.deepEqual(backoffs, [60_000]);
+if (${JSON.stringify(mode)} === "transient") assert.deepEqual(backoffs, [250]);
 `,
       );
 
-      const result = spawnSync("node", ["--import", "tsx", script], {
-        cwd: resolve(root),
-        encoding: "utf8",
-        timeout: 5000,
-      });
-
-      assert.equal(result.status, 0, result.stderr);
+      await import(pathToFileURL(script).href);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

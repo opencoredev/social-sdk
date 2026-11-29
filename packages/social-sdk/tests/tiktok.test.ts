@@ -1,4 +1,4 @@
-import { it } from "node:test";
+import { it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createSocial, connectedAccountRef } from "../src/index.js";
 import { definedFields } from "../src/core/fields.js";
@@ -868,6 +868,11 @@ for (const transport of ["custom", "default"]) {
       let pulledBytes = 0;
       let cancelled = false;
       const chunk = new Uint8Array(64 * 1024).fill(32);
+      let stalled = () => {};
+
+      const stall = new Promise<void>((resolve) => {
+        stalled = resolve;
+      });
 
       const fetch: typeof globalThis.fetch = async () => {
         calls++;
@@ -876,7 +881,12 @@ for (const transport of ["custom", "default"]) {
           new ReadableStream<Uint8Array>(
             {
               pull(controller) {
-                if (bodyKind === "stalled") return new Promise<void>(() => {});
+                if (bodyKind === "stalled") {
+                  stalled();
+
+                  return new Promise<void>(() => {});
+                }
+
                 pulledBytes += chunk.byteLength;
                 controller.enqueue(chunk);
 
@@ -903,6 +913,10 @@ for (const transport of ["custom", "default"]) {
       const originalFetch = globalThis.fetch;
 
       if (transport === "default") globalThis.fetch = fetch;
+      // The budget clock and the request deadline timer move together, only when the test says so.
+      let now = performance.now();
+      mock.method(performance, "now", () => now);
+      mock.timers.enable({ apis: ["setTimeout"] });
 
       try {
         const adapter = tiktok({
@@ -912,32 +926,53 @@ for (const transport of ["custom", "default"]) {
         });
 
         assert.ok(adapter.native);
-        await assert.rejects(
-          adapter.native.uploadDraft({
-            account,
-            video: {},
-            context: {
-              ...context,
-              retryBudget: { maxAttempts: 5, maxElapsedMs: bodyKind === "stalled" ? 20 : 1000 },
-            },
-          }),
-          (error: Error) => {
-            assert.ok(error instanceof SocialError);
-            assert.equal(error.code, "rate_limited");
-            assert.equal(error.upstreamStatus, 429);
-            assert.deepEqual(error.retryDisposition, { kind: "after-delay", delayMs: 2000 });
-            assert.equal(error.upstreamCode, undefined);
 
-            return true;
-          },
-        );
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        let settled = false;
+
+        const outcome = assert
+          .rejects(
+            adapter.native.uploadDraft({
+              account,
+              video: {},
+              context: {
+                ...context,
+                retryBudget: { maxAttempts: 5, maxElapsedMs: bodyKind === "stalled" ? 20 : 1000 },
+              },
+            }),
+            (error: Error) => {
+              assert.ok(error instanceof SocialError);
+              assert.equal(error.code, "rate_limited");
+              assert.equal(error.upstreamStatus, 429);
+              assert.deepEqual(error.retryDisposition, { kind: "after-delay", delayMs: 2000 });
+              assert.equal(error.upstreamCode, undefined);
+
+              return true;
+            },
+          )
+          .finally(() => {
+            settled = true;
+          });
+
+        if (bodyKind === "stalled") await stall;
+
+        for (let step = 0; !settled && step < 1000; step++) {
+          now += 1;
+          mock.timers.tick(1);
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        await outcome;
+        now += 30;
+        mock.timers.tick(30);
+        await new Promise((resolve) => setImmediate(resolve));
         assert.equal(calls, 1);
         assert.equal(cancelled, true);
         assert.ok(pulledBytes <= 2 * 1024 * 1024 + chunk.byteLength);
 
         if (bodyKind === "declared") assert.equal(pulledBytes, 0);
       } finally {
+        mock.timers.reset();
+        mock.restoreAll();
         globalThis.fetch = originalFetch;
       }
     });

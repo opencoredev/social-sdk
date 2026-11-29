@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { describe, it, mock } from "node:test";
 import { connectedAccountRef, type AdapterOperationContext } from "../src/core/index.js";
 import { SocialError } from "../src/core/errors.js";
 import { definedFields } from "../src/core/fields.js";
@@ -222,34 +221,47 @@ describe("Instagram resumable upload outcomes", () => {
 
     const native = igNative(fetch, "facebook-login");
     const ctx = context(100);
+    // The shared budget runs on the monotonic clock; move it past the deadline instead of sleeping.
+    let now = performance.now();
+    mock.method(performance, "now", () => now);
 
-    const created = await native.createResumableUpload({
-      account: ig,
-      mediaType: "REELS",
-      context: ctx,
-    });
-
-    await delay(120);
-
-    await assert.rejects(
-      native.uploadVideo({
+    try {
+      const created = await native.createResumableUpload({
         account: ig,
-        uploadUri: created.uploadUri,
-        source: { kind: "blob", blob: new Blob(["offline bytes"]) },
+        mediaType: "REELS",
         context: ctx,
-      }),
-      (error: SocialError) => {
-        assert.ok(error instanceof SocialError);
-        assert.equal(error.code, "timeout");
+      });
 
-        return true;
-      },
-    );
+      now += 120;
+
+      await assert.rejects(
+        native.uploadVideo({
+          account: ig,
+          uploadUri: created.uploadUri,
+          source: { kind: "blob", blob: new Blob(["offline bytes"]) },
+          context: ctx,
+        }),
+        (error: SocialError) => {
+          assert.ok(error instanceof SocialError);
+          assert.equal(error.code, "timeout");
+
+          return true;
+        },
+      );
+    } finally {
+      mock.restoreAll();
+    }
+
     assert.equal(requests, 1, "no upload is sent after the shared deadline");
   });
 
   it("aborts an upload that outlasts the budget and reports it as uncertain", async () => {
     let aborted = false;
+    let dispatched = () => {};
+
+    const dispatch = new Promise<void>((resolve) => {
+      dispatched = resolve;
+    });
 
     const fetch: typeof globalThis.fetch = async (_input, init) =>
       new Promise<Response>((_resolve, reject) => {
@@ -257,9 +269,35 @@ describe("Instagram resumable upload outcomes", () => {
           aborted = true;
           reject(new Error("offline upload aborted"));
         });
+        dispatched();
       });
 
-    await assert.rejects(upload(fetch, context(50)), uncertain);
+    // The budget clock and the upload deadline timer move together, only when the test says so.
+    let now = performance.now();
+    mock.method(performance, "now", () => now);
+    mock.timers.enable({ apis: ["setTimeout"] });
+
+    try {
+      let settled = false;
+
+      const outcome = assert.rejects(upload(fetch, context(50)), uncertain).finally(() => {
+        settled = true;
+      });
+
+      await dispatch;
+
+      for (let step = 0; !settled && step < 1000; step++) {
+        now += 1;
+        mock.timers.tick(1);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      await outcome;
+    } finally {
+      mock.timers.reset();
+      mock.restoreAll();
+    }
+
     assert.equal(aborted, true);
   });
 });
