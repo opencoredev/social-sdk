@@ -1,4 +1,4 @@
-import { parseJson, type JsonValue } from "./json.js";
+import { decodeUtf8, parseJson, type JsonValue } from "./json.js";
 import { fetchWithoutRedirects } from "./redirect.js";
 
 /** Portable, bounded HTTP transport. Construction performs no I/O. */
@@ -240,7 +240,7 @@ export async function readJson(
   const bytes = await readBytes(response, limit, signal);
 
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const text = decodeUtf8(bytes);
 
     if (!text.trim()) return null;
 

@@ -1,4 +1,4 @@
-import { parseJson } from "../transport/json.js";
+import { decodeUtf8, parseJson } from "../transport/json.js";
 import { SocialError } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
 import { hex } from "../core/hex.js";
@@ -183,7 +183,7 @@ export async function decodeWebhook(input: {
   let parsed: JsonValue;
 
   try {
-    parsed = parseJson(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    parsed = parseJson(decodeUtf8(bytes));
   } catch {
     throw new SocialError({
       code: "invalid_input",
