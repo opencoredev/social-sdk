@@ -1,4 +1,4 @@
-import { remainingBudget, requestBudget } from "../transport/budget.js";
+import { requestBudget } from "../transport/budget.js";
 import type { ManagedMediaStore } from "./media.js";
 import { SocialError } from "../core/errors.js";
 import type {
@@ -11,7 +11,6 @@ import type {
   JsonObject,
   JsonValue,
   KnownPlatform,
-  MediaAttachment,
   Platform,
   PreparationIssue,
   PreparedPublishTarget,
@@ -19,7 +18,7 @@ import type {
 import { createHttp, HttpError, type HttpExchange, type HttpOptions } from "../transport/http.js";
 import { httpSocialError, providerErrorDecoder } from "../transport/provider-errors.js";
 import { isJsonValue } from "../transport/json.js";
-import { httpsUrl, upload } from "../transport/upload.js";
+import { httpsUrl } from "../transport/upload.js";
 import { definedFields } from "../core/fields.js";
 import {
   isBoolean,
@@ -27,7 +26,6 @@ import {
   isJsonObject,
   isString,
   object,
-  string,
   type JsonField,
 } from "../transport/validation.js";
 
@@ -790,61 +788,6 @@ export function managedPreparation(
   }
 
   return issues;
-}
-
-export async function uploadManagedMedia(
-  item: MediaAttachment,
-  presign: (body: JsonObject) => Promise<JsonValue>,
-  config: {
-    options: ManagedOptions;
-    provider: "zernio" | "post-for-me";
-    context: AdapterOperationContext;
-  },
-): Promise<string> {
-  if (item.source.kind === "https-url") return httpsUrl(item.source.url).href;
-
-  if (item.source.kind === "media-ref")
-    throw new SocialError({
-      code: "media_error",
-      operation: "media.upload",
-      message: "Unvalidated media references cannot cross account/backend boundaries.",
-    });
-  const mimeType = string(item.mimeType);
-  const filename = string(item.filename);
-  const source = item.source;
-  const size = item.byteSize ?? (source.kind === "blob" ? source.blob.size : undefined);
-
-  const data = object(
-    await presign(
-      config.provider === "zernio"
-        ? { filename, contentType: mimeType, ...definedFields({ size }) }
-        : {},
-    ),
-  );
-
-  const uploadUrl = string(data[config.provider === "zernio" ? "uploadUrl" : "upload_url"]);
-  const publicUrl = string(data[config.provider === "zernio" ? "publicUrl" : "media_url"]);
-
-  const allowHost =
-    config.options.uploadHostAllowed ??
-    (config.provider === "zernio"
-      ? (host: string) => host.endsWith(".r2.cloudflarestorage.com")
-      : (host: string) => host.endsWith(".supabase.co"));
-
-  await upload({
-    url: uploadUrl,
-    source: {
-      mimeType,
-      ...definedFields({ size, body: source.kind === "blob" ? source.blob : undefined }),
-      open: source.kind === "blob" ? () => source.blob.stream() : source.open,
-    },
-    allowHost,
-    maxBytes: 5 * 1024 * 1024 * 1024,
-    timeoutMs: remainingBudget(config.context),
-    ...definedFields({ fetch: config.options.fetch, signal: config.context.signal }),
-  });
-
-  return httpsUrl(publicUrl).href;
 }
 
 export function accountMatches(
