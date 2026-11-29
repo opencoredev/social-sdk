@@ -1437,6 +1437,7 @@ function zernioWirePost(
 ): ZernioWirePost {
   const config = optionsObject(target);
   const native = { ...data.native };
+  let content = target.content.text ?? "";
 
   if (data.threadItems)
     native["threadItems"] = [
@@ -1517,6 +1518,8 @@ function zernioWirePost(
       native["description"] = description ?? target.content.text ?? "";
 
     if (photo && mediaType === "photo") native["mediaType"] = "photo";
+
+    if (photo) content = optionalString(config["title"]) ?? content;
   }
 
   const subreddit = optionalString(config["subreddit"]);
@@ -1532,14 +1535,7 @@ function zernioWirePost(
       native[key] = value;
   }
 
-  const tiktokPhoto =
-    target.account.platform === "tiktok" &&
-    media.length > 0 &&
-    media.every((item) => item["type"] === "image");
-
-  const tiktokTitle = tiktokPhoto ? optionalString(config["title"]) : undefined;
-
-  return { content: tiktokTitle ?? target.content.text ?? "", native };
+  return { content, native };
 }
 
 /** Zernio's preparation checks for one target, shared by `posts.publish` and native submissions. */
