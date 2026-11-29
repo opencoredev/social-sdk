@@ -611,10 +611,7 @@ export function managedOptionIssues(
     const media = target.content.media ?? [];
     const video = media.length === 1 && media[0]?.kind === "video";
 
-    if (
-      media.some((item) => item.kind === "video") &&
-      (media.length !== 1 || media[0]?.kind !== "video")
-    )
+    if (!video && media.some((item) => item.kind === "video"))
       fail("tiktok.media_mix", "Select one video or an image-only photo post.");
 
     if (media.length > 35)
@@ -658,7 +655,7 @@ export function managedOptionIssues(
 
       if (
         photoTitle !== undefined &&
-        (!isString(photoTitle) || String(photoTitle).length === 0 || String(photoTitle).length > 90)
+        (!isString(photoTitle) || photoTitle.length === 0 || photoTitle.length > 90)
       )
         fail("tiktok.title", "Photo titles are limited to 90 characters.");
 
@@ -666,7 +663,7 @@ export function managedOptionIssues(
 
       if (
         photoDescription !== undefined &&
-        (!isString(photoDescription) || String(photoDescription).length > 4000)
+        (!isString(photoDescription) || photoDescription.length > 4000)
       )
         fail("tiktok.description", "Photo descriptions are limited to 4000 characters.");
 
