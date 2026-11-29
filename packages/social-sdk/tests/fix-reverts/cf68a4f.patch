@@ -1,0 +1,18 @@
+diff --git a/packages/social-sdk/src/platforms/instagram.ts b/packages/social-sdk/src/platforms/instagram.ts
+index 5b83036..c6ad644 100644
+--- a/packages/social-sdk/src/platforms/instagram.ts
++++ b/packages/social-sdk/src/platforms/instagram.ts
+@@ -2020,13 +2020,6 @@ export function instagram(
+ 
+     const confirmed = isJsonValue(result) && isJsonObject(result) ? result["success"] : undefined;
+ 
+-    if (confirmed !== true)
+-      throw new SocialError({
+-        code: "ambiguous_outcome",
+-        operation,
+-        message: "Instagram did not confirm the media deletion. Reconcile before retrying.",
+-        retryDisposition: { kind: "reconcile-first" },
+-      });
+   };
+ 
+   const pageLimit = (limit: number | undefined, max = 50) => {

@@ -1,0 +1,13 @@
+diff --git a/packages/social-sdk/src/platforms/bluesky.ts b/packages/social-sdk/src/platforms/bluesky.ts
+index ed1fb84..4eb5337 100644
+--- a/packages/social-sdk/src/platforms/bluesky.ts
++++ b/packages/social-sdk/src/platforms/bluesky.ts
+@@ -55,7 +55,7 @@ import {
+   type JsonField,
+ } from "../transport/validation.js";
+ 
+-const MAX_IMAGE_BYTES = 2_000_000;
++const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+ 
+ const MAX_IMAGES = 4;
+ 

@@ -1,0 +1,12 @@
+diff --git a/packages/social-sdk/src/cli.ts b/packages/social-sdk/src/cli.ts
+index c990437..dc4a242 100644
+--- a/packages/social-sdk/src/cli.ts
++++ b/packages/social-sdk/src/cli.ts
+@@ -478,7 +478,6 @@ let invokedRealPath = invokedPath;
+ 
+ if (invokedPath) {
+   try {
+-    invokedRealPath = realpathSync(invokedPath);
+   } catch {
+     // Keep the original path when it cannot be resolved.
+   }

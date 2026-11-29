@@ -1,0 +1,14 @@
+diff --git a/packages/social-sdk/src/platforms/tiktok.ts b/packages/social-sdk/src/platforms/tiktok.ts
+index 1318349..3e600a3 100644
+--- a/packages/social-sdk/src/platforms/tiktok.ts
++++ b/packages/social-sdk/src/platforms/tiktok.ts
+@@ -761,9 +761,6 @@ export function tiktok(
+     ])
+       if (!isBoolean(config[key])) fail(`tiktok.${key}`, `Explicit ${key} choice is required.`);
+ 
+-    if (!draft && config["brandedContent"] === true && config["privacy"] === "SELF_ONLY")
+-      fail("tiktok.branded_privacy", "TikTok branded content cannot use private visibility.");
+-
+     const creatorInfoValue = config["creatorInfo"];
+ 
+     if (!draft && !isJsonObject(creatorInfoValue))

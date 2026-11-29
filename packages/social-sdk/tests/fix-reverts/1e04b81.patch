@@ -1,0 +1,15 @@
+diff --git a/packages/social-sdk/src/server/webhooks.ts b/packages/social-sdk/src/server/webhooks.ts
+index c81f2a0..0c061fe 100644
+--- a/packages/social-sdk/src/server/webhooks.ts
++++ b/packages/social-sdk/src/server/webhooks.ts
+@@ -1017,10 +1017,6 @@ function facebookFeedType(value: JsonField): SocialEvent["type"] {
+ 
+   if (item === "comment" && verb === "add") return "comment.received";
+ 
+-  if (item === "reaction" && verb === "add") return "reaction.received";
+-
+-  if (item === "reaction" && verb === "remove") return "reaction.removed";
+-
+   if (
+     verb === "remove" &&
+     (item === "status" ||

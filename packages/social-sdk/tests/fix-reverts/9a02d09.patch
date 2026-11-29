@@ -1,0 +1,12 @@
+diff --git a/packages/social-sdk/src/cloud/outcomes.ts b/packages/social-sdk/src/cloud/outcomes.ts
+--- a/packages/social-sdk/src/cloud/outcomes.ts
++++ b/packages/social-sdk/src/cloud/outcomes.ts
+@@ -159,8 +159,6 @@
+       };
+     }
+ 
+-    case "cancelled":
+-      return { ...stateBase, state: "cancelled" };
+     case "processing":
+     case "uploading":
+       return { ...stateBase, state: "processing" };

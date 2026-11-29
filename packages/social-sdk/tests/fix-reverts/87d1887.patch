@@ -1,0 +1,14 @@
+diff --git a/packages/social-sdk/src/platforms/instagram.ts b/packages/social-sdk/src/platforms/instagram.ts
+index 5b83036..999a51f 100644
+--- a/packages/social-sdk/src/platforms/instagram.ts
++++ b/packages/social-sdk/src/platforms/instagram.ts
+@@ -3183,9 +3183,6 @@ export function instagram(
+           if (item.kind === "document")
+             fail("instagram.document", "Instagram publishing accepts image and video media only.");
+ 
+-          if (item.kind === "image" && (item.altText?.length ?? 0) > 1000)
+-            fail("instagram.alt_text", "Image alt text exceeds 1,000 characters.");
+-
+           if (item.kind === "image" && item.mimeType !== "image/jpeg")
+             fail("instagram.jpeg", "Instagram image publishing requires JPEG media.");
+ 
