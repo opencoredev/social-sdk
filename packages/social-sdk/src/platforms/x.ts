@@ -3,7 +3,7 @@ import { definedFields } from "../core/fields.js";
 import { isValidXText } from "./x-text.js";
 import { defineAdapter } from "../core/adapter.js";
 import { connectedAccountRef, profileRef } from "../core/types.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode, type SocialErrorOptions } from "../core/errors.js";
 import type {
   AdapterOperationContext,
   CommentRef,
@@ -388,6 +388,19 @@ function parseCallToActions(value: JsonObject): JsonObject | undefined {
 
   return Object.keys(result).length > 0 ? result : undefined;
 }
+
+type XErrorExtra = Omit<SocialErrorOptions, "code" | "operation" | "message">;
+
+const xError = (code: SocialErrorCode, operation: string, message: string, extra?: XErrorExtra) =>
+  new SocialError({ code, operation, message, ...extra });
+
+const invalid = (operation: string, message: string) => xError("invalid_input", operation, message);
+
+const reconcile = (operation: string, message: string, extra?: XErrorExtra) =>
+  xError("ambiguous_outcome", operation, message, {
+    retryDisposition: { kind: "reconcile-first" },
+    ...extra,
+  });
 
 // Refused DM writes keep HTTP 403 and name the cause in the problem type (X changelog,
 // Oct 26, 2026; OpenAPI 2.173 lists 43 `dm-` problem types). Only the type is kept: `detail`
@@ -2720,11 +2733,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
   const appRequest = () => {
     if (!options.appBearerToken?.trim())
-      throw new SocialError({
-        code: "missing_permission",
-        operation: "x.app-auth",
-        message: "This X endpoint requires an app-only bearer token. Configure appBearerToken.",
-      });
+      throw xError(
+        "missing_permission",
+        "x.app-auth",
+        "This X endpoint requires an app-only bearer token. Configure appBearerToken.",
+      );
 
     return managedHttp("https://api.x.com", {
       apiKey: options.appBearerToken,
@@ -2734,11 +2747,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
   const requireUserToken = (operation: string) => {
     if (!options.auth.accessToken?.trim())
-      throw new SocialError({
-        code: "missing_permission",
+      throw xError(
+        "missing_permission",
         operation,
-        message: "This X operation requires a user access token.",
-      });
+        "This X operation requires a user access token.",
+      );
 
     return request;
   };
@@ -2782,11 +2795,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
   const validateSpaceIds = (ids: readonly string[], name: string, max: number) => {
     if (ids.length < 1 || ids.length > max || ids.some((id) => !/^[a-zA-Z0-9]{1,13}$/.test(id)))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "x.spaces.read",
-        message: `${name} must contain ${max === 1 ? "one" : `1-${max}`} valid X Space IDs.`,
-      });
+      throw invalid(
+        "x.spaces.read",
+        `${name} must contain ${max === 1 ? "one" : `1-${max}`} valid X Space IDs.`,
+      );
   };
 
   const http = createHttp(definedFields({ fetch: options.fetch }));
@@ -2802,11 +2814,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       ref.platform !== "x" ||
       ref.accountId !== options.auth.userId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "x",
-        message: "Reference does not match this X user authorization.",
-      });
+      throw xError("unauthorized", "x", "Reference does not match this X user authorization.");
   };
 
   function confirmedWrite(
@@ -2824,25 +2832,20 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       data[field] !== expected ||
       (field === "following" && expected && data["pending_follow"] === true)
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message:
-          "X did not confirm the requested change. Check provider state before retrying; a follow may still be pending.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not confirm the requested change. Check provider state before retrying; a follow may still be pending.",
+      );
 
     return result;
   }
 
   /** X received the write, but its answer does not confirm it. */
   function unconfirmed(operation: string): never {
-    throw new SocialError({
-      code: "ambiguous_outcome",
+    throw reconcile(
       operation,
-      message: "X did not confirm the change. Read the current state before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+      "X did not confirm the change. Read the current state before retrying.",
+    );
   }
 
   /** The answer and its `data` object; any other shape leaves the write uncertain. */
@@ -2921,14 +2924,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     try {
       return decode();
     } catch (error) {
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message:
-          "X did not return a readable confirmation. Read the current state before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-        cause: error,
-      });
+        "X did not return a readable confirmation. Read the current state before retrying.",
+        {
+          cause: error,
+        },
+      );
     }
   }
 
@@ -2954,11 +2956,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const user = object(object(await request("/2/users/me", context))["data"]);
 
     if (user["id"] !== options.auth.userId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
-        message: "The authenticated X user differs from the configured account.",
-      });
+      throw xError(
+        "unauthorized",
+        "accounts.read",
+        "The authenticated X user differs from the configured account.",
+      );
 
     return {
       ref: {
@@ -2989,11 +2991,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     );
 
     if (result["id"] !== ref.postId || result["author_id"] !== ref.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "posts.read",
-        message: "X post identity or author does not match the declared reference.",
-      });
+      throw xError(
+        "unauthorized",
+        "posts.read",
+        "X post identity or author does not match the declared reference.",
+      );
 
     return result;
   }
@@ -3009,11 +3011,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 5 || input.limit > 100)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.list",
-        message: "X feed limit must be an integer from 5 through 100.",
-      });
+      throw invalid("posts.list", "X feed limit must be an integer from 5 through 100.");
 
     const result = object(
       await request(
@@ -3036,11 +3034,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       const authorId = optionalString(row["author_id"]);
 
       if (authorId !== account.accountId)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "posts.list",
-          message: "X returned a post owned by a different account.",
-        });
+        throw xError(
+          "unauthorized",
+          "posts.list",
+          "X returned a post owned by a different account.",
+        );
 
       return publicFields(row, ["id", "text", "author_id", "created_at", "conversation_id"]);
     });
@@ -3070,32 +3068,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const maxLimit = scope === "all" ? 500 : 100;
 
     if (!query.trim() || query.length > 4096)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "search.posts",
-        message: "X search queries must contain 1-4096 characters.",
-      });
+      throw invalid("search.posts", "X search queries must contain 1-4096 characters.");
 
     if (
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 10 || input.limit > maxLimit)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "search.posts",
-        message: `X ${scope} search limits must be integers from 10 through ${maxLimit}.`,
-      });
+      throw invalid(
+        "search.posts",
+        `X ${scope} search limits must be integers from 10 through ${maxLimit}.`,
+      );
 
     for (const [name, value] of [
       ["startTime", input.startTime],
       ["endTime", input.endTime],
     ] as const) {
       if (value !== undefined && !Number.isFinite(Date.parse(value)))
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "search.posts",
-          message: `${name} must be an ISO 8601 timestamp.`,
-        });
+        throw invalid("search.posts", `${name} must be an ISO 8601 timestamp.`);
     }
 
     if (
@@ -3103,11 +3092,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       input.endTime !== undefined &&
       Date.parse(input.startTime) >= Date.parse(input.endTime)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "search.posts",
-        message: "startTime must be earlier than endTime.",
-      });
+      throw invalid("search.posts", "startTime must be earlier than endTime.");
 
     const result = object(
       await (options.auth.accessToken?.trim() ? request : appRequest())(
@@ -3205,21 +3190,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     authorize(post, context);
 
     if (!/^[0-9]{1,19}$/.test(post.postId))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "comments.read",
-        message: "X post IDs must be numeric.",
-      });
+      throw invalid("comments.read", "X post IDs must be numeric.");
 
     if (
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 10 || input.limit > 100)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "comments.read",
-        message: "X reply limits must be integers from 10 through 100.",
-      });
+      throw invalid("comments.read", "X reply limits must be integers from 10 through 100.");
 
     const query: XRecentSearchQuery = {
       query: `conversation_id:${post.postId}`,
@@ -3249,11 +3226,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       const id = string(row["id"]);
 
       if (row["conversation_id"] !== post.postId)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "comments.read",
-          message: "X returned a post from a different conversation.",
-        });
+        throw xError(
+          "unauthorized",
+          "comments.read",
+          "X returned a post from a different conversation.",
+        );
 
       // The conversation root shares its own conversation_id; it is not a reply.
       if (id === post.postId) return [];
@@ -3320,11 +3297,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       input.limit !== undefined &&
       (!Number.isInteger(input.limit) || input.limit < minLimit || input.limit > maxLimit)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: path,
-        message: `X limits must be integers from ${minLimit} through ${maxLimit}.`,
-      });
+      throw invalid(path, `X limits must be integers from ${minLimit} through ${maxLimit}.`);
 
     const result = object(
       await readRequest(path)(path, context, undefined, {
@@ -3379,11 +3352,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const id = optionalString(data["id"]);
 
     if (id !== account.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "analytics.read",
-        message: "X returned metrics for a different account.",
-      });
+      throw xError("unauthorized", "analytics.read", "X returned metrics for a different account.");
 
     const counts = data["public_metrics"] === undefined ? {} : object(data["public_metrics"]);
 
@@ -3429,11 +3398,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     );
 
     if (parent["id"] !== ref.commentId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "comments.write",
-        message: "X did not return the declared reply parent.",
-      });
+      throw xError("unauthorized", "comments.write", "X did not return the declared reply parent.");
 
     if (ref.postId !== ref.commentId) {
       const root = object(
@@ -3449,11 +3414,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         (isString(parent["conversation_id"]) &&
           parent["conversation_id"] !== root["conversation_id"])
       )
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "comments.write",
-          message: "Reply parent does not belong to the declared X conversation.",
-        });
+        throw xError(
+          "unauthorized",
+          "comments.write",
+          "Reply parent does not belong to the declared X conversation.",
+        );
     }
   }
 
@@ -3468,11 +3433,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       media.kind !== "image" ||
       media.source.blob.size > 5 * 1024 * 1024
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
-        message: "This X slice uploads image Blobs up to 5 MiB.",
-      });
+      throw invalid("media.upload", "This X slice uploads image Blobs up to 5 MiB.");
 
     const body = new FormData();
     body.set("media", media.source.blob, media.filename ?? "image");
@@ -3499,11 +3460,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const data = object(object(result)["data"]);
 
     if (data["processing_info"] && object(data["processing_info"])["state"] !== "succeeded")
-      throw new SocialError({
-        code: "media_error",
-        operation: "media.upload",
-        message: "X media processing is not complete. No post was created.",
-      });
+      throw xError(
+        "media_error",
+        "media.upload",
+        "X media processing is not complete. No post was created.",
+      );
 
     return string(data["id"]);
   }
@@ -3566,36 +3527,31 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       });
 
     if (error.kind === "cancelled")
-      return new SocialError({
-        code: "cancelled",
-        operation: "media.upload",
-        message: "X media upload was cancelled before completion.",
-        upstreamStatus: error.status,
-      });
+      return xError(
+        "cancelled",
+        "media.upload",
+        "X media upload was cancelled before completion.",
+        { upstreamStatus: error.status },
+      );
 
     if (error.kind === "timeout")
-      return new SocialError({
-        code: "timeout",
-        operation: "media.upload",
-        message: "X media upload exceeded its elapsed budget. Reconcile before retrying.",
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "never" },
-      });
+      return xError(
+        "timeout",
+        "media.upload",
+        "X media upload exceeded its elapsed budget. Reconcile before retrying.",
+        { upstreamStatus: error.status, retryDisposition: { kind: "never" } },
+      );
 
     if (error.status === 401)
-      return new SocialError({
-        code: "reconnect_required",
-        operation: "media.upload",
-        message: "X rejected the media upload credentials. Reconnect before retrying.",
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "after-reconnect" },
-      });
+      return xError(
+        "reconnect_required",
+        "media.upload",
+        "X rejected the media upload credentials. Reconnect before retrying.",
+        { upstreamStatus: error.status, retryDisposition: { kind: "after-reconnect" } },
+      );
 
     if (error.status === 429)
-      return new SocialError({
-        code: "rate_limited",
-        operation: "media.upload",
-        message: "X rate-limited the media upload.",
+      return xError("rate_limited", "media.upload", "X rate-limited the media upload.", {
         upstreamStatus: error.status,
         retryDisposition:
           error.retryAfterMs === undefined
@@ -3604,18 +3560,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       });
 
     if (error.status === 413)
-      return new SocialError({
-        code: "media_error",
-        operation: "media.upload",
-        message: "Media chunk rejected by X (payload too large).",
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "never" },
-      });
+      return xError(
+        "media_error",
+        "media.upload",
+        "Media chunk rejected by X (payload too large).",
+        { upstreamStatus: error.status, retryDisposition: { kind: "never" } },
+      );
 
-    return new SocialError({
-      code: "media_error",
-      operation: "media.upload",
-      message: error.message,
+    return xError("media_error", "media.upload", error.message, {
       upstreamStatus: error.status,
       retryDisposition: { kind: "never" },
     });
@@ -3732,11 +3684,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
   }
 
   function uploadCancelled(): SocialError {
-    return new SocialError({
-      code: "cancelled",
-      operation: "media.upload",
-      message: "X media upload was cancelled before completion.",
-    });
+    return xError("cancelled", "media.upload", "X media upload was cancelled before completion.");
   }
 
   function throwIfUploadCancelled(context: AdapterOperationContext): void {
@@ -3750,13 +3698,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     if (milliseconds <= 0) return Promise.resolve();
 
     if (milliseconds >= remainingBudget(context))
-      throw new SocialError({
-        code: "timeout",
-        operation: "media.upload",
-        message:
-          "X media processing needs longer than the remaining elapsed budget. No post was created.",
-        retryDisposition: { kind: "never" },
-      });
+      throw xError(
+        "timeout",
+        "media.upload",
+        "X media processing needs longer than the remaining elapsed budget. No post was created.",
+        { retryDisposition: { kind: "never" } },
+      );
 
     return new Promise((resolve, reject) => {
       const onAbort = () => {
@@ -3798,12 +3745,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const category = chunkedCategory(media);
 
     if (category === undefined || media.source.kind !== "blob")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
-        message:
-          "X chunked upload requires a video/mp4, video/quicktime, video/webm, or image/gif Blob.",
-      });
+      throw invalid(
+        "media.upload",
+        "X chunked upload requires a video/mp4, video/quicktime, video/webm, or image/gif Blob.",
+      );
 
     chunkedLimits(media, category);
 
@@ -3903,12 +3848,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       if (state === "succeeded") return finalizedId;
 
       if (state === "failed")
-        throw new SocialError({
-          code: "media_error",
-          operation: "media.upload",
-          message: "X failed to process the uploaded media. No post was created.",
-          retryDisposition: { kind: "never" },
-        });
+        throw xError(
+          "media_error",
+          "media.upload",
+          "X failed to process the uploaded media. No post was created.",
+          { retryDisposition: { kind: "never" } },
+        );
 
       if (poll >= xMaxStatusPolls) break;
 
@@ -3931,13 +3876,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       }
     }
 
-    throw new SocialError({
-      code: "timeout",
-      operation: "media.upload",
-      message: "X media processing did not complete in time. Reconcile before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-      details: { mediaId: finalizedId },
-    });
+    throw xError(
+      "timeout",
+      "media.upload",
+      "X media processing did not complete in time. Reconcile before retrying.",
+      { retryDisposition: { kind: "reconcile-first" }, details: { mediaId: finalizedId } },
+    );
   }
 
   // POST /2/media/metadata attaches alt text to uploaded images and GIFs. Source, accessed
@@ -3948,11 +3892,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     context: AdapterOperationContext,
   ): Promise<void> {
     if ([...altText].length > xMaxAltTextLength)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.metadata",
-        message: `X alt text is limited to ${xMaxAltTextLength} characters.`,
-      });
+      throw invalid("media.metadata", `X alt text is limited to ${xMaxAltTextLength} characters.`);
 
     try {
       const { data } = answerData(
@@ -4051,9 +3991,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         : options.auth.accessToken?.trim()
           ? request
           : appRequest();
-
-  const invalid = (operation: string, message: string) =>
-    new SocialError({ code: "invalid_input", operation, message });
 
   const requireId = (value: string, name: string, operation: string, pattern = xIdPattern) => {
     if (!pattern.test(value)) throw invalid(operation, `${name} is not a valid X ID.`);
@@ -4491,12 +4428,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           : failure("timeout", "X media download exceeded its elapsed budget.");
 
       // A fetch failure can name the requested URL, so it is not kept as the cause.
-      throw new SocialError({
-        code: "upstream_failure",
+      throw xError(
+        "upstream_failure",
         operation,
-        message: "X media download failed before a response arrived.",
-        retryDisposition: { kind: "never" },
-      });
+        "X media download failed before a response arrived.",
+        { retryDisposition: { kind: "never" } },
+      );
     } finally {
       clearTimeout(timer);
       context.signal?.removeEventListener("abort", onAbort);
@@ -4740,12 +4677,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       (scopes !== undefined && (!isJsonArray(scopes) || !scopes.every(isString))) ||
       (row["username"] !== undefined && !isString(row["username"]))
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not return the bot token. Rotate the token before using the bot.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not return the bot token. Rotate the token before using the bot.",
+      );
 
     return {
       id,
@@ -4788,12 +4723,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const id = optionalString(data["conversation_id"]);
 
     if (!id)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not return the conversation ID. List the inbox before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not return the conversation ID. List the inbox before retrying.",
+      );
 
     return id;
   };
@@ -4824,12 +4757,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       !isJsonObject(data) ||
       (input.confirm !== undefined && data[input.confirm[0]] !== input.confirm[1])
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: input.operation,
-        message: "X did not confirm the chat change. Read the conversation before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      throw reconcile(
+        input.operation,
+        "X did not confirm the chat change. Read the conversation before retrying.",
+      );
 
     return data;
   }
@@ -4875,12 +4806,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
     // The request was dispatched, so an unreadable envelope leaves the change uncertain.
     if (!isJsonObject(data))
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not confirm the broadcast change. Read its state before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not confirm the broadcast change. Read its state before retrying.",
+      );
 
     return data;
   }
@@ -4897,12 +4826,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const id = data["scheduled_broadcast_id"] ?? data["broadcast_id"];
 
     if (!isString(id) || id.length === 0)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not confirm the broadcast change. Read its state before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not confirm the broadcast change. Read its state before retrying.",
+      );
 
     return data;
   }
@@ -4920,11 +4847,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const bearerToken = options.appBearerToken;
 
     if (!bearerToken?.trim())
-      throw new SocialError({
-        code: "missing_permission",
-        operation: "streams.read",
-        message: `The X ${name} requires an app-only bearer token. Configure appBearerToken.`,
-      });
+      throw xError(
+        "missing_permission",
+        "streams.read",
+        `The X ${name} requires an app-only bearer token. Configure appBearerToken.`,
+      );
 
     return bearerToken;
   };
@@ -4954,12 +4881,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const status = optionalString(row["status"]);
 
     if (!id || !status || (type !== "tweets" && type !== "users"))
-      throw new SocialError({
-        code: "upstream_failure",
+      throw xError(
+        "upstream_failure",
         operation,
-        message: "X returned a compliance job without an id, type, or status.",
-        retryDisposition: { kind: "never" },
-      });
+        "X returned a compliance job without an id, type, or status.",
+        { retryDisposition: { kind: "never" } },
+      );
 
     return {
       id,
@@ -5014,11 +4941,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         : options.appBearerToken;
 
       if (!token?.trim())
-        throw new SocialError({
-          code: "missing_permission",
-          operation: "native.request",
-          message: "X raw requests need a user access token or appBearerToken.",
-        });
+        throw xError(
+          "missing_permission",
+          "native.request",
+          "X raw requests need a user access token or appBearerToken.",
+        );
 
       headers.set("Authorization", `Bearer ${token}`);
     },
@@ -5814,12 +5741,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         const [issue] = fields.issues;
 
-        if (issue !== undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.publish",
-            message: issue.message,
-          });
+        if (issue !== undefined) throw invalid("posts.publish", issue.message);
 
         const hasVideo = (target.content.media ?? []).some(
           (media) => chunkedCategory(media) === "tweet_video",
@@ -5913,11 +5835,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         await validateReplyParent(ref, context);
 
         if (!isValidXText(content.text))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.write",
-            message: "Reply exceeds X's weighted text limits.",
-          });
+          throw invalid("comments.write", "Reply exceeds X's weighted text limits.");
 
         const result = await createPost(
           { ...ref, kind: "connected-account" },
@@ -5927,12 +5845,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         );
 
         if (result.state !== "published")
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "comments.write",
-            message: "X reply lacks a confirmed native ID. Reconcile before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          throw reconcile(
+            "comments.write",
+            "X reply lacks a confirmed native ID. Reconcile before retrying.",
+          );
 
         return { ...ref, commentId: result.post.postId };
       },
@@ -5951,11 +5867,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           input.limit !== undefined &&
           (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "X DM limits must be integers from 1 through 100.",
-          });
+          throw invalid("messages.read", "X DM limits must be integers from 1 through 100.");
         // The cursor carries the event cursor plus fixed-width hashes of the conversations
         // already returned, so later event pages skip them. To stay under the client cursor
         // size limit, the walk ends after maxConversationHashes distinct conversations
@@ -5980,11 +5892,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             for (let at = 0; at < hashes.length; at += conversationHashWidth)
               seen.push(hashes.slice(at, at + conversationHashWidth));
           } catch {
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.read",
-              message: "Use a cursor returned by listConversations.",
-            });
+            throw invalid("messages.read", "Use a cursor returned by listConversations.");
           }
         }
 
@@ -6061,11 +5969,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         requireUserToken("messages.write");
 
         if (!content.text.trim())
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.write",
-            message: "X direct messages require non-empty text.",
-          });
+          throw invalid("messages.write", "X direct messages require non-empty text.");
 
         return nativeAdapter.sendConversationMessage({
           account: connectedAccountRef({
@@ -6186,19 +6090,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         authorize(account, context);
 
         if (!/^[0-9]{1,19}$/.test(postId))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.update",
-            message: "X post edits require a numeric post ID.",
-          });
+          throw invalid("posts.update", "X post edits require a numeric post ID.");
 
         if (!text || !isValidXText(text))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.update",
-            message:
-              "Edited text is empty, exceeds X's weighted 280-character limit, or contains invalid characters.",
-          });
+          throw invalid(
+            "posts.update",
+            "Edited text is empty, exceeds X's weighted 280-character limit, or contains invalid characters.",
+          );
 
         const result = await requireUserToken("x.updatePost")("/2/tweets", context, {
           text,
@@ -6285,11 +6183,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             durationMinutes < 5 ||
             durationMinutes > 10080
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "x.polls.create",
-              message: "X polls require 2-4 options and a duration from 5 minutes to 7 days.",
-            });
+            throw invalid(
+              "x.polls.create",
+              "X polls require 2-4 options and a duration from 5 minutes to 7 days.",
+            );
 
           return createdPost(
             await requireUserToken("x.createPoll")("/2/tweets", context, {
@@ -6309,18 +6206,16 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           maxResults !== undefined &&
           (!Number.isSafeInteger(maxResults) || maxResults < 1 || maxResults > 100)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.bookmarks",
-            message: "X bookmark maxResults must be an integer from 1 through 100.",
-          });
+          throw invalid(
+            "x.bookmarks",
+            "X bookmark maxResults must be an integer from 1 through 100.",
+          );
 
         if (cursor !== undefined && !/^[A-Za-z0-9_-]{1,1024}$/.test(cursor))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.bookmarks",
-            message: "Use the meta.next_token value returned by a previous bookmarks page.",
-          });
+          throw invalid(
+            "x.bookmarks",
+            "Use the meta.next_token value returned by a previous bookmarks page.",
+          );
 
         return object(
           await requireUserToken("x.bookmarks")(
@@ -6379,12 +6274,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const errors = result["errors"] === undefined ? [] : array(result["errors"]).map(object);
 
           if (!isJsonArray(data) && errors.length === 0)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not report which posts were bookmarked. Read the bookmarks first.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not report which posts were bookmarked. Read the bookmarks first.",
+            );
 
           const bookmarked = (isJsonArray(data) ? data : []).flatMap((entry) => {
             const row = isJsonObject(entry) ? entry : {};
@@ -6493,12 +6386,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (data["id"] !== mediaId)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the media metadata. Read the media before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the media metadata. Read the media before retrying.",
+            );
 
           return data["associated_metadata"] === undefined
             ? {}
@@ -6576,11 +6467,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const url = signedComplianceUrl(job.uploadUrl, "uploadUrl", operation);
 
           if (context.signal?.aborted)
-            throw new SocialError({
-              code: "cancelled",
-              operation,
-              message: "The upload was cancelled.",
-            });
+            throw xError("cancelled", operation, "The upload was cancelled.");
 
           const controller = new AbortController();
 
@@ -6605,13 +6492,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             );
           } catch {
             // A fetch failure can name the signed upload URL, so it is not kept as the cause.
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message:
-                "The compliance upload did not complete. Read the job status before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "The compliance upload did not complete. Read the job status before retrying.",
+            );
           } finally {
             clearTimeout(timer);
             context.signal?.removeEventListener("abort", onAbort);
@@ -6621,24 +6505,21 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
           // A server error does not prove X rejected the IDs; the upload may have taken effect.
           if (response.status >= 500)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw xError(
+              "ambiguous_outcome",
               operation,
-              message: `The compliance upload answered HTTP ${response.status}. Read the job status before replacing the job.`,
-              upstreamStatus: response.status,
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              `The compliance upload answered HTTP ${response.status}. Read the job status before replacing the job.`,
+              { upstreamStatus: response.status, retryDisposition: { kind: "reconcile-first" } },
+            );
 
           // The signed upload URL answers 200 OK; another success status does not confirm it.
           if (response.ok && response.status !== 200)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw xError(
+              "ambiguous_outcome",
               operation,
-              message:
-                "The compliance upload was not confirmed. Read the job status before retrying.",
-              upstreamStatus: response.status,
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "The compliance upload was not confirmed. Read the job status before retrying.",
+              { upstreamStatus: response.status, retryDisposition: { kind: "reconcile-first" } },
+            );
 
           if (!response.ok)
             throw new SocialError({
@@ -6761,12 +6642,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const noteId = data["id"];
 
           if (!isString(noteId) || noteId === "")
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not return the note ID. Search the notes written before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not return the note ID. Search the notes written before retrying.",
+            );
 
           return { noteId };
         },
@@ -6958,11 +6837,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
         if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "X DM limits must be integers from 1 through 100.",
-          });
+          throw invalid("messages.read", "X DM limits must be integers from 1 through 100.");
 
         const path = conversationId
           ? `/2/dm_conversations/${encodeURIComponent(conversationId)}/dm_events`
@@ -7006,11 +6881,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           requireUserToken("messages.write");
 
           if (!text.trim())
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.write",
-              message: "X direct messages require non-empty text.",
-            });
+            throw invalid("messages.write", "X direct messages require non-empty text.");
 
           return dmWrite(
             `/2/dm_conversations/with/${encodeURIComponent(participantId)}/messages`,
@@ -7034,18 +6905,16 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
                   !/^[0-9]{1,19}$/.test(attachment["media_id"]),
               ))
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.conversation.write",
-              message: "X messages accept at most one attachment with a numeric media_id.",
-            });
+            throw invalid(
+              "messages.conversation.write",
+              "X messages accept at most one attachment with a numeric media_id.",
+            );
 
           if (!text.trim() && !attachments?.length)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.conversation.write",
-              message: "X direct messages require non-empty text or one media attachment.",
-            });
+            throw invalid(
+              "messages.conversation.write",
+              "X direct messages require non-empty text or one media attachment.",
+            );
 
           return dmWrite(
             `/2/dm_conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -7061,11 +6930,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           authorize(account, context);
 
           if (!message.trim())
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.group.write",
-              message: "X direct messages require non-empty text.",
-            });
+            throw invalid("messages.group.write", "X direct messages require non-empty text.");
 
           return dmWrite(
             "/2/dm_conversations",
@@ -7123,11 +6988,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           creatorIds.length > 100 ||
           creatorIds.some((id) => !/^[0-9]{1,19}$/.test(id))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.spaces.read",
-            message: "creatorIds must contain 1-100 numeric X user IDs.",
-          });
+          throw invalid("x.spaces.read", "creatorIds must contain 1-100 numeric X user IDs.");
 
         const result = object(
           await readRequest("/2/spaces/by/creator_ids")(
@@ -7149,21 +7010,16 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         authorize(account, context);
 
         if (!search.query.trim())
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.spaces.read",
-            message: "Space search query must be non-empty.",
-          });
+          throw invalid("x.spaces.read", "Space search query must be non-empty.");
 
         if (
           search.limit !== undefined &&
           (!Number.isInteger(search.limit) || search.limit < 1 || search.limit > 100)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.spaces.read",
-            message: "Space search limits must be integers from 1 through 100.",
-          });
+          throw invalid(
+            "x.spaces.read",
+            "Space search limits must be integers from 1 through 100.",
+          );
 
         const result = object(
           await readRequest("/2/spaces/search")("/2/spaces/search", context, undefined, {
@@ -7195,11 +7051,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         // X's problem `detail` echoes the requested ID, so the message stays fixed.
         if (errors !== undefined && result["data"] === undefined)
-          throw new SocialError({
-            code: "not_found",
-            operation: "profiles.read",
-            message: "X user was not found.",
-          });
+          throw xError("not_found", "profiles.read", "X user was not found.");
 
         return result;
       },
@@ -7220,11 +7072,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         // X's problem `detail` echoes the requested username, so the message stays fixed.
         if (result["errors"] !== undefined && result["data"] === undefined)
-          throw new SocialError({
-            code: "not_found",
-            operation: "profiles.read",
-            message: "X user was not found.",
-          });
+          throw xError("not_found", "profiles.read", "X user was not found.");
 
         return result;
       },
@@ -7606,11 +7454,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       }),
       async pinnedLists({ account, cursor, limit, context }) {
         if (cursor !== undefined || limit !== undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "lists.pinned.read",
-            message: "X returns the full pinned-list set; cursor and limit are not supported.",
-          });
+          throw invalid(
+            "lists.pinned.read",
+            "X returns the full pinned-list set; cursor and limit are not supported.",
+          );
         authorize(account, context);
 
         const result = object(
@@ -7690,11 +7537,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         if (ids !== undefined) validateRuleIds(ids, "x.streamRules.list", 1000);
 
         if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.streamRules.list",
-            message: "X stream rule limits must be integers from 1 through 1000.",
-          });
+          throw invalid(
+            "x.streamRules.list",
+            "X stream rule limits must be integers from 1 through 1000.",
+          );
 
         const result = object(
           await appRequest()("/2/tweets/search/stream/rules", context, undefined, {
@@ -7721,11 +7567,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           authorize(account, context);
 
           if (rules.length === 0)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "x.streamRules.add",
-              message: "Provide at least one X filtered-stream rule to add.",
-            });
+            throw invalid(
+              "x.streamRules.add",
+              "Provide at least one X filtered-stream rule to add.",
+            );
 
           for (const rule of rules) validateRuleInput(rule);
 
@@ -7838,12 +7683,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         const bearerToken = options.appBearerToken;
 
         if (!bearerToken?.trim())
-          throw new SocialError({
-            code: "missing_permission",
-            operation: "streams.read",
-            message:
-              "The X filtered stream requires an app-only bearer token. Configure appBearerToken.",
-          });
+          throw xError(
+            "missing_permission",
+            "streams.read",
+            "The X filtered stream requires an app-only bearer token. Configure appBearerToken.",
+          );
 
         yield* readFilteredStream({ bearerToken, fetch: options.fetch }, streamOptions, context);
       },
@@ -7851,12 +7695,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         authorize(account, context);
 
         if (!/^[0-9]{1,19}$/.test(replyId))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.moderate",
-            message: "X reply IDs are numeric strings of 1 to 19 digits.",
-            retryDisposition: { kind: "never" },
-          });
+          throw xError(
+            "invalid_input",
+            "comments.moderate",
+            "X reply IDs are numeric strings of 1 to 19 digits.",
+            { retryDisposition: { kind: "never" } },
+          );
 
         const result = object(
           await requireUserToken("comments.moderate")(
@@ -7874,12 +7718,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             : optionalBoolean(object(result["data"])["hidden"]);
 
         if (state !== hidden)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "comments.moderate",
-            message: "X did not report the reply's hidden state.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          throw reconcile("comments.moderate", "X did not report the reply's hidden state.");
 
         return { hidden };
       }),
@@ -8105,13 +7944,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (result["data"] === undefined)
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.bookmarks.folders.create",
-              message:
-                "X did not return the created bookmark folder. List folders before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.bookmarks.folders.create",
+              "X did not return the created bookmark folder. List folders before retrying.",
+            );
 
           return bookmarkFolder(result["data"]);
         },
@@ -8463,11 +8299,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const row = object(entry);
 
           if (row["author_id"] !== account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "x.analytics.private",
-              message: "X returned private metrics for a Post owned by a different account.",
-            });
+            throw xError(
+              "unauthorized",
+              "x.analytics.private",
+              "X returned private metrics for a Post owned by a different account.",
+            );
 
           return {
             postId: string(row["id"]),
@@ -9095,13 +8931,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const postId = isJsonObject(data) ? data["post_id"] : undefined;
 
           if (!isString(postId) || !xIdPattern.test(postId))
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.articles.publish",
-              message:
-                "X did not return the published Article's post ID. Check the profile before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.articles.publish",
+              "X did not return the published Article's post ID. Check the profile before retrying.",
+            );
 
           return {
             kind: "platform-post",
@@ -9257,13 +9090,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const event = isJsonObject(data) ? data["encoded_message_event"] : undefined;
 
           if (!isString(event) || event === "")
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message:
-                "X accepted the Chat message without returning its event. Read the conversation before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X accepted the Chat message without returning its event. Read the conversation before retrying.",
+            );
 
           return { encodedMessageEvent: event };
         },
@@ -10059,11 +9889,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
             // Provider prose can echo request values, so the message keeps only the segment position.
             if (isJsonArray(appendErrors) && appendErrors.length > 0)
-              throw new SocialError({
-                code: "upstream_failure",
+              throw xError(
+                "upstream_failure",
                 operation,
-                message: `X rejected chat media segment ${index + 1} of ${parts}.`,
-              });
+                `X rejected chat media segment ${index + 1} of ${parts}.`,
+              );
           }
 
           await chatWrite({
@@ -10389,12 +10219,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           });
 
           if (data["response"] !== response)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the RSVP. Read the scheduled call before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the RSVP. Read the scheduled call before retrying.",
+            );
         },
       ),
       async bots({ account, context }) {
@@ -10535,12 +10363,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const created = optionalBoolean(data["created"]);
 
           if (!accountId || created === undefined)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not return the developer account. Read it before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not return the developer account. Read it before retrying.",
+            );
 
           return { accountId, created };
         },
@@ -10592,12 +10418,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         );
 
         if (data["id"] !== broadcastId || data["state"] !== "ENDED")
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "x.broadcasts.end",
-            message: "X did not confirm the broadcast ended. Read it before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          throw reconcile(
+            "x.broadcasts.end",
+            "X did not confirm the broadcast ended. Read it before retrying.",
+          );
       }),
       deleteBroadcast: uncertainWrite(
         "x.deleteBroadcast",
@@ -10872,12 +10696,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             !broadcastIdPattern.test(created["id"]) ||
             !shareUrl
           )
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not return the new broadcast. List broadcasts before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not return the new broadcast. List broadcasts before retrying.",
+            );
 
           return { broadcast: created, shareUrl };
         },
@@ -10910,12 +10732,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (state.kind === "end" ? data["success"] !== true : !isJsonObject(data["broadcast"]))
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the broadcast state. Read it before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the broadcast state. Read it before retrying.",
+            );
 
           return data;
         },
@@ -10935,12 +10755,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (data["success"] !== true)
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.broadcasts.user.delete",
-              message: "X did not confirm the deletion. Read the broadcast before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.broadcasts.user.delete",
+              "X did not confirm the deletion. Read the broadcast before retrying.",
+            );
         },
       ),
       async userStreamSources({ account, context }) {
@@ -11039,12 +10857,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (!isJsonObject(result) || !isJsonObject(result["data"]))
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.sources.user.delete",
-              message: "X did not confirm the deletion. List sources before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.sources.user.delete",
+              "X did not confirm the deletion. List sources before retrying.",
+            );
         },
       ),
       goLive: uncertainWrite("x.goLive", async ({ account, broadcastId, context }) => {
@@ -11108,12 +10924,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
           // X's CreateSourceResponseData requires both; without them the source cannot be used.
           if (!optionalString(source["id"]) || !optionalString(source["stream_key"]))
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.sources.create",
-              message: "X did not return the new stream source. List sources before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.sources.create",
+              "X did not return the new stream source. List sources before retrying.",
+            );
 
           return source;
         },
@@ -11184,12 +10998,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const timestamp = optionalString(data["timestamp"]);
 
           if (data["success"] !== true || !timestamp)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the chat message. Read the chat before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the chat message. Read the chat before retrying.",
+            );
 
           return { timestamp };
         },
