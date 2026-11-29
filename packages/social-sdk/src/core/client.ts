@@ -1010,19 +1010,14 @@ export function createSocial(
           ? [operation, "posts.status"]
           : [operation];
 
-    const canonical = adapter.capabilities.capabilities.find(
-      (candidate) =>
-        candidate.operation === operation &&
-        (platform === "*" || candidate.platform === "*" || candidate.platform === platform),
-    );
-
-    const declaration =
-      canonical ??
+    const declare = (operations: readonly string[]) =>
       adapter.capabilities.capabilities.find(
         (candidate) =>
-          aliases.includes(candidate.operation) &&
+          operations.includes(candidate.operation) &&
           (platform === "*" || candidate.platform === "*" || candidate.platform === platform),
       );
+
+    const declaration = declare([operation]) ?? declare(aliases);
 
     if (declaration?.availability !== "available") unsupported(operation, backend);
   }
