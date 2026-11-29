@@ -1,0 +1,20 @@
+diff --git a/packages/social-sdk/src/platforms/youtube.ts b/packages/social-sdk/src/platforms/youtube.ts
+index 10f73ec..d61f131 100644
+--- a/packages/social-sdk/src/platforms/youtube.ts
++++ b/packages/social-sdk/src/platforms/youtube.ts
+@@ -2338,13 +2338,9 @@ export function youtube(
+ 
+         if (
+           target.content.text !== undefined &&
+-          (new TextEncoder().encode(target.content.text).byteLength > 5000 ||
+-            /[<>]/u.test(target.content.text))
++          new TextEncoder().encode(target.content.text).byteLength > 5000
+         )
+-          fail(
+-            "youtube.description",
+-            "Description must be at most 5000 UTF-8 bytes and contain no angle brackets.",
+-          );
++          fail("youtube.description", "Description must be at most 5000 UTF-8 bytes.");
+ 
+         if (
+           target.schedule &&
