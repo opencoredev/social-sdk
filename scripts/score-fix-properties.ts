@@ -30,8 +30,7 @@ function git(cwd: string, args: readonly string[], input?: string) {
   });
 
   if (result.exitCode === null || result.exitedDueToTimeout === true) {
-    console.error(`timed out or killed: git ${args.join(" ")}`);
-    process.exit(4);
+    throw new Error(`timed out or killed: git ${args.join(" ")}`);
   }
 
   return {
@@ -52,8 +51,7 @@ function runTest(checkout: string, name: string) {
   );
 
   if (result.exitCode === null || result.exitedDueToTimeout === true) {
-    console.error(`timed out or killed: bun test ${name}`);
-    process.exit(4);
+    throw new Error(`timed out or killed: bun test ${name}`);
   }
 
   const out = decoder.decode(result.stdout) + decoder.decode(result.stderr);
@@ -114,8 +112,19 @@ function excess(lines: readonly string[], allowed: readonly string[]): string[] 
 function curatedProblems(curated: string, fix: string): string[] {
   const fixFiles = changesByFile(fix);
   const problems: string[] = [];
+  const parsed = changesByFile(curated);
+  const touched = git(root, ["apply", "--numstat", "-"], curated);
 
-  for (const [path, change] of changesByFile(curated)) {
+  if (touched.code !== 0) problems.push("git cannot read the patch");
+
+  for (const line of touched.out.split("\n")) {
+    const path = line.split("\t")[2];
+
+    if (path !== undefined && (!parsed.has(path) || !path.startsWith(srcDir + "/")))
+      problems.push(`git would change ${path}, which the per-file check did not see`);
+  }
+
+  for (const [path, change] of parsed) {
     if (!path.startsWith(srcDir + "/")) {
       problems.push(`${path} is outside ${srcDir}`);
       continue;
@@ -169,8 +178,7 @@ const rows: string[] = [];
 
 try {
   if (git(root, ["worktree", "add", "--detach", "--quiet", mutant, "HEAD"]).code !== 0) {
-    console.error("could not create the mutant worktree");
-    process.exit(6);
+    throw new Error("could not create the mutant worktree");
   }
 
   symlinkSync(join(root, "node_modules"), join(mutant, "node_modules"));
@@ -230,8 +238,7 @@ try {
     const reverted = runTest(mutant, name);
 
     if (git(mutant, ["checkout", "--", srcDir]).code !== 0) {
-      console.error("could not reset the mutant worktree after " + short);
-      process.exit(3);
+      throw new Error("could not reset the mutant worktree after " + short);
     }
 
     if (
@@ -250,6 +257,7 @@ try {
   }
 } finally {
   git(root, ["worktree", "remove", "--force", mutant]);
+  git(root, ["worktree", "prune"]);
   rmSync(scratch, { recursive: true, force: true });
 }
 

@@ -1,4 +1,4 @@
-import { strict as assert } from "node:assert";
+import { AssertionError, strict as assert } from "node:assert";
 
 export interface Random {
   readonly next: () => number;
@@ -67,12 +67,7 @@ export async function check<T>(
     try {
       await predicate(value);
     } catch (error) {
-      if (
-        error instanceof TypeError ||
-        error instanceof ReferenceError ||
-        error instanceof SyntaxError
-      )
-        throw error;
+      if (!(error instanceof AssertionError)) throw error;
 
       assert.fail(
         `property failed on run ${String(run)} (seed ${String(defaultSeed)}) for ${JSON.stringify(value, (_key, inner) => (inner instanceof Blob ? `Blob(${String(inner.size)})` : inner))}: ${error instanceof Error ? error.message : String(error)}`,
