@@ -1,0 +1,16 @@
+diff --git a/packages/social-sdk/src/platforms/youtube-upload.ts b/packages/social-sdk/src/platforms/youtube-upload.ts
+--- a/packages/social-sdk/src/platforms/youtube-upload.ts
++++ b/packages/social-sdk/src/platforms/youtube-upload.ts
+@@ -218,11 +218,7 @@ async function uploadRequest(
+                 ? "ambiguous_outcome"
+                 : "media_error",
+         operation: "youtube.upload",
+-        message: `YouTube upload request failed with HTTP ${response.status}${
+-          reason !== undefined && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(reason)
+-            ? ` (${reason})`
+-            : ""
+-        }.`,
++        message: `YouTube upload request failed with HTTP ${response.status}.`,
+         upstreamStatus: response.status,
+         upstreamCode:
+           reason === "quotaExceeded" || reason === "uploadLimitExceeded" ? reason : undefined,
