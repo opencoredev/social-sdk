@@ -193,11 +193,7 @@ try {
   symlinkSync(join(root, "node_modules"), join(mutant, "node_modules"));
   cpSync(join(root, testsDir), join(mutant, testsDir), { recursive: true });
 
-  if (
-    git(mutant, ["add", "--all", "--", testsDir]).code !== 0 ||
-    git(mutant, ["commit", "--quiet", "--no-verify", "--allow-empty", "-m", "score tests"]).code !==
-      0
-  ) {
+  if (git(mutant, ["add", "--all", "--", testsDir]).code !== 0) {
     throw new Error("could not stage the tests in the mutant worktree");
   }
 
@@ -243,17 +239,28 @@ try {
 
     git(mutant, ["add", "--intent-to-add", "--all", "--", srcDir]);
 
-    for (const line of git(mutant, ["status", "--porcelain", "--untracked-files=all"]).out.split(
-      "\n",
-    )) {
-      if (line !== "" && !line.slice(3).startsWith(srcDir + "/"))
-        throw new Error(`the revert for ${short} changed ${line.slice(3)}, outside ${srcDir}`);
+    const changedPaths = [
+      ...git(mutant, ["diff", "--name-only"]).out.split("\n"),
+      ...git(mutant, ["ls-files", "--others", "--exclude-standard"]).out.split("\n"),
+    ];
+
+    for (const path of changedPaths) {
+      if (path !== "" && !path.startsWith(srcDir + "/"))
+        throw new Error(`the revert for ${short} changed ${path}, outside ${srcDir}`);
     }
 
-    const appliedDiff = git(mutant, ["diff", "HEAD", "--", srcDir]).out;
+    const appliedDiff = git(mutant, ["diff", "--", srcDir]).out;
     const problems = curated ? curatedProblems(appliedDiff, fix) : [];
 
-    if (appliedDiff.trim() === "") problems.push("the revert changes nothing under " + srcDir);
+    let revertedLines = 0;
+
+    for (const change of changesByFile(appliedDiff).values())
+      revertedLines += change.added.length + change.removed.length;
+
+    if (revertedLines === 0) problems.push("the revert changes no source lines under " + srcDir);
+
+    if (curated && /^(old|new) mode /m.test(appliedDiff))
+      problems.push("a curated revert may not change file modes");
 
     const reverted = problems.length === 0 ? runTest(mutant, name) : undefined;
 
