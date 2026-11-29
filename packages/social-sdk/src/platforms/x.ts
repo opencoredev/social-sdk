@@ -1662,10 +1662,7 @@ export interface XNative {
     input: Pick<
       XDataStreamOptions,
       "backfillMinutes" | "startTime" | "endTime" | "stallTimeoutMs"
-    > & {
-      readonly account: ConnectedAccountRef;
-      readonly context: AdapterOperationContext;
-    },
+    > & { readonly account: ConnectedAccountRef; readonly context: AdapterOperationContext },
   ) => AsyncGenerator<XDataStreamEvent, void, undefined>;
   /** Opens one volume stream (sample, sample10, firehoses, likes). Enterprise; needs `appBearerToken`. */
   readonly volumeStream: (
@@ -2971,9 +2968,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       throw reconcile(
         operation,
         "X did not return a readable confirmation. Read the current state before retrying.",
-        {
-          cause: error,
-        },
+        { cause: error },
       );
     }
   }
@@ -3091,10 +3086,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
     const nextCursor = optionalString(meta["next_token"]);
 
-    return {
-      items,
-      ...definedFields({ nextCursor }),
-    };
+    return { items, ...definedFields({ nextCursor }) };
   }
 
   async function searchPosts(
@@ -5555,9 +5547,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         };
       },
       async listRelationships(account, input, context): Promise<Page<RelationshipRecord>> {
-        const pagination = {
-          ...definedFields({ cursor: input.cursor, limit: input.limit }),
-        };
+        const pagination = { ...definedFields({ cursor: input.cursor, limit: input.limit }) };
 
         const result =
           input.kind === "following"
@@ -5575,16 +5565,8 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
                   context,
                 })
               : input.kind === "blocked"
-                ? await nativeAdapter.blockedUsers({
-                    account,
-                    ...pagination,
-                    context,
-                  })
-                : await nativeAdapter.mutedUsers({
-                    account,
-                    ...pagination,
-                    context,
-                  });
+                ? await nativeAdapter.blockedUsers({ account, ...pagination, context })
+                : await nativeAdapter.mutedUsers({ account, ...pagination, context });
 
         return {
           items: result.items.map((entry) => {
@@ -5671,9 +5653,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         await nativeAdapter.unmuteUser({ account, userId: target.profileId, context });
       },
     },
-    search: {
-      posts: (account, input, context) => searchPosts(account, input, context),
-    },
+    search: { posts: (account, input, context) => searchPosts(account, input, context) },
     posts: {
       list: listPosts,
       prepareTarget(target: PreparedPublishTarget) {
@@ -6248,10 +6228,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             `/2/users/${encodeURIComponent(account.accountId)}/bookmarks`,
             context,
             undefined,
-            definedFields({
-              max_results: maxResults?.toString(),
-              pagination_token: cursor,
-            }),
+            definedFields({ max_results: maxResults?.toString(), pagination_token: cursor }),
           ),
         );
       },
@@ -6968,9 +6945,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           ...definedFields({
             nextCursor: meta === undefined ? undefined : optionalString(meta["next_token"]),
           }),
-          ...definedFields({
-            metadata: spaceMetadata(result),
-          }),
+          ...definedFields({ metadata: spaceMetadata(result) }),
         };
       },
       async getSpacesByCreators({ account, creatorIds, options: lookup, context }) {
@@ -6994,9 +6969,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         return {
           items: result["data"] === undefined ? [] : array(result["data"]).map(object),
-          ...definedFields({
-            metadata: spaceMetadata(result),
-          }),
+          ...definedFields({ metadata: spaceMetadata(result) }),
         };
       },
       async searchSpaces({ account, search, context }) {
@@ -7025,9 +6998,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         return {
           items: result["data"] === undefined ? [] : array(result["data"]).map(object),
-          ...definedFields({
-            metadata: spaceMetadata(result),
-          }),
+          ...definedFields({ metadata: spaceMetadata(result) }),
         };
       },
       async getUserById({ account, userId, context }) {
@@ -7600,10 +7571,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           path: `/2/tweets/${postId}/quote_tweets`,
           operation: "x.posts.quotes",
           credential: "user-or-app",
-          query: {
-            ...postFieldQuery(fields),
-            ...definedFields({ exclude: exclude?.join(",") }),
-          },
+          query: { ...postFieldQuery(fields), ...definedFields({ exclude: exclude?.join(",") }) },
           cursor,
           limit,
           minLimit: 10,
@@ -7948,10 +7916,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           path: "/2/usage/tweets",
           operation: "x.usage.posts",
           credential: "app",
-          query: definedFields({
-            days: days?.toString(),
-            "usage.fields": usageFields?.join(","),
-          }),
+          query: definedFields({ days: days?.toString(), "usage.fields": usageFields?.join(",") }),
         });
       },
       async creditBalance({ account, context }) {
@@ -8182,10 +8147,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               ids: postIds.join(","),
               start_time: startTime,
               end_time: endTime,
-              ...definedFields({
-                granularity,
-                "analytics.fields": fields?.join(","),
-              }),
+              ...definedFields({ granularity, "analytics.fields": fields?.join(",") }),
             },
           }),
         );
@@ -8213,10 +8175,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               media_keys: mediaKeys.join(","),
               start_time: startTime,
               end_time: endTime,
-              ...definedFields({
-                granularity,
-                "media_analytics.fields": fields?.join(","),
-              }),
+              ...definedFields({ granularity, "media_analytics.fields": fields?.join(",") }),
             },
           }),
         );
