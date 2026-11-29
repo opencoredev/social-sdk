@@ -696,7 +696,9 @@ export function managedPreparation(
   const fail = (code: string, message: string) =>
     issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
 
-  if (!providerPlatforms[provider].some((value) => value === target.account.platform))
+  const supported: readonly string[] = providerPlatforms[provider];
+
+  if (!supported.includes(target.account.platform))
     fail("platform.unsupported", "This platform is outside the selected adapter coverage.");
 
   if (target.replyTo?.kind === "comment")
