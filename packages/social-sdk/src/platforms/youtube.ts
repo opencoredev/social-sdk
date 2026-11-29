@@ -1167,36 +1167,20 @@ const DEFAULT_DOWNLOAD_MAX_BYTES = 1024 ** 3;
 export function youtube(
   options: YouTubeOptions,
 ): import("../core/adapter.js").SocialAdapter<YouTubeNative> {
-  const request = managedHttp("https://www.googleapis.com", {
-    apiKey: options.auth.accessToken,
-    ...definedFields({ fetch: options.fetch }),
-  });
+  const http = { apiKey: options.auth.accessToken, ...definedFields({ fetch: options.fetch }) };
 
-  const analyticsRequest = managedHttp("https://youtubeanalytics.googleapis.com", {
-    apiKey: options.auth.accessToken,
-    ...definedFields({ fetch: options.fetch }),
-  });
+  const request = managedHttp("https://www.googleapis.com", http);
 
-  const reportingRequest = managedHttp("https://youtubereporting.googleapis.com", {
-    apiKey: options.auth.accessToken,
-    ...definedFields({ fetch: options.fetch }),
-  });
+  const analyticsRequest = managedHttp("https://youtubeanalytics.googleapis.com", http);
+
+  const reportingRequest = managedHttp("https://youtubereporting.googleapis.com", http);
 
   // The same three hosts, keeping the success status for writes documented by a status code.
-  const exchange = managedHttpExchange("https://www.googleapis.com", {
-    apiKey: options.auth.accessToken,
-    ...definedFields({ fetch: options.fetch }),
-  });
+  const exchange = managedHttpExchange("https://www.googleapis.com", http);
 
-  const analyticsExchange = managedHttpExchange("https://youtubeanalytics.googleapis.com", {
-    apiKey: options.auth.accessToken,
-    ...definedFields({ fetch: options.fetch }),
-  });
+  const analyticsExchange = managedHttpExchange("https://youtubeanalytics.googleapis.com", http);
 
-  const reportingExchange = managedHttpExchange("https://youtubereporting.googleapis.com", {
-    apiKey: options.auth.accessToken,
-    ...definedFields({ fetch: options.fetch }),
-  });
+  const reportingExchange = managedHttpExchange("https://youtubereporting.googleapis.com", http);
 
   const binaryRequest = createHttp({
     ...definedFields({ fetch: options.fetch }),
@@ -1537,6 +1521,13 @@ export function youtube(
   const noContent = (answer: HttpExchange, operation: string): void => {
     if (answer.status !== 204) throw uncertainWrite(operation);
   };
+
+  /** DELETE a Data API resource, whose documented success is 204 No Content. */
+  const remove = async (
+    path: string,
+    query: Record<string, string>,
+    context: AdapterOperationContext,
+  ) => noContent(await exchange(path, context, undefined, query, "DELETE"), path);
 
   /**
    * Confirm a write whose documented success is an empty body: Google's empty message `{}`, or
@@ -2431,10 +2422,7 @@ export function youtube(
 
         await get(ref, context);
 
-        noContent(
-          await exchange("/youtube/v3/videos", context, undefined, { id: ref.postId }, "DELETE"),
-          "/youtube/v3/videos",
-        );
+        await remove("/youtube/v3/videos", { id: ref.postId }, context);
       },
     },
     search: {
@@ -2959,16 +2947,7 @@ export function youtube(
         if (action === "delete") {
           if (!captionId) throw invalidInput("captions.delete", "captionId is required.");
 
-          noContent(
-            await exchange(
-              "/youtube/v3/captions",
-              context,
-              undefined,
-              { id: captionId ?? "" },
-              "DELETE",
-            ),
-            "/youtube/v3/captions",
-          );
+          await remove("/youtube/v3/captions", { id: captionId ?? "" }, context);
 
           return {};
         }
@@ -3012,16 +2991,7 @@ export function youtube(
           throw invalidInput(`playlists.${action}`, "playlistId is required.");
 
         if (action === "delete") {
-          noContent(
-            await exchange(
-              "/youtube/v3/playlists",
-              context,
-              undefined,
-              { id: playlistId ?? "" },
-              method,
-            ),
-            "/youtube/v3/playlists",
-          );
+          await remove("/youtube/v3/playlists", { id: playlistId ?? "" }, context);
 
           return {};
         }
@@ -3083,16 +3053,7 @@ export function youtube(
           if (!playlistItemId)
             throw invalidInput("playlistItems.delete", "playlistItemId is required.");
 
-          noContent(
-            await exchange(
-              "/youtube/v3/playlistItems",
-              context,
-              undefined,
-              { id: playlistItemId },
-              method,
-            ),
-            "/youtube/v3/playlistItems",
-          );
+          await remove("/youtube/v3/playlistItems", { id: playlistItemId }, context);
 
           return {};
         }
@@ -3397,10 +3358,7 @@ export function youtube(
           },
           context,
         );
-        noContent(
-          await exchange("/youtube/v3/videos", context, undefined, { id: videoId }, "DELETE"),
-          "/youtube/v3/videos",
-        );
+        await remove("/youtube/v3/videos", { id: videoId }, context);
       },
       async rateVideo({ videoId, rating, context }) {
         nativeAuthorize(context);
@@ -3479,16 +3437,7 @@ export function youtube(
             : undefined;
 
         if (action === "delete") {
-          noContent(
-            await exchange(
-              "/youtube/v3/subscriptions",
-              context,
-              undefined,
-              { id: subscriptionId ?? "" },
-              method,
-            ),
-            "/youtube/v3/subscriptions",
-          );
+          await remove("/youtube/v3/subscriptions", { id: subscriptionId ?? "" }, context);
 
           return {};
         }
@@ -3720,10 +3669,7 @@ export function youtube(
         }
 
         if (action === "delete") {
-          noContent(
-            await exchange("/youtube/v3/comments", context, undefined, { id: commentId }, "DELETE"),
-            "/youtube/v3/comments",
-          );
+          await remove("/youtube/v3/comments", { id: commentId }, context);
 
           return;
         }
@@ -3752,10 +3698,7 @@ export function youtube(
 
         if (!commentId.trim()) throw invalidInput("comments.delete", "commentId is required.");
 
-        noContent(
-          await exchange("/youtube/v3/comments", context, undefined, { id: commentId }, "DELETE"),
-          "/youtube/v3/comments",
-        );
+        await remove("/youtube/v3/comments", { id: commentId }, context);
       },
       async heldComments({ moderationStatus, pageToken, maxResults, context }) {
         nativeAuthorize(context);
@@ -3810,10 +3753,7 @@ export function youtube(
         if (action === "delete") {
           if (!id?.trim()) throw invalidInput(operation, "id is required for delete.");
 
-          noContent(
-            await exchange("/youtube/v3/liveBroadcasts", context, undefined, { id }, "DELETE"),
-            "/youtube/v3/liveBroadcasts",
-          );
+          await remove("/youtube/v3/liveBroadcasts", { id }, context);
 
           return {};
         }
@@ -4064,10 +4004,7 @@ export function youtube(
           requireLiveChatId(liveChatId, "live.chat.messages");
 
           if (!id) throw invalidInput("live.chat.messages", "messageId is required.");
-          noContent(
-            await exchange("/youtube/v3/liveChat/messages", context, undefined, { id }, "DELETE"),
-            "/youtube/v3/liveChat/messages",
-          );
+          await remove("/youtube/v3/liveChat/messages", { id }, context);
 
           return;
         }
@@ -4169,10 +4106,7 @@ export function youtube(
 
           if (!id) throw invalidInput("live.chat.moderators", "moderatorId is required.");
           await assertLiveChatModerator(chatId, id, context, "live.chat.moderators");
-          noContent(
-            await exchange("/youtube/v3/liveChat/moderators", context, undefined, { id }, "DELETE"),
-            "/youtube/v3/liveChat/moderators",
-          );
+          await remove("/youtube/v3/liveChat/moderators", { id }, context);
 
           return;
         }
@@ -4204,10 +4138,7 @@ export function youtube(
 
         if (action === "delete") {
           if (!id) throw invalidInput("live.chat.bans", "banId is required.");
-          noContent(
-            await exchange("/youtube/v3/liveChat/bans", context, undefined, { id }, "DELETE"),
-            "/youtube/v3/liveChat/bans",
-          );
+          await remove("/youtube/v3/liveChat/bans", { id }, context);
 
           return;
         }
@@ -4272,10 +4203,7 @@ export function youtube(
         if (action === "delete") {
           if (!id) throw invalidInput("channel.sections.write", "channelSectionId is required.");
           await assertChannelSection(id, context);
-          noContent(
-            await exchange("/youtube/v3/channelSections", context, undefined, { id }, "DELETE"),
-            "/youtube/v3/channelSections",
-          );
+          await remove("/youtube/v3/channelSections", { id }, context);
 
           return;
         }
@@ -4425,16 +4353,7 @@ export function youtube(
 
           if (!id) throw invalidInput(operation, "playlistImageId is required.");
 
-          noContent(
-            await exchange(
-              "/youtube/v3/playlistImages",
-              input.context,
-              undefined,
-              { id },
-              "DELETE",
-            ),
-            "/youtube/v3/playlistImages",
-          );
+          await remove("/youtube/v3/playlistImages", { id }, input.context);
 
           return {};
         }
@@ -4772,10 +4691,7 @@ export function youtube(
         if (action === "delete") {
           if (!id) throw invalidInput(operation, "streamId is required for delete.");
 
-          noContent(
-            await exchange("/youtube/v3/liveStreams", context, undefined, { id }, "DELETE"),
-            "/youtube/v3/liveStreams",
-          );
+          await remove("/youtube/v3/liveStreams", { id }, context);
 
           return {};
         }
