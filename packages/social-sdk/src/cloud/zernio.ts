@@ -1358,6 +1358,21 @@ const declare = (
     notes,
   }));
 
+/** Normalized declarations with no surface, and notes only where `notes` returns some. */
+const declarePlain = (
+  platforms: readonly string[],
+  operations: readonly string[],
+  notes: (platform: string) => string | undefined,
+): CapabilityDeclaration[] =>
+  platforms.flatMap((platform) =>
+    operations.map((operation) => ({
+      platform,
+      operation,
+      availability: "available",
+      ...definedFields({ notes: notes(platform) }),
+    })),
+  );
+
 const nativeDeclarations: readonly CapabilityDeclaration[] = [
   ...declare(["x"], "search.posts", "Recent X posts from the last seven days through Zernio."),
   ...declare(
@@ -1782,84 +1797,48 @@ export function zernio(options: ManagedOptions) {
     );
   };
 
+  const manifest = capabilityManifest(
+    "zernio",
+    "v1 / OpenAPI 1.25.1",
+    zernioOperations,
+    linkedinDocumentFormats,
+  );
+
   return defineAdapter({
     id: "zernio",
     capabilities: {
-      ...capabilityManifest(
-        "zernio",
-        "v1 / OpenAPI 1.25.1",
-        zernioOperations,
-        linkedinDocumentFormats,
-      ),
+      ...manifest,
       capabilities: [
-        ...capabilityManifest("zernio", "1.25.1", zernioOperations, linkedinDocumentFormats)
-          .capabilities,
-        {
-          platform: "*",
-          operation: "raw.request",
-          availability: "available" as const,
-          surface: "native" as const,
-          notes:
-            "zernioNative(options).request sends one request to zernio.com/api with the API key. It never retries, adds idempotency keys or reconciles writes.",
-        },
-        ...zernioRemovablePlatforms.map((platform) => {
-          const declaration = {
-            platform,
-            operation: "posts.removeFromPlatform",
-            availability: "available" as const,
-          };
-
-          if (platform === "facebook")
-            return {
-              ...declaration,
-              notes: "Zernio removes Facebook Page posts; personal profiles are not supported.",
-            };
-
-          return declaration;
-        }),
-        ...zernioEditablePlatforms.map((platform) => ({
-          platform,
-          operation: "posts.update",
-          availability: "available" as const,
-          surface: "native" as const,
-          notes:
-            "Native access: updatePost edits published text (X assigns a new post ID); reschedulePost changes a draft, scheduled, failed or cancelled post.",
-        })),
-        {
-          platform: "tiktok",
-          operation: "posts.publish.preflight",
-          availability: "available" as const,
-          surface: "native" as const,
-          notes: "Native access: creatorInfo returns the privacy levels and posting state.",
-        },
-        ...zernioCommentPlatforms.flatMap((platform) =>
-          ["comments.read", "comments.write"].map((operation) => {
-            const declaration = {
-              platform,
-              operation,
-              availability: "available" as const,
-            };
-
-            if (platform === "facebook")
-              return {
-                ...declaration,
-                notes:
-                  "Zernio's Facebook inbox is Page-scoped; personal profiles are not supported.",
-              };
-
-            return declaration;
-          }),
+        ...manifest.capabilities,
+        ...declare(
+          ["*"],
+          "raw.request",
+          "zernioNative(options).request sends one request to zernio.com/api with the API key. It never retries, adds idempotency keys or reconciles writes.",
         ),
-        ...zernioMessagePlatforms.flatMap((platform) =>
-          ["messages.read", "messages.write"].map((operation) => ({
-            platform,
-            operation,
-            availability: "available" as const,
-            notes:
-              platform === "facebook"
-                ? "Zernio's Facebook messaging is Page-scoped; recipient permissions and reply-window eligibility remain upstream constraints."
-                : "Recipient permissions and reply-window eligibility remain upstream constraints.",
-          })),
+        ...declarePlain(zernioRemovablePlatforms, ["posts.removeFromPlatform"], (platform) =>
+          platform === "facebook"
+            ? "Zernio removes Facebook Page posts; personal profiles are not supported."
+            : undefined,
+        ),
+        ...declare(
+          zernioEditablePlatforms,
+          "posts.update",
+          "Native access: updatePost edits published text (X assigns a new post ID); reschedulePost changes a draft, scheduled, failed or cancelled post.",
+        ),
+        ...declare(
+          ["tiktok"],
+          "posts.publish.preflight",
+          "Native access: creatorInfo returns the privacy levels and posting state.",
+        ),
+        ...declarePlain(zernioCommentPlatforms, ["comments.read", "comments.write"], (platform) =>
+          platform === "facebook"
+            ? "Zernio's Facebook inbox is Page-scoped; personal profiles are not supported."
+            : undefined,
+        ),
+        ...declarePlain(zernioMessagePlatforms, ["messages.read", "messages.write"], (platform) =>
+          platform === "facebook"
+            ? "Zernio's Facebook messaging is Page-scoped; recipient permissions and reply-window eligibility remain upstream constraints."
+            : "Recipient permissions and reply-window eligibility remain upstream constraints.",
         ),
         ...nativeDeclarations,
       ],
