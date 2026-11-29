@@ -3,7 +3,7 @@ import { definedFields } from "../core/fields.js";
 import { isValidXText } from "./x-text.js";
 import { defineAdapter } from "../core/adapter.js";
 import { connectedAccountRef, profileRef } from "../core/types.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode, type SocialErrorOptions } from "../core/errors.js";
 import type {
   AdapterOperationContext,
   CommentRef,
@@ -388,6 +388,19 @@ function parseCallToActions(value: JsonObject): JsonObject | undefined {
 
   return Object.keys(result).length > 0 ? result : undefined;
 }
+
+type XErrorExtra = Omit<SocialErrorOptions, "code" | "operation" | "message">;
+
+const xError = (code: SocialErrorCode, operation: string, message: string, extra?: XErrorExtra) =>
+  new SocialError({ code, operation, message, ...extra });
+
+const invalid = (operation: string, message: string) => xError("invalid_input", operation, message);
+
+const reconcile = (operation: string, message: string, extra?: XErrorExtra) =>
+  xError("ambiguous_outcome", operation, message, {
+    retryDisposition: { kind: "reconcile-first" },
+    ...extra,
+  });
 
 // Refused DM writes keep HTTP 403 and name the cause in the problem type (X changelog,
 // Oct 26, 2026; OpenAPI 2.173 lists 43 `dm-` problem types). Only the type is kept: `detail`
@@ -1649,10 +1662,7 @@ export interface XNative {
     input: Pick<
       XDataStreamOptions,
       "backfillMinutes" | "startTime" | "endTime" | "stallTimeoutMs"
-    > & {
-      readonly account: ConnectedAccountRef;
-      readonly context: AdapterOperationContext;
-    },
+    > & { readonly account: ConnectedAccountRef; readonly context: AdapterOperationContext },
   ) => AsyncGenerator<XDataStreamEvent, void, undefined>;
   /** Opens one volume stream (sample, sample10, firehoses, likes). Enterprise; needs `appBearerToken`. */
   readonly volumeStream: (
@@ -2720,11 +2730,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
   const appRequest = () => {
     if (!options.appBearerToken?.trim())
-      throw new SocialError({
-        code: "missing_permission",
-        operation: "x.app-auth",
-        message: "This X endpoint requires an app-only bearer token. Configure appBearerToken.",
-      });
+      throw xError(
+        "missing_permission",
+        "x.app-auth",
+        "This X endpoint requires an app-only bearer token. Configure appBearerToken.",
+      );
 
     return managedHttp("https://api.x.com", {
       apiKey: options.appBearerToken,
@@ -2734,11 +2744,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
   const requireUserToken = (operation: string) => {
     if (!options.auth.accessToken?.trim())
-      throw new SocialError({
-        code: "missing_permission",
+      throw xError(
+        "missing_permission",
         operation,
-        message: "This X operation requires a user access token.",
-      });
+        "This X operation requires a user access token.",
+      );
 
     return request;
   };
@@ -2782,11 +2792,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
   const validateSpaceIds = (ids: readonly string[], name: string, max: number) => {
     if (ids.length < 1 || ids.length > max || ids.some((id) => !/^[a-zA-Z0-9]{1,13}$/.test(id)))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "x.spaces.read",
-        message: `${name} must contain ${max === 1 ? "one" : `1-${max}`} valid X Space IDs.`,
-      });
+      throw invalid(
+        "x.spaces.read",
+        `${name} must contain ${max === 1 ? "one" : `1-${max}`} valid X Space IDs.`,
+      );
   };
 
   const http = createHttp(definedFields({ fetch: options.fetch }));
@@ -2802,11 +2811,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       ref.platform !== "x" ||
       ref.accountId !== options.auth.userId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "x",
-        message: "Reference does not match this X user authorization.",
-      });
+      throw xError("unauthorized", "x", "Reference does not match this X user authorization.");
   };
 
   function confirmedWrite(
@@ -2824,25 +2829,64 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       data[field] !== expected ||
       (field === "following" && expected && data["pending_follow"] === true)
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message:
-          "X did not confirm the requested change. Check provider state before retrying; a follow may still be pending.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not confirm the requested change. Check provider state before retrying; a follow may still be pending.",
+      );
 
     return result;
   }
 
+  interface XToggle<Input> {
+    readonly field: string;
+    readonly on: boolean;
+    readonly token?: string;
+    readonly method?: "PUT";
+    readonly target: (input: Input) => readonly [path: string, body?: JsonObject];
+  }
+
+  type XAccountInput = {
+    readonly account: ConnectedAccountRef;
+    readonly context: AdapterOperationContext;
+  };
+
+  /** A write X confirms by echoing `data[field]`, such as a follow or a bookmark. */
+  function toggleWrite<Input extends XAccountInput>(
+    operation: string,
+    spec: XToggle<Input> & { readonly returns: true },
+  ): (input: Input) => Promise<JsonObject>;
+  function toggleWrite<Input extends XAccountInput>(
+    operation: string,
+    spec: XToggle<Input>,
+  ): (input: Input) => Promise<void>;
+  function toggleWrite<Input extends XAccountInput>(
+    operation: string,
+    spec: XToggle<Input> & { readonly returns?: true },
+  ): (input: Input) => Promise<JsonObject | void> {
+    return uncertainWrite(operation, async (input: Input) => {
+      authorize(input.account, input.context);
+
+      const send = requireUserToken(spec.token ?? operation);
+
+      const [path, body] = spec.target(input);
+
+      const result = confirmedWrite(
+        await send(path, input.context, body, {}, spec.method ?? (body ? "POST" : "DELETE")),
+        spec.field,
+        spec.on,
+        operation,
+      );
+
+      return spec.returns ? result : undefined;
+    });
+  }
+
   /** X received the write, but its answer does not confirm it. */
   function unconfirmed(operation: string): never {
-    throw new SocialError({
-      code: "ambiguous_outcome",
+    throw reconcile(
       operation,
-      message: "X did not confirm the change. Read the current state before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+      "X did not confirm the change. Read the current state before retrying.",
+    );
   }
 
   /** The answer and its `data` object; any other shape leaves the write uncertain. */
@@ -2921,14 +2965,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     try {
       return decode();
     } catch (error) {
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message:
-          "X did not return a readable confirmation. Read the current state before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-        cause: error,
-      });
+        "X did not return a readable confirmation. Read the current state before retrying.",
+        { cause: error },
+      );
     }
   }
 
@@ -2954,11 +2995,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const user = object(object(await request("/2/users/me", context))["data"]);
 
     if (user["id"] !== options.auth.userId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
-        message: "The authenticated X user differs from the configured account.",
-      });
+      throw xError(
+        "unauthorized",
+        "accounts.read",
+        "The authenticated X user differs from the configured account.",
+      );
 
     return {
       ref: {
@@ -2989,11 +3030,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     );
 
     if (result["id"] !== ref.postId || result["author_id"] !== ref.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "posts.read",
-        message: "X post identity or author does not match the declared reference.",
-      });
+      throw xError(
+        "unauthorized",
+        "posts.read",
+        "X post identity or author does not match the declared reference.",
+      );
 
     return result;
   }
@@ -3009,11 +3050,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 5 || input.limit > 100)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.list",
-        message: "X feed limit must be an integer from 5 through 100.",
-      });
+      throw invalid("posts.list", "X feed limit must be an integer from 5 through 100.");
 
     const result = object(
       await request(
@@ -3036,11 +3073,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       const authorId = optionalString(row["author_id"]);
 
       if (authorId !== account.accountId)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "posts.list",
-          message: "X returned a post owned by a different account.",
-        });
+        throw xError(
+          "unauthorized",
+          "posts.list",
+          "X returned a post owned by a different account.",
+        );
 
       return publicFields(row, ["id", "text", "author_id", "created_at", "conversation_id"]);
     });
@@ -3049,10 +3086,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
     const nextCursor = optionalString(meta["next_token"]);
 
-    return {
-      items,
-      ...definedFields({ nextCursor }),
-    };
+    return { items, ...definedFields({ nextCursor }) };
   }
 
   async function searchPosts(
@@ -3070,32 +3104,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const maxLimit = scope === "all" ? 500 : 100;
 
     if (!query.trim() || query.length > 4096)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "search.posts",
-        message: "X search queries must contain 1-4096 characters.",
-      });
+      throw invalid("search.posts", "X search queries must contain 1-4096 characters.");
 
     if (
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 10 || input.limit > maxLimit)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "search.posts",
-        message: `X ${scope} search limits must be integers from 10 through ${maxLimit}.`,
-      });
+      throw invalid(
+        "search.posts",
+        `X ${scope} search limits must be integers from 10 through ${maxLimit}.`,
+      );
 
     for (const [name, value] of [
       ["startTime", input.startTime],
       ["endTime", input.endTime],
     ] as const) {
       if (value !== undefined && !Number.isFinite(Date.parse(value)))
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "search.posts",
-          message: `${name} must be an ISO 8601 timestamp.`,
-        });
+        throw invalid("search.posts", `${name} must be an ISO 8601 timestamp.`);
     }
 
     if (
@@ -3103,11 +3128,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       input.endTime !== undefined &&
       Date.parse(input.startTime) >= Date.parse(input.endTime)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "search.posts",
-        message: "startTime must be earlier than endTime.",
-      });
+      throw invalid("search.posts", "startTime must be earlier than endTime.");
 
     const result = object(
       await (options.auth.accessToken?.trim() ? request : appRequest())(
@@ -3205,21 +3226,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     authorize(post, context);
 
     if (!/^[0-9]{1,19}$/.test(post.postId))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "comments.read",
-        message: "X post IDs must be numeric.",
-      });
+      throw invalid("comments.read", "X post IDs must be numeric.");
 
     if (
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 10 || input.limit > 100)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "comments.read",
-        message: "X reply limits must be integers from 10 through 100.",
-      });
+      throw invalid("comments.read", "X reply limits must be integers from 10 through 100.");
 
     const query: XRecentSearchQuery = {
       query: `conversation_id:${post.postId}`,
@@ -3249,11 +3262,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       const id = string(row["id"]);
 
       if (row["conversation_id"] !== post.postId)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "comments.read",
-          message: "X returned a post from a different conversation.",
-        });
+        throw xError(
+          "unauthorized",
+          "comments.read",
+          "X returned a post from a different conversation.",
+        );
 
       // The conversation root shares its own conversation_id; it is not a reply.
       if (id === post.postId) return [];
@@ -3320,11 +3333,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       input.limit !== undefined &&
       (!Number.isInteger(input.limit) || input.limit < minLimit || input.limit > maxLimit)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: path,
-        message: `X limits must be integers from ${minLimit} through ${maxLimit}.`,
-      });
+      throw invalid(path, `X limits must be integers from ${minLimit} through ${maxLimit}.`);
 
     const result = object(
       await readRequest(path)(path, context, undefined, {
@@ -3379,11 +3388,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const id = optionalString(data["id"]);
 
     if (id !== account.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "analytics.read",
-        message: "X returned metrics for a different account.",
-      });
+      throw xError("unauthorized", "analytics.read", "X returned metrics for a different account.");
 
     const counts = data["public_metrics"] === undefined ? {} : object(data["public_metrics"]);
 
@@ -3429,11 +3434,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     );
 
     if (parent["id"] !== ref.commentId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "comments.write",
-        message: "X did not return the declared reply parent.",
-      });
+      throw xError("unauthorized", "comments.write", "X did not return the declared reply parent.");
 
     if (ref.postId !== ref.commentId) {
       const root = object(
@@ -3449,11 +3450,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         (isString(parent["conversation_id"]) &&
           parent["conversation_id"] !== root["conversation_id"])
       )
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "comments.write",
-          message: "Reply parent does not belong to the declared X conversation.",
-        });
+        throw xError(
+          "unauthorized",
+          "comments.write",
+          "Reply parent does not belong to the declared X conversation.",
+        );
     }
   }
 
@@ -3468,11 +3469,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       media.kind !== "image" ||
       media.source.blob.size > 5 * 1024 * 1024
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
-        message: "This X slice uploads image Blobs up to 5 MiB.",
-      });
+      throw invalid("media.upload", "This X slice uploads image Blobs up to 5 MiB.");
 
     const body = new FormData();
     body.set("media", media.source.blob, media.filename ?? "image");
@@ -3499,11 +3496,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const data = object(object(result)["data"]);
 
     if (data["processing_info"] && object(data["processing_info"])["state"] !== "succeeded")
-      throw new SocialError({
-        code: "media_error",
-        operation: "media.upload",
-        message: "X media processing is not complete. No post was created.",
-      });
+      throw xError(
+        "media_error",
+        "media.upload",
+        "X media processing is not complete. No post was created.",
+      );
 
     return string(data["id"]);
   }
@@ -3566,36 +3563,31 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       });
 
     if (error.kind === "cancelled")
-      return new SocialError({
-        code: "cancelled",
-        operation: "media.upload",
-        message: "X media upload was cancelled before completion.",
-        upstreamStatus: error.status,
-      });
+      return xError(
+        "cancelled",
+        "media.upload",
+        "X media upload was cancelled before completion.",
+        { upstreamStatus: error.status },
+      );
 
     if (error.kind === "timeout")
-      return new SocialError({
-        code: "timeout",
-        operation: "media.upload",
-        message: "X media upload exceeded its elapsed budget. Reconcile before retrying.",
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "never" },
-      });
+      return xError(
+        "timeout",
+        "media.upload",
+        "X media upload exceeded its elapsed budget. Reconcile before retrying.",
+        { upstreamStatus: error.status, retryDisposition: { kind: "never" } },
+      );
 
     if (error.status === 401)
-      return new SocialError({
-        code: "reconnect_required",
-        operation: "media.upload",
-        message: "X rejected the media upload credentials. Reconnect before retrying.",
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "after-reconnect" },
-      });
+      return xError(
+        "reconnect_required",
+        "media.upload",
+        "X rejected the media upload credentials. Reconnect before retrying.",
+        { upstreamStatus: error.status, retryDisposition: { kind: "after-reconnect" } },
+      );
 
     if (error.status === 429)
-      return new SocialError({
-        code: "rate_limited",
-        operation: "media.upload",
-        message: "X rate-limited the media upload.",
+      return xError("rate_limited", "media.upload", "X rate-limited the media upload.", {
         upstreamStatus: error.status,
         retryDisposition:
           error.retryAfterMs === undefined
@@ -3604,18 +3596,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       });
 
     if (error.status === 413)
-      return new SocialError({
-        code: "media_error",
-        operation: "media.upload",
-        message: "Media chunk rejected by X (payload too large).",
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "never" },
-      });
+      return xError(
+        "media_error",
+        "media.upload",
+        "Media chunk rejected by X (payload too large).",
+        { upstreamStatus: error.status, retryDisposition: { kind: "never" } },
+      );
 
-    return new SocialError({
-      code: "media_error",
-      operation: "media.upload",
-      message: error.message,
+    return xError("media_error", "media.upload", error.message, {
       upstreamStatus: error.status,
       retryDisposition: { kind: "never" },
     });
@@ -3732,11 +3720,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
   }
 
   function uploadCancelled(): SocialError {
-    return new SocialError({
-      code: "cancelled",
-      operation: "media.upload",
-      message: "X media upload was cancelled before completion.",
-    });
+    return xError("cancelled", "media.upload", "X media upload was cancelled before completion.");
   }
 
   function throwIfUploadCancelled(context: AdapterOperationContext): void {
@@ -3750,13 +3734,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     if (milliseconds <= 0) return Promise.resolve();
 
     if (milliseconds >= remainingBudget(context))
-      throw new SocialError({
-        code: "timeout",
-        operation: "media.upload",
-        message:
-          "X media processing needs longer than the remaining elapsed budget. No post was created.",
-        retryDisposition: { kind: "never" },
-      });
+      throw xError(
+        "timeout",
+        "media.upload",
+        "X media processing needs longer than the remaining elapsed budget. No post was created.",
+        { retryDisposition: { kind: "never" } },
+      );
 
     return new Promise((resolve, reject) => {
       const onAbort = () => {
@@ -3798,12 +3781,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const category = chunkedCategory(media);
 
     if (category === undefined || media.source.kind !== "blob")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
-        message:
-          "X chunked upload requires a video/mp4, video/quicktime, video/webm, or image/gif Blob.",
-      });
+      throw invalid(
+        "media.upload",
+        "X chunked upload requires a video/mp4, video/quicktime, video/webm, or image/gif Blob.",
+      );
 
     chunkedLimits(media, category);
 
@@ -3903,12 +3884,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       if (state === "succeeded") return finalizedId;
 
       if (state === "failed")
-        throw new SocialError({
-          code: "media_error",
-          operation: "media.upload",
-          message: "X failed to process the uploaded media. No post was created.",
-          retryDisposition: { kind: "never" },
-        });
+        throw xError(
+          "media_error",
+          "media.upload",
+          "X failed to process the uploaded media. No post was created.",
+          { retryDisposition: { kind: "never" } },
+        );
 
       if (poll >= xMaxStatusPolls) break;
 
@@ -3931,13 +3912,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       }
     }
 
-    throw new SocialError({
-      code: "timeout",
-      operation: "media.upload",
-      message: "X media processing did not complete in time. Reconcile before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-      details: { mediaId: finalizedId },
-    });
+    throw xError(
+      "timeout",
+      "media.upload",
+      "X media processing did not complete in time. Reconcile before retrying.",
+      { retryDisposition: { kind: "reconcile-first" }, details: { mediaId: finalizedId } },
+    );
   }
 
   // POST /2/media/metadata attaches alt text to uploaded images and GIFs. Source, accessed
@@ -3948,11 +3928,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     context: AdapterOperationContext,
   ): Promise<void> {
     if ([...altText].length > xMaxAltTextLength)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.metadata",
-        message: `X alt text is limited to ${xMaxAltTextLength} characters.`,
-      });
+      throw invalid("media.metadata", `X alt text is limited to ${xMaxAltTextLength} characters.`);
 
     try {
       const { data } = answerData(
@@ -4052,9 +4028,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           ? request
           : appRequest();
 
-  const invalid = (operation: string, message: string) =>
-    new SocialError({ code: "invalid_input", operation, message });
-
   const requireId = (value: string, name: string, operation: string, pattern = xIdPattern) => {
     if (!pattern.test(value)) throw invalid(operation, `${name} is not a valid X ID.`);
   };
@@ -4140,12 +4113,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     input: Parameters<typeof xRead>[0] & {
       readonly cursor?: string | undefined;
       readonly limit?: number | undefined;
-      readonly minLimit: number;
-      readonly maxLimit: number;
+      readonly minLimit?: number;
+      readonly maxLimit?: number;
       readonly cursorParam?: "pagination_token" | "next_token";
     },
   ): Promise<Page<JsonObject>> {
-    const { cursor, limit, minLimit, maxLimit, operation } = input;
+    const { cursor, limit, minLimit = 1, maxLimit = 100, operation } = input;
 
     if (
       limit !== undefined &&
@@ -4491,12 +4464,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           : failure("timeout", "X media download exceeded its elapsed budget.");
 
       // A fetch failure can name the requested URL, so it is not kept as the cause.
-      throw new SocialError({
-        code: "upstream_failure",
+      throw xError(
+        "upstream_failure",
         operation,
-        message: "X media download failed before a response arrived.",
-        retryDisposition: { kind: "never" },
-      });
+        "X media download failed before a response arrived.",
+        { retryDisposition: { kind: "never" } },
+      );
     } finally {
       clearTimeout(timer);
       context.signal?.removeEventListener("abort", onAbort);
@@ -4740,12 +4713,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       (scopes !== undefined && (!isJsonArray(scopes) || !scopes.every(isString))) ||
       (row["username"] !== undefined && !isString(row["username"]))
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not return the bot token. Rotate the token before using the bot.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not return the bot token. Rotate the token before using the bot.",
+      );
 
     return {
       id,
@@ -4788,12 +4759,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const id = optionalString(data["conversation_id"]);
 
     if (!id)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not return the conversation ID. List the inbox before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not return the conversation ID. List the inbox before retrying.",
+      );
 
     return id;
   };
@@ -4824,12 +4793,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       !isJsonObject(data) ||
       (input.confirm !== undefined && data[input.confirm[0]] !== input.confirm[1])
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: input.operation,
-        message: "X did not confirm the chat change. Read the conversation before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      throw reconcile(
+        input.operation,
+        "X did not confirm the chat change. Read the conversation before retrying.",
+      );
 
     return data;
   }
@@ -4875,12 +4842,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
     // The request was dispatched, so an unreadable envelope leaves the change uncertain.
     if (!isJsonObject(data))
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not confirm the broadcast change. Read its state before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not confirm the broadcast change. Read its state before retrying.",
+      );
 
     return data;
   }
@@ -4897,12 +4862,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const id = data["scheduled_broadcast_id"] ?? data["broadcast_id"];
 
     if (!isString(id) || id.length === 0)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      throw reconcile(
         operation,
-        message: "X did not confirm the broadcast change. Read its state before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "X did not confirm the broadcast change. Read its state before retrying.",
+      );
 
     return data;
   }
@@ -4920,11 +4883,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const bearerToken = options.appBearerToken;
 
     if (!bearerToken?.trim())
-      throw new SocialError({
-        code: "missing_permission",
-        operation: "streams.read",
-        message: `The X ${name} requires an app-only bearer token. Configure appBearerToken.`,
-      });
+      throw xError(
+        "missing_permission",
+        "streams.read",
+        `The X ${name} requires an app-only bearer token. Configure appBearerToken.`,
+      );
 
     return bearerToken;
   };
@@ -4954,12 +4917,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     const status = optionalString(row["status"]);
 
     if (!id || !status || (type !== "tweets" && type !== "users"))
-      throw new SocialError({
-        code: "upstream_failure",
+      throw xError(
+        "upstream_failure",
         operation,
-        message: "X returned a compliance job without an id, type, or status.",
-        retryDisposition: { kind: "never" },
-      });
+        "X returned a compliance job without an id, type, or status.",
+        { retryDisposition: { kind: "never" } },
+      );
 
     return {
       id,
@@ -5014,11 +4977,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         : options.appBearerToken;
 
       if (!token?.trim())
-        throw new SocialError({
-          code: "missing_permission",
-          operation: "native.request",
-          message: "X raw requests need a user access token or appBearerToken.",
-        });
+        throw xError(
+          "missing_permission",
+          "native.request",
+          "X raw requests need a user access token or appBearerToken.",
+        );
 
       headers.set("Authorization", `Bearer ${token}`);
     },
@@ -5584,9 +5547,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         };
       },
       async listRelationships(account, input, context): Promise<Page<RelationshipRecord>> {
-        const pagination = {
-          ...definedFields({ cursor: input.cursor, limit: input.limit }),
-        };
+        const pagination = { ...definedFields({ cursor: input.cursor, limit: input.limit }) };
 
         const result =
           input.kind === "following"
@@ -5604,16 +5565,8 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
                   context,
                 })
               : input.kind === "blocked"
-                ? await nativeAdapter.blockedUsers({
-                    account,
-                    ...pagination,
-                    context,
-                  })
-                : await nativeAdapter.mutedUsers({
-                    account,
-                    ...pagination,
-                    context,
-                  });
+                ? await nativeAdapter.blockedUsers({ account, ...pagination, context })
+                : await nativeAdapter.mutedUsers({ account, ...pagination, context });
 
         return {
           items: result.items.map((entry) => {
@@ -5700,9 +5653,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         await nativeAdapter.unmuteUser({ account, userId: target.profileId, context });
       },
     },
-    search: {
-      posts: (account, input, context) => searchPosts(account, input, context),
-    },
+    search: { posts: (account, input, context) => searchPosts(account, input, context) },
     posts: {
       list: listPosts,
       prepareTarget(target: PreparedPublishTarget) {
@@ -5814,12 +5765,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         const [issue] = fields.issues;
 
-        if (issue !== undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.publish",
-            message: issue.message,
-          });
+        if (issue !== undefined) throw invalid("posts.publish", issue.message);
 
         const hasVideo = (target.content.media ?? []).some(
           (media) => chunkedCategory(media) === "tweet_video",
@@ -5913,11 +5859,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         await validateReplyParent(ref, context);
 
         if (!isValidXText(content.text))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.write",
-            message: "Reply exceeds X's weighted text limits.",
-          });
+          throw invalid("comments.write", "Reply exceeds X's weighted text limits.");
 
         const result = await createPost(
           { ...ref, kind: "connected-account" },
@@ -5927,12 +5869,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         );
 
         if (result.state !== "published")
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "comments.write",
-            message: "X reply lacks a confirmed native ID. Reconcile before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          throw reconcile(
+            "comments.write",
+            "X reply lacks a confirmed native ID. Reconcile before retrying.",
+          );
 
         return { ...ref, commentId: result.post.postId };
       },
@@ -5951,11 +5891,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           input.limit !== undefined &&
           (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "X DM limits must be integers from 1 through 100.",
-          });
+          throw invalid("messages.read", "X DM limits must be integers from 1 through 100.");
         // The cursor carries the event cursor plus fixed-width hashes of the conversations
         // already returned, so later event pages skip them. To stay under the client cursor
         // size limit, the walk ends after maxConversationHashes distinct conversations
@@ -5980,11 +5916,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             for (let at = 0; at < hashes.length; at += conversationHashWidth)
               seen.push(hashes.slice(at, at + conversationHashWidth));
           } catch {
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.read",
-              message: "Use a cursor returned by listConversations.",
-            });
+            throw invalid("messages.read", "Use a cursor returned by listConversations.");
           }
         }
 
@@ -6061,11 +5993,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         requireUserToken("messages.write");
 
         if (!content.text.trim())
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.write",
-            message: "X direct messages require non-empty text.",
-          });
+          throw invalid("messages.write", "X direct messages require non-empty text.");
 
         return nativeAdapter.sendConversationMessage({
           account: connectedAccountRef({
@@ -6139,21 +6067,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         return searchPosts(account, { ...search, scope: "all" }, context, search);
       },
       readPost,
-      repost: uncertainWrite("x.repost", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("x.repost")(
-            `/2/users/${encodeURIComponent(account.accountId)}/retweets`,
-            context,
-            {
-              tweet_id: postId,
-            },
-          ),
-          "retweeted",
-          true,
-          "x.repost",
-        );
+      repost: toggleWrite("x.repost", {
+        field: "retweeted",
+        on: true,
+        returns: true,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/retweets`,
+          { tweet_id: postId },
+        ],
       }),
       quote: uncertainWrite("x.quote", async ({ account, text, quotedPostId, context }) => {
         authorize(account, context);
@@ -6166,39 +6087,22 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "x.quote",
         );
       }),
-      deletePost: uncertainWrite("x.deletePost", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.deletePost")(
-            `/2/tweets/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "deleted",
-          true,
-          "x.deletePost",
-        );
+      deletePost: toggleWrite("x.deletePost", {
+        field: "deleted",
+        on: true,
+        target: ({ postId }) => [`/2/tweets/${encodeURIComponent(postId)}`],
       }),
       updatePost: uncertainWrite("x.updatePost", async ({ account, postId, text, context }) => {
         authorize(account, context);
 
         if (!/^[0-9]{1,19}$/.test(postId))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.update",
-            message: "X post edits require a numeric post ID.",
-          });
+          throw invalid("posts.update", "X post edits require a numeric post ID.");
 
         if (!text || !isValidXText(text))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.update",
-            message:
-              "Edited text is empty, exceeds X's weighted 280-character limit, or contains invalid characters.",
-          });
+          throw invalid(
+            "posts.update",
+            "Edited text is empty, exceeds X's weighted 280-character limit, or contains invalid characters.",
+          );
 
         const result = await requireUserToken("x.updatePost")("/2/tweets", context, {
           text,
@@ -6285,11 +6189,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             durationMinutes < 5 ||
             durationMinutes > 10080
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "x.polls.create",
-              message: "X polls require 2-4 options and a duration from 5 minutes to 7 days.",
-            });
+            throw invalid(
+              "x.polls.create",
+              "X polls require 2-4 options and a duration from 5 minutes to 7 days.",
+            );
 
           return createdPost(
             await requireUserToken("x.createPoll")("/2/tweets", context, {
@@ -6309,46 +6212,33 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           maxResults !== undefined &&
           (!Number.isSafeInteger(maxResults) || maxResults < 1 || maxResults > 100)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.bookmarks",
-            message: "X bookmark maxResults must be an integer from 1 through 100.",
-          });
+          throw invalid(
+            "x.bookmarks",
+            "X bookmark maxResults must be an integer from 1 through 100.",
+          );
 
         if (cursor !== undefined && !/^[A-Za-z0-9_-]{1,1024}$/.test(cursor))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.bookmarks",
-            message: "Use the meta.next_token value returned by a previous bookmarks page.",
-          });
+          throw invalid(
+            "x.bookmarks",
+            "Use the meta.next_token value returned by a previous bookmarks page.",
+          );
 
         return object(
           await requireUserToken("x.bookmarks")(
             `/2/users/${encodeURIComponent(account.accountId)}/bookmarks`,
             context,
             undefined,
-            definedFields({
-              max_results: maxResults?.toString(),
-              pagination_token: cursor,
-            }),
+            definedFields({ max_results: maxResults?.toString(), pagination_token: cursor }),
           ),
         );
       },
-      bookmark: uncertainWrite("x.bookmark", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.bookmark")(
-            `/2/users/${encodeURIComponent(account.accountId)}/bookmarks`,
-            context,
-            {
-              tweet_id: postId,
-            },
-          ),
-          "bookmarked",
-          true,
-          "x.bookmark",
-        );
+      bookmark: toggleWrite("x.bookmark", {
+        field: "bookmarked",
+        on: true,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/bookmarks`,
+          { tweet_id: postId },
+        ],
       }),
       bookmarkPosts: uncertainWrite(
         "x.bookmarkPosts",
@@ -6379,12 +6269,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const errors = result["errors"] === undefined ? [] : array(result["errors"]).map(object);
 
           if (!isJsonArray(data) && errors.length === 0)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not report which posts were bookmarked. Read the bookmarks first.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not report which posts were bookmarked. Read the bookmarks first.",
+            );
 
           const bookmarked = (isJsonArray(data) ? data : []).flatMap((entry) => {
             const row = isJsonObject(entry) ? entry : {};
@@ -6493,12 +6381,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (data["id"] !== mediaId)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the media metadata. Read the media before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the media metadata. Read the media before retrying.",
+            );
 
           return data["associated_metadata"] === undefined
             ? {}
@@ -6528,10 +6414,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async complianceJobs({ account, type, status, context }) {
+      async complianceJobs({ type, status, ...input }) {
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: "/2/compliance/jobs",
           operation: "x.compliance.jobs.list",
           credential: "app",
@@ -6546,14 +6431,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           complianceJob(entry, "x.compliance.jobs.list"),
         );
       },
-      async getComplianceJob({ account, jobId, context }) {
+      async getComplianceJob({ jobId, ...input }) {
         requireId(jobId, "jobId", "x.compliance.jobs.get");
 
         return complianceJob(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/compliance/jobs/${jobId}`,
               operation: "x.compliance.jobs.get",
               credential: "app",
@@ -6576,11 +6460,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const url = signedComplianceUrl(job.uploadUrl, "uploadUrl", operation);
 
           if (context.signal?.aborted)
-            throw new SocialError({
-              code: "cancelled",
-              operation,
-              message: "The upload was cancelled.",
-            });
+            throw xError("cancelled", operation, "The upload was cancelled.");
 
           const controller = new AbortController();
 
@@ -6605,13 +6485,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             );
           } catch {
             // A fetch failure can name the signed upload URL, so it is not kept as the cause.
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message:
-                "The compliance upload did not complete. Read the job status before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "The compliance upload did not complete. Read the job status before retrying.",
+            );
           } finally {
             clearTimeout(timer);
             context.signal?.removeEventListener("abort", onAbort);
@@ -6621,24 +6498,21 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
           // A server error does not prove X rejected the IDs; the upload may have taken effect.
           if (response.status >= 500)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw xError(
+              "ambiguous_outcome",
               operation,
-              message: `The compliance upload answered HTTP ${response.status}. Read the job status before replacing the job.`,
-              upstreamStatus: response.status,
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              `The compliance upload answered HTTP ${response.status}. Read the job status before replacing the job.`,
+              { upstreamStatus: response.status, retryDisposition: { kind: "reconcile-first" } },
+            );
 
           // The signed upload URL answers 200 OK; another success status does not confirm it.
           if (response.ok && response.status !== 200)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw xError(
+              "ambiguous_outcome",
               operation,
-              message:
-                "The compliance upload was not confirmed. Read the job status before retrying.",
-              upstreamStatus: response.status,
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "The compliance upload was not confirmed. Read the job status before retrying.",
+              { upstreamStatus: response.status, retryDisposition: { kind: "reconcile-first" } },
+            );
 
           if (!response.ok)
             throw new SocialError({
@@ -6761,12 +6635,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const noteId = data["id"];
 
           if (!isString(noteId) || noteId === "")
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not return the note ID. Search the notes written before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not return the note ID. Search the notes written before retrying.",
+            );
 
           return { noteId };
         },
@@ -6808,10 +6680,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async communityNotesWritten({ account, testMode, cursor, limit, context }) {
+      async communityNotesWritten({ testMode, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/notes/search/notes_written",
           operation: "x.notes.written",
           credential: "user",
@@ -6819,19 +6690,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             test_mode: String(testMode),
             "note.fields": "id,info,scoring_status,status,test_result",
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async postsEligibleForNotes({ account, testMode, postSelection, cursor, limit, context }) {
+      async postsEligibleForNotes({ testMode, postSelection, ...input }) {
         if (postSelection !== undefined && !postSelection.trim())
           throw invalid("x.notes.eligible", "postSelection must not be empty.");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/notes/search/posts_eligible_for_notes",
           operation: "x.notes.eligible",
           credential: "user",
@@ -6839,10 +6705,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             test_mode: String(testMode),
             ...definedFields({ post_selection: postSelection }),
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       async searchNews({ account, query, maxAgeHours, limit, newsFields, context }) {
@@ -6869,18 +6731,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             ...definedFields({ max_age_hours: maxAgeHours?.toString() }),
           },
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getNews({ account, newsId, newsFields, context }) {
+      async getNews({ newsId, newsFields, ...input }) {
         requireId(newsId, "newsId", "x.news.get");
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/news/${newsId}`,
               operation: "x.news.get",
               credential: "user-or-app",
@@ -6889,53 +6748,28 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           )["data"],
         );
       },
-      removeBookmark: uncertainWrite("x.removeBookmark", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.removeBookmark")(
-            `/2/users/${encodeURIComponent(account.accountId)}/bookmarks/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "bookmarked",
-          false,
-          "x.removeBookmark",
-        );
+      removeBookmark: toggleWrite("x.removeBookmark", {
+        field: "bookmarked",
+        on: false,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/bookmarks/${encodeURIComponent(postId)}`,
+        ],
       }),
-      follow: uncertainWrite("x.follow", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("x.follow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "following",
-          true,
-          "x.follow",
-        );
+      follow: toggleWrite("x.follow", {
+        field: "following",
+        on: true,
+        returns: true,
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following`,
+          { target_user_id: userId },
+        ],
       }),
-      unfollow: uncertainWrite("x.unfollow", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.unfollow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "following",
-          false,
-          "x.unfollow",
-        );
+      unfollow: toggleWrite("x.unfollow", {
+        field: "following",
+        on: false,
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
+        ],
       }),
       async listDirectMessages({
         account,
@@ -6958,11 +6792,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
         if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "X DM limits must be integers from 1 through 100.",
-          });
+          throw invalid("messages.read", "X DM limits must be integers from 1 through 100.");
 
         const path = conversationId
           ? `/2/dm_conversations/${encodeURIComponent(conversationId)}/dm_events`
@@ -7006,11 +6836,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           requireUserToken("messages.write");
 
           if (!text.trim())
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.write",
-              message: "X direct messages require non-empty text.",
-            });
+            throw invalid("messages.write", "X direct messages require non-empty text.");
 
           return dmWrite(
             `/2/dm_conversations/with/${encodeURIComponent(participantId)}/messages`,
@@ -7034,18 +6860,16 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
                   !/^[0-9]{1,19}$/.test(attachment["media_id"]),
               ))
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.conversation.write",
-              message: "X messages accept at most one attachment with a numeric media_id.",
-            });
+            throw invalid(
+              "messages.conversation.write",
+              "X messages accept at most one attachment with a numeric media_id.",
+            );
 
           if (!text.trim() && !attachments?.length)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.conversation.write",
-              message: "X direct messages require non-empty text or one media attachment.",
-            });
+            throw invalid(
+              "messages.conversation.write",
+              "X direct messages require non-empty text or one media attachment.",
+            );
 
           return dmWrite(
             `/2/dm_conversations/${encodeURIComponent(conversationId)}/messages`,
@@ -7061,11 +6885,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           authorize(account, context);
 
           if (!message.trim())
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "messages.group.write",
-              message: "X direct messages require non-empty text.",
-            });
+            throw invalid("messages.group.write", "X direct messages require non-empty text.");
 
           return dmWrite(
             "/2/dm_conversations",
@@ -7110,9 +6930,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           ...definedFields({
             nextCursor: meta === undefined ? undefined : optionalString(meta["next_token"]),
           }),
-          ...definedFields({
-            metadata: spaceMetadata(result),
-          }),
+          ...definedFields({ metadata: spaceMetadata(result) }),
         };
       },
       async getSpacesByCreators({ account, creatorIds, options: lookup, context }) {
@@ -7123,11 +6941,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           creatorIds.length > 100 ||
           creatorIds.some((id) => !/^[0-9]{1,19}$/.test(id))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.spaces.read",
-            message: "creatorIds must contain 1-100 numeric X user IDs.",
-          });
+          throw invalid("x.spaces.read", "creatorIds must contain 1-100 numeric X user IDs.");
 
         const result = object(
           await readRequest("/2/spaces/by/creator_ids")(
@@ -7140,30 +6954,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         return {
           items: result["data"] === undefined ? [] : array(result["data"]).map(object),
-          ...definedFields({
-            metadata: spaceMetadata(result),
-          }),
+          ...definedFields({ metadata: spaceMetadata(result) }),
         };
       },
       async searchSpaces({ account, search, context }) {
         authorize(account, context);
 
         if (!search.query.trim())
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.spaces.read",
-            message: "Space search query must be non-empty.",
-          });
+          throw invalid("x.spaces.read", "Space search query must be non-empty.");
 
         if (
           search.limit !== undefined &&
           (!Number.isInteger(search.limit) || search.limit < 1 || search.limit > 100)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.spaces.read",
-            message: "Space search limits must be integers from 1 through 100.",
-          });
+          throw invalid(
+            "x.spaces.read",
+            "Space search limits must be integers from 1 through 100.",
+          );
 
         const result = object(
           await readRequest("/2/spaces/search")("/2/spaces/search", context, undefined, {
@@ -7176,9 +6983,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         return {
           items: result["data"] === undefined ? [] : array(result["data"]).map(object),
-          ...definedFields({
-            metadata: spaceMetadata(result),
-          }),
+          ...definedFields({ metadata: spaceMetadata(result) }),
         };
       },
       async getUserById({ account, userId, context }) {
@@ -7195,11 +7000,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         // X's problem `detail` echoes the requested ID, so the message stays fixed.
         if (errors !== undefined && result["data"] === undefined)
-          throw new SocialError({
-            code: "not_found",
-            operation: "profiles.read",
-            message: "X user was not found.",
-          });
+          throw xError("not_found", "profiles.read", "X user was not found.");
 
         return result;
       },
@@ -7220,11 +7021,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         // X's problem `detail` echoes the requested username, so the message stays fixed.
         if (result["errors"] !== undefined && result["data"] === undefined)
-          throw new SocialError({
-            code: "not_found",
-            operation: "profiles.read",
-            message: "X user was not found.",
-          });
+          throw xError("not_found", "profiles.read", "X user was not found.");
 
         return result;
       },
@@ -7254,69 +7051,41 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           context,
         );
       },
-      followUser: uncertainWrite("x.followUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("graph.follow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "following",
-          true,
-          "x.followUser",
-        );
+      followUser: toggleWrite("x.followUser", {
+        field: "following",
+        on: true,
+        returns: true,
+        token: "graph.follow",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following`,
+          { target_user_id: userId },
+        ],
       }),
-      unfollowUser: uncertainWrite("x.unfollowUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("graph.unfollow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "following",
-          false,
-          "x.unfollowUser",
-        );
+      unfollowUser: toggleWrite("x.unfollowUser", {
+        field: "following",
+        on: false,
+        token: "graph.unfollow",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
+        ],
       }),
-      muteUser: uncertainWrite("x.muteUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("graph.mute")(
-            `/2/users/${encodeURIComponent(account.accountId)}/muting`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "muting",
-          true,
-          "x.muteUser",
-        );
+      muteUser: toggleWrite("x.muteUser", {
+        field: "muting",
+        on: true,
+        returns: true,
+        token: "graph.mute",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/muting`,
+          { target_user_id: userId },
+        ],
       }),
-      unmuteUser: uncertainWrite("x.unmuteUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("graph.unmute")(
-            `/2/users/${encodeURIComponent(account.accountId)}/muting/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "muting",
-          false,
-          "x.unmuteUser",
-        );
+      unmuteUser: toggleWrite("x.unmuteUser", {
+        field: "muting",
+        on: false,
+        token: "graph.unmute",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/muting/${encodeURIComponent(userId)}`,
+        ],
       }),
       async mutedUsers({ account, cursor, limit, context }) {
         return pageRequest(
@@ -7326,37 +7095,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           context,
         );
       },
-      blockUser: uncertainWrite("x.blockUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("graph.block")(
-            `/2/users/${encodeURIComponent(account.accountId)}/blocking`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "blocking",
-          true,
-          "x.blockUser",
-        );
+      blockUser: toggleWrite("x.blockUser", {
+        field: "blocking",
+        on: true,
+        returns: true,
+        token: "graph.block",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/blocking`,
+          { target_user_id: userId },
+        ],
       }),
-      unblockUser: uncertainWrite("x.unblockUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("graph.unblock")(
-            `/2/users/${encodeURIComponent(account.accountId)}/blocking/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "blocking",
-          false,
-          "x.unblockUser",
-        );
+      unblockUser: toggleWrite("x.unblockUser", {
+        field: "blocking",
+        on: false,
+        token: "graph.unblock",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/blocking/${encodeURIComponent(userId)}`,
+        ],
       }),
       async blockedUsers({ account, cursor, limit, context }) {
         return pageRequest(
@@ -7366,37 +7121,22 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           context,
         );
       },
-      like: uncertainWrite("x.like", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("likes.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/likes`,
-            context,
-            {
-              tweet_id: postId,
-            },
-          ),
-          "liked",
-          true,
-          "x.like",
-        );
+      like: toggleWrite("x.like", {
+        field: "liked",
+        on: true,
+        token: "likes.write",
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/likes`,
+          { tweet_id: postId },
+        ],
       }),
-      unlike: uncertainWrite("x.unlike", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("likes.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/likes/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "liked",
-          false,
-          "x.unlike",
-        );
+      unlike: toggleWrite("x.unlike", {
+        field: "liked",
+        on: false,
+        token: "likes.write",
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/likes/${encodeURIComponent(postId)}`,
+        ],
       }),
       async likedPosts({ account, userId, cursor, limit, context }) {
         return pageRequest(
@@ -7440,42 +7180,20 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           return result;
         },
       ),
-      updateList: uncertainWrite(
-        "x.updateList",
-        async ({ account, listId, name, description, isPrivate, context }) => {
-          authorize(account, context);
-
-          return confirmedWrite(
-            await requireUserToken("x.updateList")(
-              `/2/lists/${encodeURIComponent(listId)}`,
-              context,
-              {
-                ...definedFields({ name, description, private: isPrivate }),
-              },
-              {},
-              "PUT",
-            ),
-            "updated",
-            true,
-            "x.updateList",
-          );
-        },
-      ),
-      deleteList: uncertainWrite("x.deleteList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.deleteList")(
-            `/2/lists/${encodeURIComponent(listId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "deleted",
-          true,
-          "x.deleteList",
-        );
+      updateList: toggleWrite("x.updateList", {
+        field: "updated",
+        on: true,
+        returns: true,
+        method: "PUT",
+        target: ({ listId, name, description, isPrivate }) => [
+          `/2/lists/${encodeURIComponent(listId)}`,
+          { ...definedFields({ name, description, private: isPrivate }) },
+        ],
+      }),
+      deleteList: toggleWrite("x.deleteList", {
+        field: "deleted",
+        on: true,
+        target: ({ listId }) => [`/2/lists/${encodeURIComponent(listId)}`],
       }),
       async getList({ account, listId, context }) {
         authorize(account, context);
@@ -7494,73 +7212,37 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "id,name,username,description,created_at,public_metrics",
         );
       },
-      addListMember: uncertainWrite(
-        "x.addListMember",
-        async ({ account, listId, userId, context }) => {
-          authorize(account, context);
-
-          return confirmedWrite(
-            await requireUserToken("x.addListMember")(
-              `/2/lists/${encodeURIComponent(listId)}/members`,
-              context,
-              {
-                user_id: userId,
-              },
-            ),
-            "is_member",
-            true,
-            "x.addListMember",
-          );
-        },
-      ),
-      removeListMember: uncertainWrite(
-        "x.removeListMember",
-        async ({ account, listId, userId, context }) => {
-          authorize(account, context);
-
-          confirmedWrite(
-            await requireUserToken("x.removeListMember")(
-              `/2/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
-              context,
-              undefined,
-              {},
-              "DELETE",
-            ),
-            "is_member",
-            false,
-            "x.removeListMember",
-          );
-        },
-      ),
-      followList: uncertainWrite("x.followList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("x.followList")(
-            `/2/users/${encodeURIComponent(account.accountId)}/followed_lists`,
-            context,
-            { list_id: listId },
-          ),
-          "following",
-          true,
-          "x.followList",
-        );
+      addListMember: toggleWrite("x.addListMember", {
+        field: "is_member",
+        on: true,
+        returns: true,
+        target: ({ listId, userId }) => [
+          `/2/lists/${encodeURIComponent(listId)}/members`,
+          { user_id: userId },
+        ],
       }),
-      unfollowList: uncertainWrite("x.unfollowList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.unfollowList")(
-            `/2/users/${encodeURIComponent(account.accountId)}/followed_lists/${encodeURIComponent(listId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "following",
-          false,
-          "x.unfollowList",
-        );
+      removeListMember: toggleWrite("x.removeListMember", {
+        field: "is_member",
+        on: false,
+        target: ({ listId, userId }) => [
+          `/2/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
+        ],
+      }),
+      followList: toggleWrite("x.followList", {
+        field: "following",
+        on: true,
+        returns: true,
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/followed_lists`,
+          { list_id: listId },
+        ],
+      }),
+      unfollowList: toggleWrite("x.unfollowList", {
+        field: "following",
+        on: false,
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/followed_lists/${encodeURIComponent(listId)}`,
+        ],
       }),
       async ownedLists({ account, cursor, limit, context }) {
         return pageRequest(
@@ -7572,45 +7254,30 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "id,name,description,private,member_count,follower_count",
         );
       },
-      pinList: uncertainWrite("x.pinList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("lists.pinned.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists`,
-            context,
-            {
-              list_id: listId,
-            },
-          ),
-          "pinned",
-          true,
-          "x.pinList",
-        );
+      pinList: toggleWrite("x.pinList", {
+        field: "pinned",
+        on: true,
+        returns: true,
+        token: "lists.pinned.write",
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists`,
+          { list_id: listId },
+        ],
       }),
-      unpinList: uncertainWrite("x.unpinList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("lists.pinned.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists/${encodeURIComponent(listId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "pinned",
-          false,
-          "x.unpinList",
-        );
+      unpinList: toggleWrite("x.unpinList", {
+        field: "pinned",
+        on: false,
+        token: "lists.pinned.write",
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists/${encodeURIComponent(listId)}`,
+        ],
       }),
       async pinnedLists({ account, cursor, limit, context }) {
         if (cursor !== undefined || limit !== undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "lists.pinned.read",
-            message: "X returns the full pinned-list set; cursor and limit are not supported.",
-          });
+          throw invalid(
+            "lists.pinned.read",
+            "X returns the full pinned-list set; cursor and limit are not supported.",
+          );
         authorize(account, context);
 
         const result = object(
@@ -7668,21 +7335,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "tweets",
         );
       },
-      undoRepost: uncertainWrite("x.undoRepost", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.undoRepost")(
-            `/2/users/${encodeURIComponent(account.accountId)}/retweets/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "retweeted",
-          false,
-          "x.undoRepost",
-        );
+      undoRepost: toggleWrite("x.undoRepost", {
+        field: "retweeted",
+        on: false,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/retweets/${encodeURIComponent(postId)}`,
+        ],
       }),
       async listStreamRules({ account, ids, cursor, limit, context }) {
         authorize(account, context);
@@ -7690,11 +7348,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         if (ids !== undefined) validateRuleIds(ids, "x.streamRules.list", 1000);
 
         if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "x.streamRules.list",
-            message: "X stream rule limits must be integers from 1 through 1000.",
-          });
+          throw invalid(
+            "x.streamRules.list",
+            "X stream rule limits must be integers from 1 through 1000.",
+          );
 
         const result = object(
           await appRequest()("/2/tweets/search/stream/rules", context, undefined, {
@@ -7721,11 +7378,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           authorize(account, context);
 
           if (rules.length === 0)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "x.streamRules.add",
-              message: "Provide at least one X filtered-stream rule to add.",
-            });
+            throw invalid(
+              "x.streamRules.add",
+              "Provide at least one X filtered-stream rule to add.",
+            );
 
           for (const rule of rules) validateRuleInput(rule);
 
@@ -7838,12 +7494,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         const bearerToken = options.appBearerToken;
 
         if (!bearerToken?.trim())
-          throw new SocialError({
-            code: "missing_permission",
-            operation: "streams.read",
-            message:
-              "The X filtered stream requires an app-only bearer token. Configure appBearerToken.",
-          });
+          throw xError(
+            "missing_permission",
+            "streams.read",
+            "The X filtered stream requires an app-only bearer token. Configure appBearerToken.",
+          );
 
         yield* readFilteredStream({ bearerToken, fetch: options.fetch }, streamOptions, context);
       },
@@ -7851,12 +7506,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         authorize(account, context);
 
         if (!/^[0-9]{1,19}$/.test(replyId))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.moderate",
-            message: "X reply IDs are numeric strings of 1 to 19 digits.",
-            retryDisposition: { kind: "never" },
-          });
+          throw xError(
+            "invalid_input",
+            "comments.moderate",
+            "X reply IDs are numeric strings of 1 to 19 digits.",
+            { retryDisposition: { kind: "never" } },
+          );
 
         const result = object(
           await requireUserToken("comments.moderate")(
@@ -7874,22 +7529,16 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             : optionalBoolean(object(result["data"])["hidden"]);
 
         if (state !== hidden)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "comments.moderate",
-            message: "X did not report the reply's hidden state.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          throw reconcile("comments.moderate", "X did not report the reply's hidden state.");
 
         return { hidden };
       }),
-      async getPosts({ account, postIds, fields, context }) {
+      async getPosts({ postIds, fields, ...input }) {
         requireIds(postIds, "postIds", "x.posts.lookup");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/tweets",
             operation: "x.posts.lookup",
             credential: "user-or-app",
@@ -7897,78 +7546,55 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async quotePosts({ account, postId, exclude, fields, cursor, limit, context }) {
+      async quotePosts({ postId, exclude, fields, ...input }) {
         requireId(postId, "postId", "x.posts.quotes");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/tweets/${postId}/quote_tweets`,
           operation: "x.posts.quotes",
           credential: "user-or-app",
-          query: {
-            ...postFieldQuery(fields),
-            ...definedFields({ exclude: exclude?.join(",") }),
-          },
-          cursor,
-          limit,
+          query: { ...postFieldQuery(fields), ...definedFields({ exclude: exclude?.join(",") }) },
           minLimit: 10,
-          maxLimit: 100,
         });
       },
-      async repostedBy({ account, postId, userFields, cursor, limit, context }) {
+      async repostedBy({ postId, userFields, ...input }) {
         requireId(postId, "postId", "x.posts.repostedBy");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/tweets/${postId}/retweeted_by`,
           operation: "x.posts.repostedBy",
           credential: "user-or-app",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async reposts({ account, postId, fields, cursor, limit, context }) {
+      async reposts({ postId, fields, ...input }) {
         requireId(postId, "postId", "x.posts.reposts");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/tweets/${postId}/retweets`,
           operation: "x.posts.reposts",
           credential: "user-or-app",
           query: postFieldQuery(fields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async repostsOfMe({ account, fields, cursor, limit, context }) {
+      async repostsOfMe({ fields, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/users/reposts_of_me",
           operation: "x.posts.repostsOfMe",
           credential: "user",
           query: postFieldQuery(fields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getUsers({ account, userIds, userFields, context }) {
+      async getUsers({ userIds, userFields, ...input }) {
         requireIds(userIds, "userIds", "x.users.lookup");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/users",
             operation: "x.users.lookup",
             credential: "user-or-app",
@@ -7976,13 +7602,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async getUsersByUsernames({ account, usernames, userFields, context }) {
+      async getUsersByUsernames({ usernames, userFields, ...input }) {
         requireIds(usernames, "usernames", "x.users.lookup", /^[A-Za-z0-9_]{1,15}$/);
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/users/by",
             operation: "x.users.lookup",
             credential: "user-or-app",
@@ -7990,7 +7615,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async searchUsers({ account, query, userFields, cursor, limit, context }) {
+      async searchUsers({ query, userFields, ...input }) {
         if (!/^[A-Za-z0-9_' ]{1,50}$/.test(query) || !query.trim())
           throw invalid(
             "x.users.search",
@@ -7998,15 +7623,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/users/search",
           operation: "x.users.search",
           credential: "user",
           query: { query, ...userFieldQuery(userFields) },
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
           cursorParam: "next_token",
         });
@@ -8017,36 +7638,27 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       async countAllPosts({ account, counts, context }) {
         return postCounts("all", account, counts, context);
       },
-      async affiliates({ account, userId, userFields, cursor, limit, context }) {
+      async affiliates({ userId, userFields, ...input }) {
         requireId(userId, "userId", "x.users.affiliates");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/users/${userId}/affiliates`,
           operation: "x.users.affiliates",
           credential: "user-or-app",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
         });
       },
-      async listFollowers({ account, listId, userFields, cursor, limit, context }) {
+      async listFollowers({ listId, userFields, ...input }) {
         requireId(listId, "listId", "x.lists.followers");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/lists/${listId}/followers`,
           operation: "x.lists.followers",
           credential: "user-or-app",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       async listMemberships({ account, userId, cursor, limit, context }) {
@@ -8066,8 +7678,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           },
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       async bookmarkFolders({ account, cursor, limit, context }) {
@@ -8079,8 +7689,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           credential: "user",
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
 
         return { ...page, items: page.items.map(bookmarkFolder) };
@@ -8105,13 +7713,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (result["data"] === undefined)
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.bookmarks.folders.create",
-              message:
-                "X did not return the created bookmark folder. List folders before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.bookmarks.folders.create",
+              "X did not return the created bookmark folder. List folders before retrying.",
+            );
 
           return bookmarkFolder(result["data"]);
         },
@@ -8127,73 +7732,56 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           credential: "user",
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async spacePosts({ account, spaceId, fields, cursor, limit, context }) {
+      async spacePosts({ spaceId, fields, ...input }) {
         validateSpaceIds([spaceId], "spaceId", 1);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/spaces/${spaceId}/tweets`,
           operation: "x.spaces.posts",
           credential: "user-or-app",
           query: postFieldQuery(fields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async spaceBuyers({ account, spaceId, userFields, cursor, limit, context }) {
+      async spaceBuyers({ spaceId, userFields, ...input }) {
         validateSpaceIds([spaceId], "spaceId", 1);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/spaces/${spaceId}/buyers`,
           operation: "x.spaces.buyers",
           credential: "user",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getCommunity({ account, communityId, communityFields, context }) {
+      async getCommunity({ communityId, communityFields, ...input }) {
         requireId(communityId, "communityId", "x.communities.lookup");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: `/2/communities/${communityId}`,
           operation: "x.communities.lookup",
           credential: "user-or-app",
           query: definedFields({ "community.fields": communityFields?.join(",") }),
         });
       },
-      async searchCommunities({ account, query, communityFields, cursor, limit, context }) {
+      async searchCommunities({ query, communityFields, ...input }) {
         if (!query.trim() || query.length > 4096)
           throw invalid("x.communities.search", "Community search queries are 1-4096 characters.");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/communities/search",
           operation: "x.communities.search",
           credential: "user",
           query: { query, ...definedFields({ "community.fields": communityFields?.join(",") }) },
-          cursor,
-          limit,
           minLimit: 10,
-          maxLimit: 100,
           cursorParam: "next_token",
         });
       },
-      async trends({ account, woeid, maxTrends, context }) {
+      async trends({ woeid, maxTrends, ...input }) {
         if (!Number.isSafeInteger(woeid) || woeid < 1)
           throw invalid("x.trends", "woeid must be a positive integer WOEID.");
 
@@ -8204,8 +7792,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           throw invalid("x.trends", "maxTrends must be an integer from 1 through 50.");
 
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: `/2/trends/by/woeid/${woeid}`,
           operation: "x.trends",
           credential: "user-or-app",
@@ -8224,10 +7811,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         });
       },
-      async personalizedTrends({ account, context }) {
+      async personalizedTrends({ ...input }) {
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: "/2/users/personalized_trends",
           operation: "x.trends.personalized",
           credential: "user",
@@ -8247,28 +7833,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         });
       },
-      async postUsage({ account, days, usageFields, context }) {
+      async postUsage({ days, usageFields, ...input }) {
         if (days !== undefined && (!Number.isSafeInteger(days) || days < 1 || days > 90))
           throw invalid("x.usage.posts", "days must be an integer from 1 through 90.");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: "/2/usage/tweets",
           operation: "x.usage.posts",
           credential: "app",
-          query: definedFields({
-            days: days?.toString(),
-            "usage.fields": usageFields?.join(","),
-          }),
+          query: definedFields({ days: days?.toString(), "usage.fields": usageFields?.join(",") }),
         });
       },
-      async creditBalance({ account, context }) {
+      async creditBalance({ ...input }) {
         const data = object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/usage/credits",
               operation: "x.usage.credits",
               credential: "user-or-app",
@@ -8299,13 +7880,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         };
       },
-      async getMedia({ account, mediaKeys, mediaFields, context }) {
+      async getMedia({ mediaKeys, mediaFields, ...input }) {
         requireIds(mediaKeys, "mediaKeys", "x.media.lookup", /^[0-9]+_[0-9]+$/);
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/media",
             operation: "x.media.lookup",
             credential: "user-or-app",
@@ -8463,11 +8043,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const row = object(entry);
 
           if (row["author_id"] !== account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "x.analytics.private",
-              message: "X returned private metrics for a Post owned by a different account.",
-            });
+            throw xError(
+              "unauthorized",
+              "x.analytics.private",
+              "X returned private metrics for a Post owned by a different account.",
+            );
 
           return {
             postId: string(row["id"]),
@@ -8476,14 +8056,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         });
       },
-      async postAnalytics({ account, postIds, startTime, endTime, granularity, fields, context }) {
+      async postAnalytics({ postIds, startTime, endTime, granularity, fields, ...input }) {
         requireIds(postIds, "postIds", "x.analytics.posts");
         requireWindow(startTime, endTime, "x.analytics.posts");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/tweets/analytics",
             operation: "x.analytics.posts",
             credential: "user",
@@ -8491,30 +8070,18 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               ids: postIds.join(","),
               start_time: startTime,
               end_time: endTime,
-              ...definedFields({
-                granularity,
-                "analytics.fields": fields?.join(","),
-              }),
+              ...definedFields({ granularity, "analytics.fields": fields?.join(",") }),
             },
           }),
         );
       },
-      async mediaAnalytics({
-        account,
-        mediaKeys,
-        startTime,
-        endTime,
-        granularity,
-        fields,
-        context,
-      }) {
+      async mediaAnalytics({ mediaKeys, startTime, endTime, granularity, fields, ...input }) {
         requireIds(mediaKeys, "mediaKeys", "x.analytics.media", /^[0-9]+_[0-9]+$/);
         requireWindow(startTime, endTime, "x.analytics.media");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/media/analytics",
             operation: "x.analytics.media",
             credential: "user",
@@ -8522,20 +8089,16 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               media_keys: mediaKeys.join(","),
               start_time: startTime,
               end_time: endTime,
-              ...definedFields({
-                granularity,
-                "media_analytics.fields": fields?.join(","),
-              }),
+              ...definedFields({ granularity, "media_analytics.fields": fields?.join(",") }),
             },
           }),
         );
       },
-      async getDirectMessage({ account, eventId, context }) {
+      async getDirectMessage({ eventId, ...input }) {
         requireId(eventId, "eventId", "messages.read");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: `/2/dm_events/${eventId}`,
           operation: "messages.read",
           credential: "user",
@@ -8611,12 +8174,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "messages.block",
         );
       }),
-      async streamRuleCounts({ account, context }) {
+      async streamRuleCounts({ ...input }) {
         const data = object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/tweets/search/stream/rules/counts",
               operation: "x.streamRules.counts",
               credential: "app",
@@ -8640,11 +8202,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           capPerClientApp: count(data["cap_per_client_app"]),
         };
       },
-      async streamWebhooks({ account, context }) {
+      async streamWebhooks({ ...input }) {
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/tweets/search/webhooks",
             operation: "x.streamWebhooks.list",
             credential: "app",
@@ -8691,10 +8252,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async streamConnections({ account, status, endpoints, cursor, limit, context }) {
+      async streamConnections({ status, endpoints, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/connections",
           operation: "x.connections.list",
           credential: "app",
@@ -8703,10 +8263,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               "id,endpoint_name,client_ip,connected_at,disconnected_at,disconnect_reason",
             ...definedFields({ status, endpoints: endpoints?.join(",") }),
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       terminateStreamConnections: uncertainWrite(
@@ -8787,10 +8343,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         },
       ),
-      async listWebhooks({ account, context }) {
+      async listWebhooks({ ...input }) {
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: "/2/webhooks",
           operation: "x.webhooks.list",
           credential: "app-or-user",
@@ -8933,19 +8488,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           return created.result;
         },
       ),
-      async listActivitySubscriptions({ account, userId, cursor, limit, context }) {
+      async listActivitySubscriptions({ userId, ...input }) {
         if (userId !== undefined) requireId(userId, "userId", "x.activity.list");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/activity/subscriptions",
           operation: "x.activity.list",
           credential: "user-or-app",
           query: definedFields({ user_id: userId }),
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
         });
       },
@@ -9095,13 +8646,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const postId = isJsonObject(data) ? data["post_id"] : undefined;
 
           if (!isString(postId) || !xIdPattern.test(postId))
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.articles.publish",
-              message:
-                "X did not return the published Article's post ID. Check the profile before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.articles.publish",
+              "X did not return the published Article's post ID. Check the profile before retrying.",
+            );
 
           return {
             kind: "platform-post",
@@ -9114,16 +8662,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         },
       ),
       async chatConversations({
-        account,
         unreadOnly,
         type,
         participantQuery,
         participantIds,
         archived,
         muted,
-        cursor,
-        limit,
-        context,
+        ...input
       }) {
         if (
           participantQuery !== undefined &&
@@ -9141,8 +8686,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           requireIds(participantIds, "participantIds", "x.chat.conversations");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/chat/conversations",
           operation: "x.chat.conversations",
           credential: "user",
@@ -9159,18 +8703,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               is_muted: muted === undefined ? undefined : String(muted),
             }),
           },
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
         });
       },
-      async chatEvents({ account, conversationId, cursor, limit, context }) {
+      async chatEvents({ conversationId, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.events", chatConversationPattern);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/chat/conversations/${conversationId}/events`,
           operation: "x.chat.events",
           credential: "user",
@@ -9178,10 +8718,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             "chat_message_event.fields":
               "id,conversation_id,sender_id,created_at,encoded_event,conversation_key_version,message_event_signature,is_trusted,previous_id",
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       sendChatMessage: uncertainWrite(
@@ -9257,13 +8793,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const event = isJsonObject(data) ? data["encoded_message_event"] : undefined;
 
           if (!isString(event) || event === "")
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message:
-                "X accepted the Chat message without returning its event. Read the conversation before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X accepted the Chat message without returning its event. Read the conversation before retrying.",
+            );
 
           return { encodedMessageEvent: event };
         },
@@ -9338,14 +8871,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         };
       }),
-      async getChatConversation({ account, conversationId, context }) {
+      async getChatConversation({ conversationId, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.conversation", chatConversationPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/chat/conversations/${conversationId}`,
               operation: "x.chat.conversation",
               credential: "user",
@@ -9513,7 +9045,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           operation: "x.chat.admins.requests",
           credential: "user",
           cursor,
-          minLimit: 1,
           maxLimit: 1,
         });
       },
@@ -9664,15 +9195,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           });
         },
       ),
-      async getChatInvite({ account, conversationId, token, context }) {
+      async getChatInvite({ conversationId, token, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.invite.get", chatGroupPattern);
         requireId(token, "token", "x.chat.invite.get", chatInviteTokenPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/chat/conversations/${conversationId}/invites/${token}`,
               operation: "x.chat.invite.get",
               credential: "user",
@@ -9881,7 +9411,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           operation: "x.chat.pinned",
           credential: "user",
           cursor,
-          minLimit: 1,
           maxLimit: 1,
         });
       },
@@ -9970,14 +9499,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           });
         },
       ),
-      async chatPublicKeys({ account, userIds, context }) {
+      async chatPublicKeys({ userIds, ...input }) {
         requireIds(userIds, "userIds", "x.chat.public_keys");
 
         const [single] = userIds;
 
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path:
             userIds.length === 1 && single !== undefined
               ? `/2/users/${single}/public_keys`
@@ -10059,11 +9587,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
             // Provider prose can echo request values, so the message keeps only the segment position.
             if (isJsonArray(appendErrors) && appendErrors.length > 0)
-              throw new SocialError({
-                code: "upstream_failure",
+              throw xError(
+                "upstream_failure",
                 operation,
-                message: `X rejected chat media segment ${index + 1} of ${parts}.`,
-              });
+                `X rejected chat media segment ${index + 1} of ${parts}.`,
+              );
           }
 
           await chatWrite({
@@ -10110,28 +9638,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           operation,
         );
       },
-      async chatMessageRequests({ account, inboxType, cursor, limit, context }) {
+      async chatMessageRequests({ inboxType, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/chat/message_requests",
           operation: "x.chat.requests",
           credential: "user",
           query: definedFields({ inbox_type: inboxType }),
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 50,
         });
       },
-      async getChatMessageRequest({ account, conversationId, context }) {
+      async getChatMessageRequest({ conversationId, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.requests.get", chatDirectPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/chat/message_requests/${conversationId}`,
               operation: "x.chat.requests.get",
               credential: "user",
@@ -10219,14 +9742,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           return data;
         },
       ),
-      async getCall({ account, callId, context }) {
+      async getCall({ callId, ...input }) {
         requireId(callId, "callId", "x.calls.get", callIdPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/calls/${callId}`,
               operation: "x.calls.get",
               credential: "user",
@@ -10287,8 +9809,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           credential: "user",
           query: definedFields({ start_time: startTime, end_time: endTime }),
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       scheduleCall: uncertainWrite("x.scheduleCall", async ({ account, call, context }) => {
@@ -10303,14 +9823,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           body: scheduledCallBody({ ...call, startTime: call.startTime }, 25, operation),
         });
       }),
-      async getScheduledCall({ account, scheduledCallId, context }) {
+      async getScheduledCall({ scheduledCallId, ...input }) {
         requireId(scheduledCallId, "scheduledCallId", "x.calls.scheduled.get");
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/calls/scheduled/${scheduledCallId}`,
               operation: "x.calls.scheduled.get",
               credential: "user",
@@ -10389,23 +9908,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           });
 
           if (data["response"] !== response)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the RSVP. Read the scheduled call before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the RSVP. Read the scheduled call before retrying.",
+            );
         },
       ),
-      async bots({ account, context }) {
+      async bots({ ...input }) {
         return pageFrom(
-          await xRead({
-            account,
-            context,
-            path: "/2/bots",
-            operation: "x.bots.list",
-            credential: "app",
-          }),
+          await xRead({ ...input, path: "/2/bots", operation: "x.bots.list", credential: "app" }),
         );
       },
       createBot: uncertainWrite(
@@ -10500,12 +10011,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "x.bots.token.revoke",
         );
       }),
-      async developerAccount({ account, context }) {
+      async developerAccount({ ...input }) {
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/account",
               operation: "x.account.developer",
               credential: "user",
@@ -10535,12 +10045,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const created = optionalBoolean(data["created"]);
 
           if (!accountId || created === undefined)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not return the developer account. Read it before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not return the developer account. Read it before retrying.",
+            );
 
           return { accountId, created };
         },
@@ -10564,16 +10072,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           query: definedFields({ ids: broadcastIds?.join(",") }),
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getBroadcast({ account, broadcastId, context }) {
+      async getBroadcast({ broadcastId, ...input }) {
         requireBroadcastId(broadcastId, "x.broadcasts.get");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: `/2/broadcasts/${broadcastId}`,
           operation: "x.broadcasts.get",
           credential: "user",
@@ -10592,12 +10097,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         );
 
         if (data["id"] !== broadcastId || data["state"] !== "ENDED")
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "x.broadcasts.end",
-            message: "X did not confirm the broadcast ended. Read it before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          throw reconcile(
+            "x.broadcasts.end",
+            "X did not confirm the broadcast ended. Read it before retrying.",
+          );
       }),
       deleteBroadcast: uncertainWrite(
         "x.deleteBroadcast",
@@ -10665,7 +10168,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async scheduledBroadcasts({ account, oldestStartAt, newestStartAt, cursor, limit, context }) {
+      async scheduledBroadcasts({ oldestStartAt, newestStartAt, ...input }) {
         for (const [name, value] of [
           ["oldestStartAt", oldestStartAt],
           ["newestStartAt", newestStartAt],
@@ -10674,8 +10177,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             throw invalid("x.broadcasts.scheduled", `${name} must be an ISO 8601 timestamp.`);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/broadcasts/scheduled",
           operation: "x.broadcasts.scheduled",
           credential: "user",
@@ -10683,20 +10185,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             oldest_start_time: oldestStartAt,
             newest_start_time: newestStartAt,
           }),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getScheduledBroadcast({ account, broadcastId, context }) {
+      async getScheduledBroadcast({ broadcastId, ...input }) {
         requireBroadcastId(broadcastId, "x.broadcasts.scheduled.get");
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/broadcasts/scheduled/${broadcastId}`,
               operation: "x.broadcasts.scheduled.get",
               credential: "user",
@@ -10745,12 +10242,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async ingestRegion({ account, context }) {
+      async ingestRegion({ ...input }) {
         const region = optionalString(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/region",
               operation: "x.broadcasts.region",
               credential: "user",
@@ -10872,12 +10368,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             !broadcastIdPattern.test(created["id"]) ||
             !shareUrl
           )
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not return the new broadcast. List broadcasts before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not return the new broadcast. List broadcasts before retrying.",
+            );
 
           return { broadcast: created, shareUrl };
         },
@@ -10910,12 +10404,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (state.kind === "end" ? data["success"] !== true : !isJsonObject(data["broadcast"]))
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the broadcast state. Read it before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the broadcast state. Read it before retrying.",
+            );
 
           return data;
         },
@@ -10935,12 +10427,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (data["success"] !== true)
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.broadcasts.user.delete",
-              message: "X did not confirm the deletion. Read the broadcast before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.broadcasts.user.delete",
+              "X did not confirm the deletion. Read the broadcast before retrying.",
+            );
         },
       ),
       async userStreamSources({ account, context }) {
@@ -11039,12 +10529,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
           if (!isJsonObject(result) || !isJsonObject(result["data"]))
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.sources.user.delete",
-              message: "X did not confirm the deletion. List sources before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.sources.user.delete",
+              "X did not confirm the deletion. List sources before retrying.",
+            );
         },
       ),
       goLive: uncertainWrite("x.goLive", async ({ account, broadcastId, context }) => {
@@ -11079,11 +10567,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async streamSources({ account, context }) {
+      async streamSources({ ...input }) {
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/sources",
             operation: "x.sources.list",
             credential: "user",
@@ -11108,12 +10595,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
           // X's CreateSourceResponseData requires both; without them the source cannot be used.
           if (!optionalString(source["id"]) || !optionalString(source["stream_key"]))
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "x.sources.create",
-              message: "X did not return the new stream source. List sources before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+            throw reconcile(
+              "x.sources.create",
+              "X did not return the new stream source. List sources before retrying.",
+            );
 
           return source;
         },
@@ -11140,12 +10625,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async broadcastChat({ account, broadcastId, cursor, limit, context }) {
+      async broadcastChat({ broadcastId, ...input }) {
         requireBroadcastId(broadcastId, "x.broadcasts.chat");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/broadcasts/${broadcastId}/chat`,
           operation: "x.broadcasts.chat",
           credential: "user",
@@ -11153,9 +10637,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             "broadcast_chat_message.fields":
               "id,text,author_name,author_username,created_at_ms,reply_to",
           },
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 200,
         });
       },
@@ -11184,12 +10665,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           const timestamp = optionalString(data["timestamp"]);
 
           if (data["success"] !== true || !timestamp)
-            throw new SocialError({
-              code: "ambiguous_outcome",
+            throw reconcile(
               operation,
-              message: "X did not confirm the chat message. Read the chat before retrying.",
-              retryDisposition: { kind: "reconcile-first" },
-            });
+              "X did not confirm the chat message. Read the chat before retrying.",
+            );
 
           return { timestamp };
         },

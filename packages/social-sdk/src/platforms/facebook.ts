@@ -1,5 +1,5 @@
 import { defineAdapter, type SocialAdapter } from "../core/adapter.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode } from "../core/errors.js";
 import type {
   AccountRecord,
   FacebookAudienceTargeting,
@@ -1737,11 +1737,7 @@ export interface FacebookCommentBody {
  */
 export function facebookMention(ids: readonly [string, ...string[]]): string {
   if (!ids.every((id) => numericId.test(id)))
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "facebook.mention",
-      message: "Mention IDs must be numeric Page-scoped IDs.",
-    });
+    fail("facebook.mention", "Mention IDs must be numeric Page-scoped IDs.");
 
   return `@[${ids.join(",")}]`;
 }
@@ -1813,8 +1809,18 @@ export interface FacebookPageGrant {
   readonly canPublish: boolean;
 }
 
-function fail(operation: string, message: string): never {
-  throw new SocialError({ code: "invalid_input", operation, message });
+function fail(operation: string, message: string, code: SocialErrorCode = "invalid_input"): never {
+  throw new SocialError({ code, operation, message });
+}
+
+/** A dispatched write whose answer cannot confirm it: reconcile instead of repeating it. */
+function uncertain(operation: string, message: string): never {
+  throw new SocialError({
+    code: "ambiguous_outcome",
+    operation,
+    message,
+    retryDisposition: { kind: "reconcile-first" },
+  });
 }
 
 function pageLimit(limit: number | undefined, operation: string, max = 100): number {
@@ -1825,6 +1831,16 @@ function pageLimit(limit: number | undefined, operation: string, max = 100): num
 
   return value;
 }
+
+const paging = (
+  input: { readonly limit?: number | undefined; readonly cursor?: string | undefined },
+  operation: string,
+) => ({
+  limit: String(pageLimit(input.limit, operation)),
+  ...definedFields({ after: input.cursor }),
+});
+
+const node = (id: string, edge = "") => `/${encodeURIComponent(id)}${edge}`;
 
 /** Graph cursor pagination: `paging.next` is omitted on the last page. */
 function nextGraphCursor(result: JsonObject): string | undefined {
@@ -1861,11 +1877,11 @@ function withAppSecretProof(
   if (appSecret === undefined) return graphRequest;
 
   if (!appSecret.trim())
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
-      message: "The Facebook app secret for appsecret_proof is empty.",
-    });
+    fail(
+      "createAdapter",
+      "The Facebook app secret for appsecret_proof is empty.",
+      "invalid_config",
+    );
 
   let proof: Promise<string> | undefined;
 
@@ -2199,8 +2215,7 @@ export async function discoverFacebookPages(
   const result = object(
     await request("/me/accounts", context, undefined, {
       fields: "id,name,tasks,access_token",
-      limit: String(pageLimit(input.limit, "facebook.pages.discover")),
-      ...definedFields({ after: input.cursor }),
+      ...paging(input, "facebook.pages.discover"),
     }),
   );
 
@@ -2224,11 +2239,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   const pageId = options.auth.pageId;
 
   if (!pageId.trim())
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
-      message: "Configure the Facebook Page ID that the Page access token belongs to.",
-    });
+    fail(
+      "createAdapter",
+      "Configure the Facebook Page ID that the Page access token belongs to.",
+      "invalid_config",
+    );
 
   const http = {
     apiKey: options.auth.accessToken,
@@ -2292,12 +2307,29 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       ref.platform !== "facebook" ||
       ref.accountId !== pageId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "facebook",
-        message: "Account reference does not match this Facebook Page authorization.",
-      });
+      fail(
+        "facebook",
+        "Account reference does not match this Facebook Page authorization.",
+        "unauthorized",
+      );
   };
+
+  /** Run a native method after checking that its input account is the configured Page. */
+  const authorized =
+    <
+      I extends {
+        readonly account: ConnectedAccountRef;
+        readonly context: AdapterOperationContext;
+      },
+      R,
+    >(
+      run: (input: I) => Promise<R>,
+    ) =>
+    async (input: I): Promise<R> => {
+      authorize(input.account, input.context);
+
+      return run(input);
+    };
 
   /**
    * Decode a dispatched write's answer. A write whose answer is not an object may still have
@@ -2306,12 +2338,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   const writeObject = (value: JsonField, operation: string): JsonObject => {
     if (isJsonObject(value)) return value;
 
-    throw new SocialError({
-      code: "ambiguous_outcome",
+    uncertain(
       operation,
-      message: "Facebook returned an unreadable answer to the write. Reconcile before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+      "Facebook returned an unreadable answer to the write. Reconcile before retrying.",
+    );
   };
 
   /** Read the ID a write returned; without it the write is uncertain, not failed. */
@@ -2320,12 +2350,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     if (isString(id) && id.length > 0) return id;
 
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation,
-      message: `Facebook returned no ${key} for the write. Reconcile before retrying.`,
-      retryDisposition: { kind: "reconcile-first" },
-    });
+    uncertain(operation, `Facebook returned no ${key} for the write. Reconcile before retrying.`);
   };
 
   /**
@@ -2340,14 +2365,14 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     result[key] === undefined ? undefined : writeId(result, key, operation);
 
   const confirmSuccess = (value: JsonField, operation: string, message: string): void => {
-    if (!isJsonObject(value) || value["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message,
-        retryDisposition: { kind: "reconcile-first" },
-      });
+    if (!isJsonObject(value) || value["success"] !== true) uncertain(operation, message);
   };
+
+  const remove = (
+    path: string,
+    context: AdapterOperationContext,
+    query: Readonly<Record<string, string>> = {},
+  ) => request(path, context, undefined, query, "DELETE");
 
   const deleteObject = async (
     id: string,
@@ -2355,7 +2380,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     operation: string,
   ): Promise<void> => {
     confirmSuccess(
-      await request(`/${encodeURIComponent(id)}`, context, undefined, {}, "DELETE"),
+      await remove(node(id), context),
       operation,
       "Facebook did not confirm the deletion. Reconcile before retrying.",
     );
@@ -2383,24 +2408,22 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   ): Promise<void> => {
     const post = id.includes("_");
 
-    const node = object(
-      await request(`/${encodeURIComponent(id)}`, context, undefined, {
+    const entry = object(
+      await request(node(id), context, undefined, {
         fields: post
           ? "id,is_published,scheduled_publish_time"
           : "id,published,scheduled_publish_time",
       }),
     );
 
-    const unpublished = (post ? node["is_published"] : node["published"]) === false;
-    const at = scheduledTimeMs(node["scheduled_publish_time"]);
+    const unpublished = (post ? entry["is_published"] : entry["published"]) === false;
+    const at = scheduledTimeMs(entry["scheduled_publish_time"]);
 
     if (!unpublished || at === undefined || at <= clock().getTime())
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.cancelScheduled",
-        message:
-          "Only an unpublished Facebook post or video with a future publish time can be cancelled. Reconcile a due or published item.",
-      });
+      fail(
+        "posts.cancelScheduled",
+        "Only an unpublished Facebook post or video with a future publish time can be cancelled. Reconcile a due or published item.",
+      );
   };
 
   const scheduleSeconds = (at: string) => String(Math.floor(Date.parse(at) / 1000));
@@ -2708,11 +2731,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     const parsed = isString(value) && /^\d+$/.test(value) ? Number(value) : value;
 
     if (!isFiniteNumber(parsed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > size)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "facebook.videos.upload",
-        message: "Facebook returned an upload offset outside the file.",
-      });
+      fail(
+        "facebook.videos.upload",
+        "Facebook returned an upload offset outside the file.",
+        "upstream_failure",
+      );
 
     return parsed;
   };
@@ -2730,7 +2753,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     readonly context: AdapterOperationContext;
   }): Promise<DeliveryOutcome> => {
     const { target, blob, context } = input;
-    const path = `/${encodeURIComponent(pageId)}/videos`;
+    const path = node(pageId, "/videos");
 
     const started = writeObject(
       await videoRequest(path, context, { upload_phase: "start", file_size: blob.size }),
@@ -2761,25 +2784,20 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         // A transfer answer that does not move the offset forward is malformed: the chunk may
         // or may not have landed, so the upload is uncertain rather than failed.
         if (next <= start)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "facebook.videos.upload",
-            message: "Facebook did not advance the chunked video upload. Reconcile it.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(
+            "facebook.videos.upload",
+            "Facebook did not advance the chunked video upload. Reconcile it.",
+          );
 
         start = next;
         end = byteOffset(moved["end_offset"], blob.size);
       }
 
       if (start !== blob.size)
-        throw new SocialError({
-          code: "ambiguous_outcome",
-          operation: "facebook.videos.upload",
-          message:
-            "Facebook ended the chunked upload before receiving the whole file. Reconcile it.",
-          retryDisposition: { kind: "reconcile-first" },
-        });
+        uncertain(
+          "facebook.videos.upload",
+          "Facebook ended the chunked upload before receiving the whole file. Reconcile it.",
+        );
 
       confirmSuccess(
         await videoRequest(
@@ -2867,12 +2885,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     // The start phase already created the container, so an unusable upload URL is a malformed
     // answer to a dispatched write: the caller reconciles the container rather than retrying.
     if (uploadUrl?.protocol !== "https:" || uploadUrl.hostname !== "rupload.facebook.com")
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Facebook returned no usable rupload.facebook.com upload URL. Reconcile it.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Facebook returned no usable rupload.facebook.com upload URL. Reconcile it.",
+      );
 
     confirmSuccess(
       await ruploadRequest(uploadUrl.pathname, context, upload.body, {}, "POST", upload.headers),
@@ -2881,8 +2897,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
   };
 
-  const publishReel: FacebookNative["publishReel"] = async (input) => {
-    authorize(input.account, input.context);
+  const publishReel: FacebookNative["publishReel"] = authorized(async (input) => {
     const operation = "facebook.reels.publish";
 
     if (input.draft === true && input.scheduleAt !== undefined)
@@ -2895,7 +2910,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     const upload = ruploadSource(input, operation);
 
-    const page = `/${encodeURIComponent(pageId)}/video_reels`;
+    const page = node(pageId, "/video_reels");
     const claimed = claimReelSlot();
     let started: JsonObject;
 
@@ -2972,7 +2987,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return input.scheduleAt === undefined
       ? processing(input.account, 0, videoId, "REEL_SUBMITTED")
       : scheduled(input.account, 0, videoId);
-  };
+  });
 
   const publishPhotos = async (
     target: PreparedPublishTarget,
@@ -2980,16 +2995,14 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     options: FacebookPublishOptions,
     context: AdapterOperationContext,
   ): Promise<DeliveryOutcome> => {
-    const page = `/${encodeURIComponent(pageId)}`;
+    const page = node(pageId);
     const schedule = target.schedule;
     const first = media[0];
 
     if (media.length === 1 && first !== undefined && schedule === undefined) {
       const result = writeObject(
         await request(
-          options.albumId === undefined
-            ? `${page}/photos`
-            : `/${encodeURIComponent(options.albumId)}/photos`,
+          options.albumId === undefined ? `${page}/photos` : node(options.albumId, "/photos"),
           context,
           mediaBody(first, "url", {
             caption: target.content.text,
@@ -3134,7 +3147,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     authorize(target.account, context);
     const media = target.content.media ?? [];
     const schedule = target.schedule;
-    const page = `/${encodeURIComponent(pageId)}`;
+    const page = node(pageId);
     const options = targetOptions(target);
     const format = publishFormat(target, options.reel === true);
 
@@ -3377,15 +3390,14 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return value;
   };
 
-  const crosspostVideo: FacebookNative["crosspostVideo"] = async (input) => {
-    authorize(input.account, input.context);
+  const crosspostVideo: FacebookNative["crosspostVideo"] = authorized(async (input) => {
     const operation = "facebook.videos.crosspost";
     const videoId = requireId(input.videoId, "videoId", operation);
 
     if (input.scheduleAt !== undefined) scheduleIssue(input.scheduleAt, "video", operation);
 
     const result = writeObject(
-      await videoRequest(`/${encodeURIComponent(pageId)}/videos`, input.context, {
+      await videoRequest(node(pageId, "/videos"), input.context, {
         crossposted_video_id: videoId,
         ...definedFields({
           description: input.description,
@@ -3403,75 +3415,76 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return input.scheduleAt === undefined
       ? processing(input.account, 0, id, "VIDEO_SUBMITTED")
       : scheduled(input.account, 0, id);
-  };
+  });
 
-  const inviteReelCollaborator: FacebookNative["inviteReelCollaborator"] = async (input) => {
-    authorize(input.account, input.context);
-    const operation = "facebook.reels.collaborators";
-    const videoId = requireId(input.videoId, "videoId", operation);
+  const inviteReelCollaborator: FacebookNative["inviteReelCollaborator"] = authorized(
+    async (input) => {
+      const operation = "facebook.reels.collaborators";
+      const videoId = requireId(input.videoId, "videoId", operation);
 
-    if (!numericId.test(input.collaboratorPageId))
-      fail(operation, "collaboratorPageId must be a numeric Facebook Page ID.");
+      if (!numericId.test(input.collaboratorPageId))
+        fail(operation, "collaboratorPageId must be a numeric Facebook Page ID.");
 
-    const result = writeObject(
-      await request(`/${encodeURIComponent(videoId)}/collaborators`, input.context, {
-        target_id: input.collaboratorPageId,
-      }),
-      operation,
-    );
+      const result = writeObject(
+        await request(node(videoId, "/collaborators"), input.context, {
+          target_id: input.collaboratorPageId,
+        }),
+        operation,
+      );
 
-    confirmSuccess(result, operation, "Facebook did not confirm the collaborator invitation.");
+      confirmSuccess(result, operation, "Facebook did not confirm the collaborator invitation.");
 
-    return definedFields({
-      collaboratorId: optionalWriteId(result, "collaborator_id", operation),
-      invitationLink: optionalWriteId(result, "invitation_link", operation),
-    });
-  };
+      return definedFields({
+        collaboratorId: optionalWriteId(result, "collaborator_id", operation),
+        invitationLink: optionalWriteId(result, "invitation_link", operation),
+      });
+    },
+  );
 
-  const listReelCollaborators: FacebookNative["listReelCollaborators"] = async (input) => {
-    authorize(input.account, input.context);
-    const videoId = requireId(input.videoId, "videoId", "facebook.reels.collaborators");
+  const listReelCollaborators: FacebookNative["listReelCollaborators"] = authorized(
+    async (input) => {
+      const videoId = requireId(input.videoId, "videoId", "facebook.reels.collaborators");
 
-    const result = object(
-      await request(`/${encodeURIComponent(videoId)}/collaborators`, input.context),
-    );
+      const result = object(await request(node(videoId, "/collaborators"), input.context));
 
-    const fields = ["id", "name", "invite_status"];
+      const fields = ["id", "name", "invite_status"];
 
-    // Meta's Reels guide shows one collaborator status object, not a `data` collection.
-    // Source, accessed 2026-11-04:
-    // https://developers.facebook.com/docs/video-api/guides/reels-publishing
-    if (result["data"] === undefined && result["id"] !== undefined)
-      return { items: [publicFields(result, fields)] };
+      // Meta's Reels guide shows one collaborator status object, not a `data` collection.
+      // Source, accessed 2026-11-04:
+      // https://developers.facebook.com/docs/video-api/guides/reels-publishing
+      if (result["data"] === undefined && result["id"] !== undefined)
+        return { items: [publicFields(result, fields)] };
 
-    return graphPage(result, fields);
-  };
+      return graphPage(result, fields);
+    },
+  );
 
-  const getReelCopyrightCheck: FacebookNative["getReelCopyrightCheck"] = async (input) => {
-    authorize(input.account, input.context);
-    const videoId = requireId(input.videoId, "videoId", "facebook.reels.copyright");
+  const getReelCopyrightCheck: FacebookNative["getReelCopyrightCheck"] = authorized(
+    async (input) => {
+      const videoId = requireId(input.videoId, "videoId", "facebook.reels.copyright");
 
-    const result = object(
-      await request(`/${encodeURIComponent(videoId)}`, input.context, undefined, {
-        fields: "copyright_check_information",
-      }),
-    );
+      const result = object(
+        await request(node(videoId), input.context, undefined, {
+          fields: "copyright_check_information",
+        }),
+      );
 
-    const info = isJsonObject(result["copyright_check_information"])
-      ? result["copyright_check_information"]
-      : {};
+      const info = isJsonObject(result["copyright_check_information"])
+        ? result["copyright_check_information"]
+        : {};
 
-    const status = isJsonObject(info["status"]) ? info["status"] : {};
-    const matchesFound = status["matches_found"];
+      const status = isJsonObject(info["status"]) ? info["status"] : {};
+      const matchesFound = status["matches_found"];
 
-    return {
-      status: optionalString(status["status"]) ?? "unknown",
-      ...definedFields({ matchesFound: isBoolean(matchesFound) ? matchesFound : undefined }),
-      matches: Array.isArray(info["copyright_matches"])
-        ? info["copyright_matches"].filter(isJsonObject)
-        : [],
-    };
-  };
+      return {
+        status: optionalString(status["status"]) ?? "unknown",
+        ...definedFields({ matchesFound: isBoolean(matchesFound) ? matchesFound : undefined }),
+        matches: Array.isArray(info["copyright_matches"])
+          ? info["copyright_matches"].filter(isJsonObject)
+          : [],
+      };
+    },
+  );
 
   const pagePath = (edge: `/${string}`) => `/${encodeURIComponent(pageId)}${edge}`;
 
@@ -3498,8 +3511,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
   };
 
-  const publishPhotoStory: FacebookNative["publishPhotoStory"] = async (input) => {
-    authorize(input.account, input.context);
+  const publishPhotoStory: FacebookNative["publishPhotoStory"] = authorized(async (input) => {
     const operation = "facebook.stories.publish";
 
     const photo: MediaAttachment =
@@ -3562,10 +3574,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     confirmSuccess(result, operation, "Facebook did not confirm the photo Story.");
 
     return published(input.account, 0, writeId(result, "post_id", operation));
-  };
+  });
 
-  const publishVideoStory: FacebookNative["publishVideoStory"] = async (input) => {
-    authorize(input.account, input.context);
+  const publishVideoStory: FacebookNative["publishVideoStory"] = authorized(async (input) => {
     const operation = "facebook.stories.publish";
     const upload = ruploadSource(input, operation);
 
@@ -3600,7 +3611,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     // Facebook still processes the video; posts.status reports when it is published.
     return processing(input.account, 0, videoId, "STORY_SUBMITTED");
-  };
+  });
 
   const storyFields = ["post_id", "status", "creation_time", "media_type", "media_id", "url"];
 
@@ -3662,8 +3673,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return title;
   };
 
-  const createLiveVideo: FacebookNative["createLiveVideo"] = async (input) => {
-    authorize(input.account, input.context);
+  const createLiveVideo: FacebookNative["createLiveVideo"] = authorized(async (input) => {
     const operation = "facebook.live.create";
 
     if (!oneOf(createLiveStatuses, input.status))
@@ -3729,10 +3739,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         secureStreamUrl: optionalWriteId(result, "secure_stream_url", operation),
       }),
     };
-  };
+  });
 
-  const updateLiveVideo: FacebookNative["updateLiveVideo"] = async (input) => {
-    authorize(input.account, input.context);
+  const updateLiveVideo: FacebookNative["updateLiveVideo"] = authorized(async (input) => {
     const operation = "facebook.live.update";
     const id = requireId(input.liveVideoId, "liveVideoId", operation);
 
@@ -3752,19 +3761,14 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     if (Object.keys(body).length === 0)
       fail(operation, "Pass a status, startAt, title, or description.");
 
-    const result = writeObject(
-      await request(`/${encodeURIComponent(id)}`, input.context, body),
-      operation,
-    );
+    const result = writeObject(await request(node(id), input.context, body), operation);
 
     if (result["id"] !== id && result["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Facebook did not confirm the live video update. Read it before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
-  };
+        "Facebook did not confirm the live video update. Read it before retrying.",
+      );
+  });
 
   const liveFields = [
     "id",
@@ -3777,12 +3781,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     "broadcast_start_time",
   ];
 
-  const getLiveVideo: FacebookNative["getLiveVideo"] = async (input) => {
-    authorize(input.account, input.context);
+  const getLiveVideo: FacebookNative["getLiveVideo"] = authorized(async (input) => {
     const id = requireId(input.liveVideoId, "liveVideoId", "facebook.live.read");
 
     const row = object(
-      await request(`/${encodeURIComponent(id)}`, input.context, undefined, {
+      await request(node(id), input.context, undefined, {
         fields: [...liveFields, "ingest_streams"].join(","),
       }),
     );
@@ -3796,7 +3799,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       }));
 
     return { ...publicFields(row, liveFields), ingest_streams: ingestStreams };
-  };
+  });
 
   const pollActions = [
     "ATTACH_TO_VIDEO",
@@ -3806,8 +3809,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     "DELETE_POLL",
   ] as const;
 
-  const createLivePoll: FacebookNative["createLivePoll"] = async (input) => {
-    authorize(input.account, input.context);
+  const createLivePoll: FacebookNative["createLivePoll"] = authorized(async (input) => {
     const operation = "facebook.live.polls";
     const id = requireId(input.liveVideoId, "liveVideoId", operation);
 
@@ -3825,7 +3827,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, "correctOption is the 1-based number of one of the options.");
 
     const result = writeObject(
-      await request(`/${encodeURIComponent(id)}/polls`, input.context, {
+      await request(node(id, "/polls"), input.context, {
         question: input.question,
         options: [...input.options],
         ...definedFields({ correct_option: input.correctOption, show_results: input.showResults }),
@@ -3834,10 +3836,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     return { id: writeId(result, "id", operation) };
-  };
+  });
 
-  const updateLivePoll: FacebookNative["updateLivePoll"] = async (input) => {
-    authorize(input.account, input.context);
+  const updateLivePoll: FacebookNative["updateLivePoll"] = authorized(async (input) => {
     const operation = "facebook.live.polls";
     const id = requireId(input.pollId, "pollId", operation);
 
@@ -3845,28 +3846,26 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, `action must be one of ${pollActions.join(", ")}.`);
 
     confirmSuccess(
-      await request(`/${encodeURIComponent(id)}`, input.context, {
+      await request(node(id), input.context, {
         action: input.action,
         ...definedFields({ show_results: input.showResults }),
       }),
       operation,
       "Facebook did not confirm the poll change.",
     );
-  };
+  });
 
-  const listVideoThumbnails: FacebookNative["listVideoThumbnails"] = async (input) => {
-    authorize(input.account, input.context);
+  const listVideoThumbnails: FacebookNative["listVideoThumbnails"] = authorized(async (input) => {
     const id = requireId(input.videoId, "videoId", "facebook.videos.thumbnails");
 
     return edgeRows(
-      await request(`/${encodeURIComponent(id)}/thumbnails`, input.context, undefined, {
+      await request(node(id, "/thumbnails"), input.context, undefined, {
         fields: "id,uri,is_preferred,width,height,scale",
       }),
     ).map((row) => publicFields(row, ["id", "uri", "is_preferred", "width", "height", "scale"]));
-  };
+  });
 
-  const addVideoThumbnail: FacebookNative["addVideoThumbnail"] = async (input) => {
-    authorize(input.account, input.context);
+  const addVideoThumbnail: FacebookNative["addVideoThumbnail"] = authorized(async (input) => {
     const operation = "facebook.videos.thumbnails";
     const id = requireId(input.videoId, "videoId", operation);
 
@@ -3880,26 +3879,23 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     if (input.isPreferred !== undefined) form.set("is_preferred", String(input.isPreferred));
 
     confirmSuccess(
-      await request(`/${encodeURIComponent(id)}/thumbnails`, input.context, form),
+      await request(node(id, "/thumbnails"), input.context, form),
       operation,
       "Facebook did not confirm the thumbnail upload.",
     );
-  };
+  });
 
   const captionLocale = /^[a-z]{2}_[A-Z]{2}$/;
 
-  const listVideoCaptions: FacebookNative["listVideoCaptions"] = async (input) => {
-    authorize(input.account, input.context);
+  const listVideoCaptions: FacebookNative["listVideoCaptions"] = authorized(async (input) => {
     const id = requireId(input.videoId, "videoId", "facebook.videos.captions");
 
-    return edgeRows(await request(`/${encodeURIComponent(id)}/captions`, input.context)).map(
-      (row) =>
-        publicFields(row, ["locale_name", "is_default", "is_auto_generated", "create_time", "uri"]),
+    return edgeRows(await request(node(id, "/captions"), input.context)).map((row) =>
+      publicFields(row, ["locale_name", "is_default", "is_auto_generated", "create_time", "uri"]),
     );
-  };
+  });
 
-  const updateVideoCaptions: FacebookNative["updateVideoCaptions"] = async (input) => {
-    authorize(input.account, input.context);
+  const updateVideoCaptions: FacebookNative["updateVideoCaptions"] = authorized(async (input) => {
     const operation = "facebook.videos.captions";
     const id = requireId(input.videoId, "videoId", operation);
     const form = new FormData();
@@ -3933,11 +3929,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, "Pass captions, defaultLocale, or localesToDelete.");
 
     confirmSuccess(
-      await request(`/${encodeURIComponent(id)}/captions`, input.context, form),
+      await request(node(id, "/captions"), input.context, form),
       operation,
       "Facebook did not confirm the caption change.",
     );
-  };
+  });
 
   const albumFields = [
     "id",
@@ -3950,56 +3946,49 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     "can_upload",
   ];
 
-  const getAlbum: FacebookNative["getAlbum"] = async (input) => {
-    authorize(input.account, input.context);
+  const getAlbum: FacebookNative["getAlbum"] = authorized(async (input) => {
     const id = requireId(input.albumId, "albumId", "facebook.albums.read");
 
     return publicFields(
-      await request(`/${encodeURIComponent(id)}`, input.context, undefined, {
+      await request(node(id), input.context, undefined, {
         fields: albumFields.join(","),
       }),
       albumFields,
     );
-  };
+  });
 
-  const listAlbumPhotos: FacebookNative["listAlbumPhotos"] = async (input) => {
-    authorize(input.account, input.context);
+  const listAlbumPhotos: FacebookNative["listAlbumPhotos"] = authorized(async (input) => {
     const operation = "facebook.albums.read";
     const id = requireId(input.albumId, "albumId", operation);
     const fields = ["id", "name", "created_time", "link", "alt_text"];
 
     return graphPage(
       object(
-        await request(`/${encodeURIComponent(id)}/photos`, input.context, undefined, {
+        await request(node(id, "/photos"), input.context, undefined, {
           fields: fields.join(","),
-          limit: String(pageLimit(input.limit, operation)),
-          ...definedFields({ after: input.cursor }),
+          ...paging(input, operation),
         }),
       ),
       fields,
     );
-  };
+  });
 
-  const endLiveVideo: FacebookNative["endLiveVideo"] = async (input) => {
-    authorize(input.account, input.context);
+  const endLiveVideo: FacebookNative["endLiveVideo"] = authorized(async (input) => {
     const id = requireId(input.liveVideoId, "liveVideoId", "facebook.live.end");
 
     const result = writeObject(
-      await request(`/${encodeURIComponent(id)}`, input.context, { end_live_video: true }),
+      await request(node(id), input.context, { end_live_video: true }),
       "facebook.live.end",
     );
 
     if (result["id"] !== id && result["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: "facebook.live.end",
-        message: "Facebook did not confirm that the live video ended. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
-  };
+      uncertain(
+        "facebook.live.end",
+        "Facebook did not confirm that the live video ended. Reconcile before retrying.",
+      );
+  });
 
-  const updatePost: FacebookNative["updatePost"] = async (input) => {
-    authorize(input.account, input.context);
+  const updatePost: FacebookNative["updatePost"] = authorized(async (input) => {
     const operation = "facebook.posts.update";
     const postId = requireId(input.postId, "postId", operation);
 
@@ -4022,7 +4011,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     confirmSuccess(
       await request(
-        `/${encodeURIComponent(postId)}`,
+        node(postId),
         input.context,
         definedFields({
           message: input.message,
@@ -4036,7 +4025,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the post update. Read the post before retrying.",
     );
-  };
+  });
 
   /** Rows keep scalar fields plus the string lists named in `lists`, such as role tasks. */
   const rowsWithLists = (
@@ -4066,8 +4055,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return url.href;
   };
 
-  const updatePage: FacebookNative["updatePage"] = async (input) => {
-    authorize(input.account, input.context);
+  const updatePage: FacebookNative["updatePage"] = authorized(async (input) => {
     const operation = "facebook.page.update";
 
     const body = definedFields({
@@ -4084,14 +4072,13 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, "emails must be email addresses.");
 
     confirmSuccess(
-      await request(`/${encodeURIComponent(pageId)}`, input.context, body),
+      await request(node(pageId), input.context, body),
       operation,
       "Facebook did not confirm the Page update. Read the Page before retrying.",
     );
-  };
+  });
 
-  const updatePageSetting: FacebookNative["updatePageSetting"] = async (input) => {
-    authorize(input.account, input.context);
+  const updatePageSetting: FacebookNative["updatePageSetting"] = authorized(async (input) => {
     const operation = "facebook.page.settings";
 
     if (!/^[A-Z][A-Z_]{1,63}$/.test(input.setting))
@@ -4104,22 +4091,24 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the Page setting change.",
     );
-  };
+  });
 
-  const respondToChangeProposal: FacebookNative["respondToChangeProposal"] = async (input) => {
-    authorize(input.account, input.context);
-    const operation = "facebook.page.change_proposal";
-    const proposalId = requireId(input.proposalId, "proposalId", operation);
+  const respondToChangeProposal: FacebookNative["respondToChangeProposal"] = authorized(
+    async (input) => {
+      const operation = "facebook.page.change_proposal";
+      const proposalId = requireId(input.proposalId, "proposalId", operation);
 
-    confirmSuccess(
-      await request(`/${encodeURIComponent(proposalId)}`, input.context, { accept: input.accept }),
-      operation,
-      "Facebook did not confirm the proposal response.",
-    );
-  };
+      confirmSuccess(
+        await request(node(proposalId), input.context, {
+          accept: input.accept,
+        }),
+        operation,
+        "Facebook did not confirm the proposal response.",
+      );
+    },
+  );
 
-  const searchPages: FacebookNative["searchPages"] = async (input) => {
-    authorize(input.account, input.context);
+  const searchPages: FacebookNative["searchPages"] = authorized(async (input) => {
     const operation = "facebook.pages.search";
 
     if (!input.query.trim()) fail(operation, "Pages Search needs a query.");
@@ -4128,8 +4117,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       await request("/pages/search", input.context, undefined, {
         q: input.query,
         fields: "id,name,link,verification_status,location",
-        limit: String(pageLimit(input.limit, operation)),
-        ...definedFields({ after: input.cursor }),
+        ...paging(input, operation),
       }),
     );
 
@@ -4145,10 +4133,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       }),
       ...definedFields({ nextCursor: nextGraphCursor(result) }),
     };
-  };
+  });
 
-  const listComments: FacebookNative["listComments"] = async (input) => {
-    authorize(input.account, input.context);
+  const listComments: FacebookNative["listComments"] = authorized(async (input) => {
     const operation = "facebook.comments.read";
     const objectId = requireId(input.objectId, "objectId", operation);
 
@@ -4171,7 +4158,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, "order must be chronological or reverse_chronological.");
 
     const result = object(
-      await request(`/${encodeURIComponent(objectId)}/comments`, input.context, undefined, {
+      await request(node(objectId, "/comments"), input.context, undefined, {
         fields: [
           ...fields,
           "from{id,name}",
@@ -4233,7 +4220,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         totalCount: optionalNumber(summary["total_count"]),
       }),
     };
-  };
+  });
 
   /** One comment attachment at most; `attachment_share_url` is the GIF field. */
   const commentBody = (input: FacebookCommentBody, operation: string, requireContent: boolean) => {
@@ -4265,14 +4252,13 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return body;
   };
 
-  const createComment: FacebookNative["createComment"] = async (input) => {
-    authorize(input.account, input.context);
+  const createComment: FacebookNative["createComment"] = authorized(async (input) => {
     const operation = "facebook.comments.write";
     const objectId = requireId(input.objectId, "objectId", operation);
 
     const result = writeObject(
       await request(
-        `/${encodeURIComponent(objectId)}/comments`,
+        node(objectId, "/comments"),
         input.context,
         commentBody(input, operation, true),
       ),
@@ -4280,26 +4266,20 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     return { id: writeId(result, "id", operation) };
-  };
+  });
 
-  const editComment: FacebookNative["editComment"] = async (input) => {
-    authorize(input.account, input.context);
+  const editComment: FacebookNative["editComment"] = authorized(async (input) => {
     const operation = "facebook.comments.edit";
     const commentId = requireId(input.commentId, "commentId", operation);
 
     confirmSuccess(
-      await request(
-        `/${encodeURIComponent(commentId)}`,
-        input.context,
-        commentBody(input, operation, false),
-      ),
+      await request(node(commentId), input.context, commentBody(input, operation, false)),
       operation,
       "Facebook did not confirm the comment edit. Read the comment before retrying.",
     );
-  };
+  });
 
-  const blockUser: FacebookNative["blockUser"] = async (input) => {
-    authorize(input.account, input.context);
+  const blockUser: FacebookNative["blockUser"] = authorized(async (input) => {
     const operation = "facebook.page.block";
 
     if (!numericId.test(input.userId)) fail(operation, "userId must be a numeric Page-scoped ID.");
@@ -4311,69 +4291,51 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     if (result[input.userId] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message: "Facebook did not confirm the block. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
-  };
+      uncertain(operation, "Facebook did not confirm the block. Reconcile before retrying.");
+  });
 
   const listBlockedUsers: FacebookNative["listBlockedUsers"] = async (input) =>
     listEdge(input, "/blocked", ["id", "name"], "facebook.page.blocked");
 
-  const unblockUser: FacebookNative["unblockUser"] = async (input) => {
-    authorize(input.account, input.context);
+  const unblockUser: FacebookNative["unblockUser"] = authorized(async (input) => {
     const operation = "facebook.page.unblock";
 
     if (!numericId.test(input.userId)) fail(operation, "userId must be a numeric Page-scoped ID.");
 
     confirmSuccess(
-      await request(
-        pagePath("/blocked"),
-        input.context,
-        undefined,
-        { user: input.userId },
-        "DELETE",
-      ),
+      await remove(pagePath("/blocked"), input.context, { user: input.userId }),
       operation,
       "Facebook did not confirm the unblock. Read the blocked list before retrying.",
     );
-  };
+  });
 
-  const setLike: FacebookNative["setLike"] = async (input) => {
-    authorize(input.account, input.context);
+  const setLike: FacebookNative["setLike"] = authorized(async (input) => {
     const operation = "facebook.engagement.like";
-    const path = `/${encodeURIComponent(requireId(input.objectId, "objectId", operation))}/likes`;
+    const path = node(requireId(input.objectId, "objectId", operation), "/likes");
 
     confirmSuccess(
-      input.liked
-        ? await request(path, input.context, {})
-        : await request(path, input.context, undefined, {}, "DELETE"),
+      input.liked ? await request(path, input.context, {}) : await remove(path, input.context),
       operation,
       "Facebook did not confirm the like change.",
     );
-  };
+  });
 
-  const listSharedPosts: FacebookNative["listSharedPosts"] = async (input) => {
-    authorize(input.account, input.context);
+  const listSharedPosts: FacebookNative["listSharedPosts"] = authorized(async (input) => {
     const operation = "facebook.posts.sharedposts";
     const postId = requireId(input.postId, "postId", operation);
 
     return graphPage(
       object(
-        await request(`/${encodeURIComponent(postId)}/sharedposts`, input.context, undefined, {
+        await request(node(postId, "/sharedposts"), input.context, undefined, {
           fields: otherPostFields.join(","),
-          limit: String(pageLimit(input.limit, operation)),
-          ...definedFields({ after: input.cursor }),
+          ...paging(input, operation),
         }),
       ),
       otherPostFields,
     );
-  };
+  });
 
-  const listAssignedUsers: FacebookNative["listAssignedUsers"] = async (input) => {
-    authorize(input.account, input.context);
+  const listAssignedUsers: FacebookNative["listAssignedUsers"] = authorized(async (input) => {
     const operation = "facebook.page.assigned_users";
 
     if (!numericId.test(input.businessId)) fail(operation, "businessId must be a numeric ID.");
@@ -4383,17 +4345,15 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         await request(pagePath("/assigned_users"), input.context, undefined, {
           business: input.businessId,
           fields: "id,name,tasks,permitted_tasks",
-          limit: String(pageLimit(input.limit, operation)),
-          ...definedFields({ after: input.cursor }),
+          ...paging(input, operation),
         }),
       ),
       ["id", "name"],
       ["tasks", "permitted_tasks"],
     );
-  };
+  });
 
-  const assignUser: FacebookNative["assignUser"] = async (input) => {
-    authorize(input.account, input.context);
+  const assignUser: FacebookNative["assignUser"] = authorized(async (input) => {
     const operation = "facebook.page.assigned_users";
 
     if (!numericId.test(input.userId))
@@ -4410,32 +4370,24 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the task assignment.",
     );
-  };
+  });
 
-  const unassignUser: FacebookNative["unassignUser"] = async (input) => {
-    authorize(input.account, input.context);
+  const unassignUser: FacebookNative["unassignUser"] = authorized(async (input) => {
     const operation = "facebook.page.assigned_users";
 
     if (!numericId.test(input.userId))
       fail(operation, "userId must be a business or system user ID.");
 
     confirmSuccess(
-      await request(
-        pagePath("/assigned_users"),
-        input.context,
-        undefined,
-        { user: input.userId },
-        "DELETE",
-      ),
+      await remove(pagePath("/assigned_users"), input.context, { user: input.userId }),
       operation,
       "Facebook did not confirm the removal.",
     );
-  };
+  });
 
   const locationFields = ["id", "name", "store_number", "link"];
 
-  const addLocation: FacebookNative["addLocation"] = async (input) => {
-    authorize(input.account, input.context);
+  const addLocation: FacebookNative["addLocation"] = authorized(async (input) => {
     const operation = "facebook.page.locations";
 
     if (!numericId.test(input.storeNumber)) fail(operation, "storeNumber must be numeric.");
@@ -4492,34 +4444,26 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the location. List locations before retrying.",
     );
-  };
+  });
 
-  const removeLocation: FacebookNative["removeLocation"] = async (input) => {
-    authorize(input.account, input.context);
+  const removeLocation: FacebookNative["removeLocation"] = authorized(async (input) => {
     const operation = "facebook.page.locations";
 
     if (!numericId.test(input.storeNumber) || !numericId.test(input.locationPageId))
       fail(operation, "storeNumber and locationPageId must be numeric.");
 
     confirmSuccess(
-      await request(
-        pagePath("/locations"),
-        input.context,
-        undefined,
-        {
-          main_page_id: pageId,
-          store_number: input.storeNumber,
-          location_page_id: input.locationPageId,
-        },
-        "DELETE",
-      ),
+      await remove(pagePath("/locations"), input.context, {
+        main_page_id: pageId,
+        store_number: input.storeNumber,
+        location_page_id: input.locationPageId,
+      }),
       operation,
       "Facebook did not confirm the removal. List locations before retrying.",
     );
-  };
+  });
 
-  const setProfilePicture: FacebookNative["setProfilePicture"] = async (input) => {
-    authorize(input.account, input.context);
+  const setProfilePicture: FacebookNative["setProfilePicture"] = authorized(async (input) => {
     const operation = "facebook.page.picture";
 
     const body =
@@ -4534,10 +4478,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the profile picture change.",
     );
-  };
+  });
 
-  const setCoverPhoto: FacebookNative["setCoverPhoto"] = async (input) => {
-    authorize(input.account, input.context);
+  const setCoverPhoto: FacebookNative["setCoverPhoto"] = authorized(async (input) => {
     const operation = "facebook.page.cover";
 
     if (!numericId.test(input.photoId)) fail(operation, "photoId must be a numeric photo ID.");
@@ -4551,7 +4494,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, "Cover offsets are percentages from 0 through 100.");
 
     confirmSuccess(
-      await request(`/${encodeURIComponent(pageId)}`, input.context, {
+      await request(node(pageId), input.context, {
         cover: input.photoId,
         ...definedFields({
           offset_x: input.offsetX,
@@ -4563,20 +4506,17 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the cover photo change.",
     );
-  };
+  });
 
-  const unsubscribeApp: FacebookNative["unsubscribeApp"] = async (input) => {
-    authorize(input.account, input.context);
-
+  const unsubscribeApp: FacebookNative["unsubscribeApp"] = authorized(async (input) => {
     confirmSuccess(
-      await request(pagePath("/subscribed_apps"), input.context, undefined, {}, "DELETE"),
+      await remove(pagePath("/subscribed_apps"), input.context),
       "facebook.webhooks.unsubscribe",
       "Facebook did not confirm the webhook unsubscription.",
     );
-  };
+  });
 
-  const getReactionCounts: FacebookNative["getReactionCounts"] = async (input) => {
-    authorize(input.account, input.context);
+  const getReactionCounts: FacebookNative["getReactionCounts"] = authorized(async (input) => {
     const operation = "facebook.reactions.read";
     const objectId = requireId(input.objectId, "objectId", operation);
     const types = input.types ?? reactionTypes;
@@ -4591,7 +4531,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     for (const type of types) {
       const result = object(
-        await request(`/${encodeURIComponent(objectId)}/reactions`, input.context, undefined, {
+        await request(node(objectId, "/reactions"), input.context, undefined, {
           type,
           limit: "0",
           summary: "total_count",
@@ -4605,10 +4545,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     }
 
     return counts;
-  };
+  });
 
-  const subscribeApp: FacebookNative["subscribeApp"] = async (input) => {
-    authorize(input.account, input.context);
+  const subscribeApp: FacebookNative["subscribeApp"] = authorized(async (input) => {
     const operation = "facebook.webhooks.subscribe";
 
     if (input.fields.length === 0 || input.fields.some((field) => !/^[a-z_]{1,64}$/.test(field)))
@@ -4621,19 +4560,14 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the webhook subscription.",
     );
-  };
+  });
 
   const sentMessage = (value: JsonField, operation: string): FacebookSentMessage => {
     const result = isJsonObject(value) ? value : undefined;
     const messageId = optionalString(result?.["message_id"]);
 
     if (result === undefined || messageId === undefined || messageId.length === 0)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message: "Facebook returned no message ID. Reconcile before sending again.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(operation, "Facebook returned no message ID. Reconcile before sending again.");
 
     return {
       messageId,
@@ -4729,8 +4663,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return value;
   };
 
-  const sendMessage: FacebookNative["sendMessage"] = async (input) => {
-    authorize(input.account, input.context);
+  const sendMessage: FacebookNative["sendMessage"] = authorized(async (input) => {
     const operation = "facebook.messages.write";
     const recipientId = recipientPsid(input.recipientId, operation);
 
@@ -4759,10 +4692,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       }),
       operation,
     );
-  };
+  });
 
-  const sendSenderAction: FacebookNative["sendSenderAction"] = async (input) => {
-    authorize(input.account, input.context);
+  const sendSenderAction: FacebookNative["sendSenderAction"] = authorized(async (input) => {
     const operation = "facebook.messages.sender_action";
     const recipient = { id: recipientPsid(input.recipientId, operation) };
     let body: JsonObject;
@@ -4801,18 +4733,15 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     // The Send API answers a sender action with the recipient's ID.
     // https://developers.facebook.com/docs/messenger-platform/send-messages/sender-actions
     if (result["recipient_id"] !== recipient.id)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Facebook did not confirm the sender action. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Facebook did not confirm the sender action. Reconcile before retrying.",
+      );
 
     return { recipientId: recipient.id };
-  };
+  });
 
-  const createPersona: FacebookNative["createPersona"] = async (input) => {
-    authorize(input.account, input.context);
+  const createPersona: FacebookNative["createPersona"] = authorized(async (input) => {
     const operation = "facebook.messages.personas";
 
     if (!input.name.trim() || [...input.name].length > 50)
@@ -4827,7 +4756,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     );
 
     return { id: writeId(result, "id", operation) };
-  };
+  });
 
   const listPersonas: FacebookNative["listPersonas"] = async (input) => {
     const rows = await listEdge(
@@ -4849,54 +4778,54 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     };
   };
 
-  const deletePersona: FacebookNative["deletePersona"] = async (input) => {
-    authorize(input.account, input.context);
+  const deletePersona: FacebookNative["deletePersona"] = authorized(async (input) => {
     const operation = "facebook.messages.personas";
 
     if (!numericId.test(input.personaId)) fail(operation, "personaId must be a numeric ID.");
 
     await deleteObject(input.personaId, input.context, operation);
-  };
+  });
 
   const attachmentTypes = ["image", "video", "audio", "file"] as const;
 
-  const uploadMessageAttachment: FacebookNative["uploadMessageAttachment"] = async (input) => {
-    authorize(input.account, input.context);
-    const operation = "facebook.messages.attachment_upload";
+  const uploadMessageAttachment: FacebookNative["uploadMessageAttachment"] = authorized(
+    async (input) => {
+      const operation = "facebook.messages.attachment_upload";
 
-    if (!oneOf(attachmentTypes, input.type))
-      fail(operation, "type must be image, video, audio, or file.");
+      if (!oneOf(attachmentTypes, input.type))
+        fail(operation, "type must be image, video, audio, or file.");
 
-    let body: JsonObject | FormData;
+      let body: JsonObject | FormData;
 
-    if (input.file === undefined) {
-      if (input.url === undefined) fail(operation, "Pass a hosted url or the file bytes.");
+      if (input.file === undefined) {
+        if (input.url === undefined) fail(operation, "Pass a hosted url or the file bytes.");
 
-      body = {
-        message: {
-          attachment: {
-            type: input.type,
-            payload: { url: httpsUrl(input.url).href, is_reusable: true },
+        body = {
+          message: {
+            attachment: {
+              type: input.type,
+              payload: { url: httpsUrl(input.url).href, is_reusable: true },
+            },
           },
-        },
-      };
-    } else {
-      // A file upload sends the message object as JSON text beside the `filedata` part.
-      body = new FormData();
-      body.set(
-        "message",
-        JSON.stringify({ attachment: { type: input.type, payload: { is_reusable: true } } }),
+        };
+      } else {
+        // A file upload sends the message object as JSON text beside the `filedata` part.
+        body = new FormData();
+        body.set(
+          "message",
+          JSON.stringify({ attachment: { type: input.type, payload: { is_reusable: true } } }),
+        );
+        body.set("filedata", input.file, "filedata");
+      }
+
+      const result = writeObject(
+        await request(pagePath("/message_attachments"), input.context, body),
+        operation,
       );
-      body.set("filedata", input.file, "filedata");
-    }
 
-    const result = writeObject(
-      await request(pagePath("/message_attachments"), input.context, body),
-      operation,
-    );
-
-    return { attachmentId: writeId(result, "attachment_id", operation) };
-  };
+      return { attachmentId: writeId(result, "attachment_id", operation) };
+    },
+  );
 
   const userProfileFields = [
     "first_name",
@@ -4908,8 +4837,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     "gender",
   ] as const satisfies readonly FacebookUserProfileField[];
 
-  const getUserProfile: FacebookNative["getUserProfile"] = async (input) => {
-    authorize(input.account, input.context);
+  const getUserProfile: FacebookNative["getUserProfile"] = authorized(async (input) => {
     const operation = "facebook.messages.user_profile";
     const userId = recipientPsid(input.userId, operation);
     const fields = input.fields ?? ["first_name", "last_name", "profile_pic"];
@@ -4918,15 +4846,14 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       fail(operation, `fields must be among ${userProfileFields.join(", ")}.`);
 
     return publicFields(
-      await request(`/${encodeURIComponent(userId)}`, input.context, undefined, {
+      await request(node(userId), input.context, undefined, {
         fields: ["id", ...fields].join(","),
       }),
       ["id", ...fields],
     );
-  };
+  });
 
-  const privateReply: FacebookNative["privateReply"] = async (input) => {
-    authorize(input.account, input.context);
+  const privateReply: FacebookNative["privateReply"] = authorized(async (input) => {
     const operation = "facebook.messages.private_reply";
     const commentId = requireId(input.commentId, "commentId", operation);
 
@@ -4940,7 +4867,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       }),
       operation,
     );
-  };
+  });
 
   const conversationFields = ["id", "updated_time", "message_count", "unread_count"];
   const messageFields = ["id", "message", "created_time"];
@@ -5011,7 +4938,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       const after = input.cursor === undefined ? "" : `.after(${expansionCursor(input.cursor)})`;
 
       const result = object(
-        await request(`/${encodeURIComponent(conversation.conversationId)}`, context, undefined, {
+        await request(node(conversation.conversationId), context, undefined, {
           fields: `messages.limit(${limit})${after}{${[...messageFields, "from", "to"].join(",")}}`,
         }),
       );
@@ -5019,11 +4946,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       const edge = result["messages"];
 
       if (!isJsonObject(edge))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "messages.read",
-          message: "Facebook returned no messages for the conversation.",
-        });
+        fail(
+          "messages.read",
+          "Facebook returned no messages for the conversation.",
+          "upstream_failure",
+        );
 
       return {
         items: array(edge["data"]).map((entry) => {
@@ -5051,7 +4978,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       authorize(conversation, context);
 
       const result = object(
-        await request(`/${encodeURIComponent(conversation.conversationId)}`, context, undefined, {
+        await request(node(conversation.conversationId), context, undefined, {
           fields: "participants",
         }),
       );
@@ -5133,13 +5060,12 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return isJsonArray(list) ? list.filter(isJsonObject) : [];
   };
 
-  const getMessage: FacebookNative["getMessage"] = async (input) => {
-    authorize(input.account, input.context);
+  const getMessage: FacebookNative["getMessage"] = authorized(async (input) => {
     const operation = "facebook.messages.read";
     const messageId = requireMessageId(input.messageId, operation);
 
     const row = object(
-      await request(`/${encodeURIComponent(messageId)}`, input.context, undefined, {
+      await request(node(messageId), input.context, undefined, {
         fields: [
           "id",
           "message",
@@ -5203,7 +5129,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
             ];
       }),
     };
-  };
+  });
 
   const profileFields = [
     "get_started",
@@ -5228,16 +5154,10 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
   /** Messenger Profile writes answer `{ result: "success" }` rather than `{ success: true }`. */
   const confirmResult = (value: JsonField, operation: string, message: string): void => {
     if (!isJsonObject(value) || (value["result"] !== "success" && value["success"] !== true))
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message,
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(operation, message);
   };
 
-  const getMessengerProfile: FacebookNative["getMessengerProfile"] = async (input) => {
-    authorize(input.account, input.context);
+  const getMessengerProfile: FacebookNative["getMessengerProfile"] = authorized(async (input) => {
     const operation = "facebook.messenger_profile.read";
     const fields = requireProfileFields(input.fields, operation);
 
@@ -5257,10 +5177,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     }
 
     return profile;
-  };
+  });
 
-  const setMessengerProfile: FacebookNative["setMessengerProfile"] = async (input) => {
-    authorize(input.account, input.context);
+  const setMessengerProfile: FacebookNative["setMessengerProfile"] = authorized(async (input) => {
     const operation = "facebook.messenger_profile.write";
 
     if (input.greeting?.some((entry) => !entry.locale.trim() || [...entry.text].length > 160))
@@ -5288,26 +5207,25 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the Messenger profile update.",
     );
-  };
+  });
 
-  const deleteMessengerProfileFields: FacebookNative["deleteMessengerProfileFields"] = async (
-    input,
-  ) => {
-    authorize(input.account, input.context);
-    const operation = "facebook.messenger_profile.delete";
+  const deleteMessengerProfileFields: FacebookNative["deleteMessengerProfileFields"] = authorized(
+    async (input) => {
+      const operation = "facebook.messenger_profile.delete";
 
-    confirmResult(
-      await request(
-        pagePath("/messenger_profile"),
-        input.context,
-        { fields: requireProfileFields(input.fields, operation) },
-        {},
-        "DELETE",
-      ),
-      operation,
-      "Facebook did not confirm the Messenger profile deletion.",
-    );
-  };
+      confirmResult(
+        await request(
+          pagePath("/messenger_profile"),
+          input.context,
+          { fields: requireProfileFields(input.fields, operation) },
+          {},
+          "DELETE",
+        ),
+        operation,
+        "Facebook did not confirm the Messenger profile deletion.",
+      );
+    },
+  );
 
   const threadControl = async (
     edge: "/pass_thread_control" | "/request_thread_control" | "/release_thread_control",
@@ -5343,8 +5261,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     await threadControl("/pass_thread_control", input, { target_app_id: input.targetAppId });
   };
 
-  const getThreadOwner: FacebookNative["getThreadOwner"] = async (input) => {
-    authorize(input.account, input.context);
+  const getThreadOwner: FacebookNative["getThreadOwner"] = authorized(async (input) => {
     const operation = "facebook.handover.thread_owner";
 
     const result = object(
@@ -5360,7 +5277,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return definedFields({
       appId: isString(appId) ? appId : isFiniteNumber(appId) ? String(appId) : undefined,
     });
-  };
+  });
 
   const requireLabelId = (value: string, operation: string): string => {
     if (!numericId.test(value)) fail(operation, "labelId must be a numeric custom label ID.");
@@ -5368,8 +5285,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return value;
   };
 
-  const createCustomLabel: FacebookNative["createCustomLabel"] = async (input) => {
-    authorize(input.account, input.context);
+  const createCustomLabel: FacebookNative["createCustomLabel"] = authorized(async (input) => {
     const operation = "facebook.messages.custom_labels";
 
     if (!input.name.trim()) fail(operation, "A custom label needs a name.");
@@ -5388,22 +5304,20 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
           ? String(id)
           : writeId(result, "id", operation),
     };
-  };
+  });
 
-  const listCustomLabels: FacebookNative["listCustomLabels"] = async (input) => {
-    authorize(input.account, input.context);
+  const listCustomLabels: FacebookNative["listCustomLabels"] = authorized(async (input) => {
     const operation = "facebook.messages.custom_labels";
 
     const owner =
       input.userId === undefined
         ? pagePath("/custom_labels")
-        : `/${encodeURIComponent(recipientPsid(input.userId, operation))}/custom_labels`;
+        : node(recipientPsid(input.userId, operation), "/custom_labels");
 
     const result = object(
       await request(owner, input.context, undefined, {
         fields: "page_label_name",
-        limit: String(pageLimit(input.limit, operation)),
-        ...definedFields({ after: input.cursor }),
+        ...paging(input, operation),
       }),
     );
 
@@ -5414,76 +5328,74 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       })),
       ...definedFields({ nextCursor: nextGraphCursor(result) }),
     };
-  };
+  });
 
-  const setCustomLabel: FacebookNative["setCustomLabel"] = async (input) => {
-    authorize(input.account, input.context);
+  const setCustomLabel: FacebookNative["setCustomLabel"] = authorized(async (input) => {
     const operation = "facebook.messages.custom_labels";
     const labelId = requireLabelId(input.labelId, operation);
     const user = recipientPsid(input.userId, operation);
-    const path = `/${encodeURIComponent(labelId)}/label`;
+    const path = node(labelId, "/label");
 
     confirmSuccess(
       input.assigned
         ? await request(path, input.context, { user })
-        : await request(path, input.context, undefined, { user }, "DELETE"),
+        : await remove(path, input.context, { user }),
       operation,
       "Facebook did not confirm the label change. Read the person's labels before retrying.",
     );
-  };
+  });
 
-  const deleteCustomLabel: FacebookNative["deleteCustomLabel"] = async (input) => {
-    authorize(input.account, input.context);
+  const deleteCustomLabel: FacebookNative["deleteCustomLabel"] = authorized(async (input) => {
     const operation = "facebook.messages.custom_labels";
 
     await deleteObject(requireLabelId(input.labelId, operation), input.context, operation);
-  };
+  });
 
   const templateName = /^[a-z0-9_]{1,512}$/;
 
-  const createUtilityTemplate: FacebookNative["createUtilityTemplate"] = async (input) => {
-    authorize(input.account, input.context);
-    const operation = "facebook.messages.templates";
+  const createUtilityTemplate: FacebookNative["createUtilityTemplate"] = authorized(
+    async (input) => {
+      const operation = "facebook.messages.templates";
 
-    if (!templateName.test(input.name))
-      fail(operation, "Template names use lowercase letters, digits, and underscores.");
+      if (!templateName.test(input.name))
+        fail(operation, "Template names use lowercase letters, digits, and underscores.");
 
-    if (!input.language.trim()) fail(operation, "A template needs a language code.");
+      if (!input.language.trim()) fail(operation, "A template needs a language code.");
 
-    if (!input.components.some((component) => component["type"] === "BODY"))
-      fail(operation, "A utility template needs a BODY component.");
+      if (!input.components.some((component) => component["type"] === "BODY"))
+        fail(operation, "A utility template needs a BODY component.");
 
-    if (
-      input.parameterFormat !== undefined &&
-      input.parameterFormat !== "POSITIONAL" &&
-      input.parameterFormat !== "NAMED"
-    )
-      fail(operation, "parameterFormat must be POSITIONAL or NAMED.");
+      if (
+        input.parameterFormat !== undefined &&
+        input.parameterFormat !== "POSITIONAL" &&
+        input.parameterFormat !== "NAMED"
+      )
+        fail(operation, "parameterFormat must be POSITIONAL or NAMED.");
 
-    const result = writeObject(
-      await request(pagePath("/message_templates"), input.context, {
-        name: input.name,
-        language: input.language,
-        category: "UTILITY",
-        components: [...input.components],
-        ...definedFields({ parameter_format: input.parameterFormat }),
-      }),
-      operation,
-    );
+      const result = writeObject(
+        await request(pagePath("/message_templates"), input.context, {
+          name: input.name,
+          language: input.language,
+          category: "UTILITY",
+          components: [...input.components],
+          ...definedFields({ parameter_format: input.parameterFormat }),
+        }),
+        operation,
+      );
 
-    return {
-      id: writeId(result, "id", operation),
-      ...definedFields({
-        status: optionalWriteId(result, "status", operation),
-        category: optionalWriteId(result, "category", operation),
-      }),
-    };
-  };
+      return {
+        id: writeId(result, "id", operation),
+        ...definedFields({
+          status: optionalWriteId(result, "status", operation),
+          category: optionalWriteId(result, "category", operation),
+        }),
+      };
+    },
+  );
 
   const templateFields = ["id", "name", "language", "status", "category"];
 
-  const listMessageTemplates: FacebookNative["listMessageTemplates"] = async (input) => {
-    authorize(input.account, input.context);
+  const listMessageTemplates: FacebookNative["listMessageTemplates"] = authorized(async (input) => {
     const operation = "facebook.messages.templates";
 
     const result = object(
@@ -5505,7 +5417,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       })),
       ...definedFields({ nextCursor: nextGraphCursor(result) }),
     };
-  };
+  });
 
   const templateParameters = (
     values: readonly FacebookTemplateParameter[],
@@ -5522,8 +5434,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       };
     });
 
-  const sendUtilityTemplate: FacebookNative["sendUtilityTemplate"] = async (input) => {
-    authorize(input.account, input.context);
+  const sendUtilityTemplate: FacebookNative["sendUtilityTemplate"] = authorized(async (input) => {
     const operation = "facebook.messages.templates";
 
     if (!templateName.test(input.name))
@@ -5552,11 +5463,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       }),
       operation,
     );
-  };
+  });
 
-  const getCallSettings: FacebookNative["getCallSettings"] = async (input) => {
-    authorize(input.account, input.context);
-
+  const getCallSettings: FacebookNative["getCallSettings"] = authorized(async (input) => {
     const result = object(
       await request(pagePath("/messenger_call_settings"), input.context, undefined, {
         fields: "call_hours,call_routing",
@@ -5570,7 +5479,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       call_hours: optionalObject(row?.["call_hours"]),
       call_routing: optionalObject(row?.["call_routing"]),
     });
-  };
+  });
 
   const weekDays = [
     "MONDAY",
@@ -5611,8 +5520,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     };
   };
 
-  const updateCallSettings: FacebookNative["updateCallSettings"] = async (input) => {
-    authorize(input.account, input.context);
+  const updateCallSettings: FacebookNative["updateCallSettings"] = authorized(async (input) => {
     const operation = "facebook.messages.calling";
 
     if (input.ringTarget !== undefined && !oneOf(["META", "PARTNERS"], input.ringTarget))
@@ -5632,7 +5540,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       operation,
       "Facebook did not confirm the call settings change.",
     );
-  };
+  });
 
   const insightMetric = /^[a-z][a-z0-9_]{0,99}$/;
 
@@ -5672,23 +5580,21 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     return { metric: metrics.join(","), ...definedFields({ period }) };
   };
 
-  const getPostInsights: FacebookNative["getPostInsights"] = async (input) => {
-    authorize(input.account, input.context);
+  const getPostInsights: FacebookNative["getPostInsights"] = authorized(async (input) => {
     const operation = "facebook.insights.post";
     const postId = requireId(input.postId, "postId", operation);
 
     return insightSeries(
       await request(
-        `/${encodeURIComponent(postId)}/insights`,
+        node(postId, "/insights"),
         input.context,
         undefined,
         insightQuery(input.metrics, input.period, operation),
       ),
     );
-  };
+  });
 
-  const getVideoInsights: FacebookNative["getVideoInsights"] = async (input) => {
-    authorize(input.account, input.context);
+  const getVideoInsights: FacebookNative["getVideoInsights"] = authorized(async (input) => {
     const operation = "facebook.insights.video";
     const videoId = requireId(input.videoId, "videoId", operation);
 
@@ -5710,17 +5616,11 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     }
 
     return insightSeries(
-      await request(
-        `/${encodeURIComponent(videoId)}/video_insights`,
-        input.context,
-        undefined,
-        query,
-      ),
+      await request(node(videoId, "/video_insights"), input.context, undefined, query),
     );
-  };
+  });
 
-  const getPageInsights: FacebookNative["getPageInsights"] = async (input) => {
-    authorize(input.account, input.context);
+  const getPageInsights: FacebookNative["getPageInsights"] = authorized(async (input) => {
     const operation = "facebook.insights.page";
     const query: Record<string, string> = insightQuery(input.metrics, input.period, operation);
 
@@ -5748,21 +5648,21 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     }
 
     return insightSeries(await request(pagePath("/insights"), input.context, undefined, query));
-  };
+  });
 
   const readPage = async (context: AdapterOperationContext): Promise<AccountRecord> => {
     const result = object(
-      await request(`/${encodeURIComponent(pageId)}`, context, undefined, {
+      await request(node(pageId), context, undefined, {
         fields: "id,name,username",
       }),
     );
 
     if (result["id"] !== pageId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
-        message: "Facebook returned a Page different from the configured Page.",
-      });
+      fail(
+        "accounts.read",
+        "Facebook returned a Page different from the configured Page.",
+        "unauthorized",
+      );
 
     const handle = optionalString(result["username"]);
 
@@ -5796,12 +5696,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
     if (ref.deliveryId.startsWith(photoDeliveryPrefix)) {
       const photo = object(
-        await request(
-          `/${encodeURIComponent(ref.deliveryId.slice(photoDeliveryPrefix.length))}`,
-          context,
-          undefined,
-          { fields: "id" },
-        ),
+        await request(node(ref.deliveryId.slice(photoDeliveryPrefix.length)), context, undefined, {
+          fields: "id",
+        }),
       );
 
       return published(account, 0, string(photo["id"]), "photo");
@@ -5810,7 +5707,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     // Feed and photo deliveries are already native post IDs (`{page-id}_{post-id}`).
     if (ref.deliveryId.includes("_")) {
       const post = object(
-        await request(`/${encodeURIComponent(ref.deliveryId)}`, context, undefined, {
+        await request(node(ref.deliveryId), context, undefined, {
           fields: "id,is_published,scheduled_publish_time",
         }),
       );
@@ -5833,7 +5730,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     }
 
     const video = object(
-      await request(`/${encodeURIComponent(ref.deliveryId)}`, context, undefined, {
+      await request(node(ref.deliveryId), context, undefined, {
         fields: "id,status",
       }),
     );
@@ -5888,28 +5785,20 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     };
   };
 
-  const listCommentReplies: FacebookNative["listCommentReplies"] = async (input) => {
-    authorize(input.account, input.context);
-
+  const listCommentReplies: FacebookNative["listCommentReplies"] = authorized(async (input) => {
     const fields = ["id", "message", "created_time", "like_count", "comment_count"];
 
     return graphPage(
       object(
-        await request(
-          `/${encodeURIComponent(input.commentId)}/comments`,
-          input.context,
-          undefined,
-          {
-            fields: fields.join(","),
-            limit: String(pageLimit(input.limit, "facebook.comments.replies")),
-            ...definedFields({ after: input.cursor }),
-          },
-        ),
+        await request(node(input.commentId, "/comments"), input.context, undefined, {
+          fields: fields.join(","),
+          ...paging(input, "facebook.comments.replies"),
+        }),
       ),
       fields,
       normalizeComment,
     );
-  };
+  });
 
   const reportMetric = /^[a-z][a-z0-9_]{0,99}$/;
 
@@ -5936,7 +5825,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
     const until = new Date(to + 86_400_000).toISOString().slice(0, 10);
 
     const result = object(
-      await request(`/${encodeURIComponent(pageId)}/insights`, context, undefined, {
+      await request(node(pageId, "/insights"), context, undefined, {
         metric: query.metrics.join(","),
         period: "day",
         since: query.from,
@@ -6168,10 +6057,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
         return graphPage(
           object(
-            await request(`/${encodeURIComponent(pageId)}/posts`, context, undefined, {
+            await request(node(pageId, "/posts"), context, undefined, {
               fields: postFields.join(","),
-              limit: String(pageLimit(input.limit, "posts.list")),
-              ...definedFields({ after: input.cursor }),
+              ...paging(input, "posts.list"),
             }),
           ),
           postFields,
@@ -6185,7 +6073,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
           objectType === "video" ? videoFields : objectType === "photo" ? photoFields : postFields;
 
         return publicFields(
-          await request(`/${encodeURIComponent(ref.postId)}`, context, undefined, {
+          await request(node(ref.postId), context, undefined, {
             fields: fields.join(","),
           }),
           fields,
@@ -6216,10 +6104,9 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
 
         return graphPage(
           object(
-            await request(`/${encodeURIComponent(ref.postId)}/comments`, context, undefined, {
+            await request(node(ref.postId, "/comments"), context, undefined, {
               fields: commentFields.join(","),
-              limit: String(pageLimit(input.limit, "comments.read")),
-              ...definedFields({ after: input.cursor }),
+              ...paging(input, "comments.read"),
             }),
           ),
           commentFields,
@@ -6236,7 +6123,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         if (!content.text.trim()) fail("comments.write", "Facebook comment replies need text.");
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(ref.commentId)}/comments`, context, {
+          await request(node(ref.commentId, "/comments"), context, {
             message: content.text,
           }),
           "comments.write",
@@ -6258,7 +6145,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
           ref.native?.["objectType"] === "video" || ref.native?.["objectType"] === "photo";
 
         const result = object(
-          await request(`/${encodeURIComponent(ref.postId)}`, context, undefined, {
+          await request(node(ref.postId), context, undefined, {
             fields: [
               "reactions.summary(total_count).limit(0)",
               "comments.summary(total_count).limit(0)",
@@ -6309,17 +6196,17 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         authorize(account, context);
 
         const result = object(
-          await request(`/${encodeURIComponent(pageId)}`, context, undefined, {
+          await request(node(pageId), context, undefined, {
             fields: "id,followers_count,fan_count",
           }),
         );
 
         if (result["id"] !== pageId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "analytics.account.read",
-            message: "Facebook returned metrics for a different Page.",
-          });
+          fail(
+            "analytics.account.read",
+            "Facebook returned metrics for a different Page.",
+            "unauthorized",
+          );
 
         const metrics = (["followers_count", "fan_count"] as const).flatMap((name) => {
           const value = optionalNumber(result[name]);
@@ -6360,7 +6247,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
       async moderateComment({ account, commentId, hidden, context }) {
         authorize(account, context);
         confirmSuccess(
-          await request(`/${encodeURIComponent(commentId)}`, context, { is_hidden: hidden }),
+          await request(node(commentId), context, { is_hidden: hidden }),
           "facebook.comments.moderate",
           "Facebook did not confirm the comment visibility change.",
         );
@@ -6425,8 +6312,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         return graphPage(
           object(
             await request(pagePath("/settings"), input.context, undefined, {
-              limit: String(pageLimit(input.limit, "facebook.page.settings")),
-              ...definedFields({ after: input.cursor }),
+              ...paging(input, "facebook.page.settings"),
             }),
           ),
           ["setting", "value"],
@@ -6440,8 +6326,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
           object(
             await request(pagePath("/roles"), input.context, undefined, {
               fields: "id,name,tasks",
-              limit: String(pageLimit(input.limit, "facebook.page.roles")),
-              ...definedFields({ after: input.cursor }),
+              ...paging(input, "facebook.page.roles"),
             }),
           ),
           ["id", "name"],
@@ -6526,8 +6411,7 @@ export function facebook(options: FacebookOptions): SocialAdapter<FacebookNative
         return rowsWithLists(
           object(
             await request(pagePath("/subscribed_apps"), input.context, undefined, {
-              limit: String(pageLimit(input.limit, "facebook.webhooks.subscribed_apps")),
-              ...definedFields({ after: input.cursor }),
+              ...paging(input, "facebook.webhooks.subscribed_apps"),
             }),
           ),
           ["id", "name"],

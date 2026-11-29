@@ -7,7 +7,7 @@ import {
 } from "../cli-request.js";
 import type { AuthorizationPolicy } from "../core/adapter.js";
 import type { PublishCallOptions, SocialClient } from "../core/client.js";
-import { withPreflightParents } from "../core/client-support.js";
+import { fail, withPreflightParents } from "../core/client-support.js";
 import { createConcurrencyLimiter } from "../core/concurrency.js";
 import { SocialError, type SocialErrorCode } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
@@ -1319,10 +1319,7 @@ export function createSocialToolkit(
         const [decision] = await authorize("native", [account], run);
 
         if (decision !== "allowed")
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "native",
-            message: "The account is not authorized for native access",
+          fail("unauthorized", "native", "The account is not authorized for native access", {
             correlationId: run.correlationId,
           });
 

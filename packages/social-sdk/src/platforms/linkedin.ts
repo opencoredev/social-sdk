@@ -1,10 +1,12 @@
 import { remainingBudget, requestBudget } from "../transport/budget.js";
 import { definedFields } from "../core/fields.js";
 import { defineAdapter } from "../core/adapter.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode, type SocialErrorOptions } from "../core/errors.js";
 import type {
   AccountRecord,
   AdapterOperationContext,
+  CapabilityAvailability,
+  CapabilityDeclaration,
   CommentRef,
   ConnectedAccountRef,
   JsonObject,
@@ -49,6 +51,12 @@ import {
   type RawProviderResponse,
   type RawRequestConfig,
 } from "../core/raw-request.js";
+
+const socialError = (
+  code: SocialErrorCode,
+  operation: string,
+  details: Omit<SocialErrorOptions, "code" | "operation">,
+) => new SocialError({ code, operation, ...details });
 
 /** LinkedIn documents "100MB"; the decimal reading is the conservative local bound. */
 const linkedInDocumentMaxBytes = 100_000_000;
@@ -1186,9 +1194,7 @@ function confirmedWrite<T>(operation: string, message: string, decode: () => T):
   try {
     return decode();
   } catch (error) {
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation,
+    throw socialError("ambiguous_outcome", operation, {
       message: `${message} Reconcile before retrying.`,
       retryDisposition: { kind: "reconcile-first" },
       cause: error,
@@ -1204,15 +1210,14 @@ export function linkedin(
     !/^urn:li:(person|organization):[a-zA-Z0-9_-]+$/.test(options.auth.author) ||
     !/^20\d{2}(0[1-9]|1[0-2])$/.test(options.apiVersion)
   ) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
+    throw socialError("invalid_config", "createAdapter", {
       message:
         "Provide a LinkedIn access token, member/organization author URN and explicit YYYYMM API version.",
     });
   }
 
   const http = createHttp(options.fetch ? { fetch: options.fetch } : {});
+  const isOrg = options.auth.author.startsWith("urn:li:organization:");
 
   const rawConfig: RawRequestConfig<LinkedInRawHost> = {
     hosts: { api: "https://api.linkedin.com" },
@@ -1442,14 +1447,7 @@ export function linkedin(
     )
       return undefined;
 
-    return {
-      kind: "media",
-      version: 1,
-      backend: account.backend,
-      platform: "linkedin",
-      accountId: account.accountId,
-      mediaId,
-    };
+    return mediaRef(account, mediaId);
   };
 
   interface PublishSettings {
@@ -1568,9 +1566,7 @@ export function linkedin(
       ref.platform !== "linkedin" ||
       ref.accountId !== options.auth.author
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "linkedin",
+      throw socialError("unauthorized", "linkedin", {
         message: "Reference does not belong to this LinkedIn author authorization.",
       });
   };
@@ -1613,8 +1609,8 @@ export function linkedin(
         error.dispatched &&
         (error.kind !== "http" || (error.status ?? 0) >= 500);
 
-      throw new SocialError({
-        code: ambiguous
+      throw socialError(
+        ambiguous
           ? "ambiguous_outcome"
           : error.kind === "timeout"
             ? "timeout"
@@ -1629,15 +1625,17 @@ export function linkedin(
                     : error.status === 429
                       ? "rate_limited"
                       : "upstream_failure",
-        operation: path,
-        message: error.message,
-        upstreamStatus: error.status,
-        retryDisposition: ambiguous
-          ? { kind: "reconcile-first" }
-          : error.status === 429 && error.retryAfterMs !== undefined
-            ? { kind: "after-delay", delayMs: error.retryAfterMs }
-            : { kind: "never" },
-      });
+        path,
+        {
+          message: error.message,
+          upstreamStatus: error.status,
+          retryDisposition: ambiguous
+            ? { kind: "reconcile-first" }
+            : error.status === 429 && error.retryAfterMs !== undefined
+              ? { kind: "after-delay", delayMs: error.retryAfterMs }
+              : { kind: "never" },
+        },
+      );
     }
   }
 
@@ -1648,11 +1646,53 @@ export function linkedin(
     return args[3] ? { body: answer.body, headers: answer.headers } : answer.body;
   }
 
+  /** A public Posts API create; LinkedIn answers 201 with the post URN in x-restli-id. */
+  const createOrganicPost = (
+    account: ConnectedAccountRef,
+    text: string,
+    context: AdapterOperationContext,
+    extra: JsonObject,
+  ) =>
+    exchange(
+      "/rest/posts",
+      context,
+      {
+        author: account.accountId,
+        commentary: escapeCommentary(text),
+        visibility: "PUBLIC",
+        distribution: {
+          feedDistribution: "MAIN_FEED",
+          targetEntities: [],
+          thirdPartyDistributionChannels: [],
+        },
+        lifecycleState: "PUBLISHED",
+        isReshareDisabledByAuthor: false,
+        ...extra,
+      },
+      ["x-restli-id"],
+    );
+
+  const mediaRef = (account: ConnectedAccountRef, mediaId: string): MediaRef => ({
+    kind: "media",
+    version: 1,
+    backend: account.backend,
+    platform: "linkedin",
+    accountId: account.accountId,
+    mediaId,
+  });
+
+  const capability = (
+    operation: string,
+    availability: CapabilityAvailability,
+    details: Omit<CapabilityDeclaration, "operation" | "platform" | "availability"> = {},
+  ): CapabilityDeclaration => ({ platform: "linkedin", operation, availability, ...details });
+
+  const readObject = async (path: string, context: AdapterOperationContext) =>
+    object(await request(path, context));
+
   /** A dispatched write whose success answer cannot prove the change: reconcile before retrying. */
   function unconfirmed(operation: string, message: string): SocialError {
-    return new SocialError({
-      code: "ambiguous_outcome",
-      operation,
+    return socialError("ambiguous_outcome", operation, {
       message: `${message} Reconcile before retrying.`,
       retryDisposition: { kind: "reconcile-first" },
     });
@@ -1703,12 +1743,10 @@ export function linkedin(
   async function readPost(ref: PlatformPostRef, context: AdapterOperationContext) {
     authorize(ref, context);
 
-    const result = object(await request(`/rest/posts/${encodeURIComponent(ref.postId)}`, context));
+    const result = await readObject(`/rest/posts/${encodeURIComponent(ref.postId)}`, context);
 
     if (result["author"] !== ref.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "posts.read",
+      throw socialError("unauthorized", "posts.read", {
         message: "LinkedIn post belongs to a different author.",
       });
 
@@ -1718,12 +1756,10 @@ export function linkedin(
   async function readCommentablePost(ref: PlatformPostRef, context: AdapterOperationContext) {
     authorize(ref, context);
 
-    const result = object(await request(`/rest/posts/${encodeURIComponent(ref.postId)}`, context));
+    const result = await readObject(`/rest/posts/${encodeURIComponent(ref.postId)}`, context);
 
     if (result["id"] !== undefined && result["id"] !== ref.postId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "comments.write",
+      throw socialError("unauthorized", "comments.write", {
         message: "LinkedIn returned a different post than the declared parent.",
       });
 
@@ -1748,9 +1784,7 @@ export function linkedin(
       return await request(path, context);
     } catch (error) {
       if (error instanceof SocialError && error.code === "missing_permission")
-        throw new SocialError({
-          code: "missing_permission",
-          operation: "accounts.read",
+        throw socialError("missing_permission", "accounts.read", {
           message: `LinkedIn denied the account read. The token needs ${scopes}.`,
           upstreamStatus: error.upstreamStatus,
           retryDisposition: { kind: "never" },
@@ -1768,7 +1802,7 @@ export function linkedin(
       accountId: options.auth.author,
     };
 
-    if (options.auth.author.startsWith("urn:li:person:")) {
+    if (!isOrg) {
       const user = object(
         await accountRequest(
           "/v2/userinfo",
@@ -1780,9 +1814,7 @@ export function linkedin(
       const sub = optionalString(user["sub"]);
 
       if (sub === undefined || `urn:li:person:${sub}` !== options.auth.author)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "accounts.read",
+        throw socialError("unauthorized", "accounts.read", {
           message: "The authenticated LinkedIn member differs from the configured author URN.",
         });
 
@@ -1808,9 +1840,7 @@ export function linkedin(
     const returnedId = optionalNumber(organization["id"]);
 
     if (returnedId === undefined || String(returnedId) !== organizationId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
+      throw socialError("unauthorized", "accounts.read", {
         message: "LinkedIn returned a different organization than the configured author URN.",
       });
 
@@ -1839,9 +1869,7 @@ export function linkedin(
     const state = input.state ?? "APPROVED";
 
     if (!isOrganizationRole(role) || !isRoleState(state))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "accounts.read",
+      throw socialError("invalid_input", "accounts.read", {
         message: "Use a documented organization role and role state.",
       });
 
@@ -1856,18 +1884,14 @@ export function linkedin(
       count < 1 ||
       count > 100
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "accounts.read",
+      throw socialError("invalid_input", "accounts.read", {
         message: "LinkedIn requires a nonnegative offset and page size from 1 to 100.",
       });
 
     const memberUrn = options.auth.author;
 
     if (!memberUrn.startsWith("urn:li:person:"))
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
+      throw socialError("unauthorized", "accounts.read", {
         message:
           "LinkedIn administered organization lookup requires a member account authorization.",
       });
@@ -1931,9 +1955,7 @@ export function linkedin(
       !["image/jpeg", "image/png", "image/gif"].includes(mimeType) ||
       (source.kind !== "blob" && source.kind !== "stream")
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message: "Provide JPEG, PNG or GIF bytes as a Blob or replayable stream.",
       });
 
@@ -1947,9 +1969,7 @@ export function linkedin(
           value !== undefined && (!Number.isSafeInteger(value) || value <= 0 || value > maxBytes),
       )
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message: "LinkedIn image bytes must be nonempty and fit the SDK's local 20 MiB cap.",
       });
 
@@ -1964,9 +1984,7 @@ export function linkedin(
     const mediaId = string(initialized["image"]);
 
     if (!/^urn:li:image:[a-zA-Z0-9_-]+$/.test(mediaId))
-      throw new SocialError({
-        code: "media_error",
-        operation: "media.upload",
+      throw socialError("media_error", "media.upload", {
         message: "LinkedIn returned an invalid image identifier.",
       });
 
@@ -1986,57 +2004,45 @@ export function linkedin(
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
 
-      throw new SocialError({
-        code:
-          error.kind === "timeout"
-            ? "timeout"
-            : error.kind === "cancelled"
-              ? "cancelled"
-              : error.status === 429
-                ? "rate_limited"
-                : error.kind === "invalid-input"
-                  ? "invalid_input"
-                  : "media_error",
-        operation: "media.upload",
-        message: `LinkedIn image upload did not complete: ${error.message}`,
-        upstreamStatus: error.status,
-        retryDisposition:
-          error.status === 429 && error.retryAfterMs !== undefined
-            ? { kind: "after-delay", delayMs: error.retryAfterMs }
-            : { kind: "never" },
-      });
+      throw socialError(
+        error.kind === "timeout"
+          ? "timeout"
+          : error.kind === "cancelled"
+            ? "cancelled"
+            : error.status === 429
+              ? "rate_limited"
+              : error.kind === "invalid-input"
+                ? "invalid_input"
+                : "media_error",
+        "media.upload",
+        {
+          message: `LinkedIn image upload did not complete: ${error.message}`,
+          upstreamStatus: error.status,
+          retryDisposition:
+            error.status === 429 && error.retryAfterMs !== undefined
+              ? { kind: "after-delay", delayMs: error.retryAfterMs }
+              : { kind: "never" },
+        },
+      );
     }
 
-    return {
-      kind: "media",
-      version: 1,
-      backend: account.backend,
-      platform: "linkedin",
-      accountId: account.accountId,
-      mediaId,
-    };
+    return mediaRef(account, mediaId);
   }
 
   function videoPartError(error: HttpError, part: number): SocialError {
     if (error.kind === "cancelled")
-      return new SocialError({
-        code: "cancelled",
-        operation: "media.upload",
+      return socialError("cancelled", "media.upload", {
         message: `LinkedIn video part ${part} upload was cancelled. No post was created.`,
       });
 
     if (error.kind === "timeout")
-      return new SocialError({
-        code: "timeout",
-        operation: "media.upload",
+      return socialError("timeout", "media.upload", {
         message: `LinkedIn video part ${part} upload exceeded its elapsed budget. No post was created.`,
         retryDisposition: { kind: "never" },
       });
 
     if (error.status === 429)
-      return new SocialError({
-        code: "rate_limited",
-        operation: "media.upload",
+      return socialError("rate_limited", "media.upload", {
         message: `LinkedIn rate limited video part ${part}. No post was created.`,
         upstreamStatus: error.status,
         retryDisposition:
@@ -2045,9 +2051,7 @@ export function linkedin(
             : { kind: "after-delay", delayMs: error.retryAfterMs },
       });
 
-    return new SocialError({
-      code: "media_error",
-      operation: "media.upload",
+    return socialError("media_error", "media.upload", {
       message:
         error.status === 401
           ? `LinkedIn rejected video part ${part} because its upload URL expired. Start a new upload.`
@@ -2062,25 +2066,19 @@ export function linkedin(
     authorize(ref, context);
 
     if (!linkedInVideoUrn.test(ref.mediaId))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.read",
+      throw socialError("invalid_input", "media.read", {
         message: "Use the urn:li:video reference returned by media.upload.",
       });
 
-    const video = object(await request(`/rest/videos/${encodeURIComponent(ref.mediaId)}`, context));
+    const video = await readObject(`/rest/videos/${encodeURIComponent(ref.mediaId)}`, context);
 
     if (video["owner"] !== ref.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "media.read",
+      throw socialError("unauthorized", "media.read", {
         message: "LinkedIn video belongs to another author.",
       });
 
     if (video["id"] !== undefined && video["id"] !== ref.mediaId)
-      throw new SocialError({
-        code: "media_error",
-        operation: "media.read",
+      throw socialError("media_error", "media.read", {
         message: "LinkedIn returned the status of a different video.",
       });
 
@@ -2088,9 +2086,7 @@ export function linkedin(
   }
 
   function videoWaitCancelled(): SocialError {
-    return new SocialError({
-      code: "cancelled",
-      operation: "media.read",
+    return socialError("cancelled", "media.read", {
       message: "Waiting for the LinkedIn video was cancelled. No post was created.",
     });
   }
@@ -2156,18 +2152,19 @@ export function linkedin(
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
 
-      throw new SocialError({
-        code:
-          error.kind === "timeout"
-            ? "timeout"
-            : error.kind === "cancelled"
-              ? "cancelled"
-              : "media_error",
-        operation: "media.upload",
-        message: `LinkedIn did not accept the video ${kind}. Start a new upload; no post was created.`,
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "never" },
-      });
+      throw socialError(
+        error.kind === "timeout"
+          ? "timeout"
+          : error.kind === "cancelled"
+            ? "cancelled"
+            : "media_error",
+        "media.upload",
+        {
+          message: `LinkedIn did not accept the video ${kind}. Start a new upload; no post was created.`,
+          upstreamStatus: error.status,
+          retryDisposition: { kind: "never" },
+        },
+      );
     }
   }
 
@@ -2182,9 +2179,7 @@ export function linkedin(
     const source = media.source;
 
     if (media.mimeType !== "video/mp4" || source.kind !== "blob")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message: "Provide one MP4 video as a Blob with mimeType video/mp4.",
       });
 
@@ -2199,9 +2194,7 @@ export function linkedin(
           thumbnail.size > linkedInVideoExtraMaxBytes)) ||
       (captions !== undefined && (captions.size < 1 || captions.size > linkedInVideoExtraMaxBytes))
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message:
           "A LinkedIn video thumbnail must be a non-empty JPEG or PNG Blob, and captions a non-empty SRT Blob, each within the SDK's 20 MiB cap.",
       });
@@ -2212,9 +2205,7 @@ export function linkedin(
         extras.templateName?.trim() === "" ||
         extras.linkbackContext?.trim() === "")
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message:
           "templateName and linkbackContext need API version 202602 or later and non-blank values.",
       });
@@ -2226,9 +2217,7 @@ export function linkedin(
       blob.size < linkedInVideoMinBytes ||
       blob.size > linkedInVideoMaxBytes
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message:
           "LinkedIn feed video must be 75 KB to 500 MB, and byteSize must match the Blob size.",
       });
@@ -2239,9 +2228,7 @@ export function linkedin(
         media.durationSeconds < 3 ||
         media.durationSeconds > 1800)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message: "LinkedIn feed video must be 3 seconds to 30 minutes long.",
       });
 
@@ -2308,9 +2295,7 @@ export function linkedin(
         plan.length !== parts.length ||
         nextByte !== blob.size
       )
-        throw new SocialError({
-          code: "media_error",
-          operation: "media.upload",
+        throw socialError("media_error", "media.upload", {
           message:
             "LinkedIn returned an invalid video identifier or an upload plan that does not cover the file. No bytes were sent.",
           retryDisposition: { kind: "never" },
@@ -2346,9 +2331,7 @@ export function linkedin(
         const etag = result.etag?.trim().replace(/^"(.*)"$/, "$1");
 
         if (!etag)
-          throw new SocialError({
-            code: "media_error",
-            operation: "media.upload",
+          throw socialError("media_error", "media.upload", {
             message: `LinkedIn accepted video part ${index + 1} without an ETag. Start a new upload.`,
             retryDisposition: { kind: "never" },
           });
@@ -2390,20 +2373,11 @@ export function linkedin(
         finalizeUploadRequest: { video: mediaId, uploadToken, uploadedPartIds },
       });
 
-      return {
-        kind: "media",
-        version: 1,
-        backend: account.backend,
-        platform: "linkedin",
-        accountId: account.accountId,
-        mediaId,
-      };
+      return mediaRef(account, mediaId);
     } catch (error) {
       // Malformed upload responses fail before any post request, so no post exists.
       if (error instanceof HttpError)
-        throw new SocialError({
-          code: "media_error",
-          operation: "media.upload",
+        throw socialError("media_error", "media.upload", {
           message: "LinkedIn returned a malformed video upload response. No post was created.",
           retryDisposition: { kind: "never" },
         });
@@ -2426,9 +2400,7 @@ export function linkedin(
       !linkedInDocumentMimeTypes.includes(mimeType) ||
       (source.kind !== "blob" && source.kind !== "stream")
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message: "Provide PDF, PPT, PPTX, DOC or DOCX bytes as a Blob or replayable stream.",
       });
 
@@ -2437,9 +2409,7 @@ export function linkedin(
       (size !== undefined &&
         (!Number.isSafeInteger(size) || size <= 0 || size > linkedInDocumentMaxBytes))
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message:
           "LinkedIn documents must be non-empty and at most 100 MB, and byteSize must match the Blob size.",
       });
@@ -2455,9 +2425,7 @@ export function linkedin(
     const mediaId = string(initialized["document"]);
 
     if (!linkedInDocumentUrn.test(mediaId))
-      throw new SocialError({
-        code: "media_error",
-        operation: "media.upload",
+      throw socialError("media_error", "media.upload", {
         message: "LinkedIn returned an invalid document identifier.",
       });
 
@@ -2478,62 +2446,51 @@ export function linkedin(
       }));
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
-      throw new SocialError({
-        code:
-          error.kind === "timeout"
-            ? "timeout"
-            : error.kind === "cancelled"
-              ? "cancelled"
-              : error.kind === "invalid-input"
-                ? "invalid_input"
-                : "media_error",
-        operation: "media.upload",
-        message: `LinkedIn document upload for ${mediaId} did not complete: ${error.message}`,
-        upstreamStatus: error.status,
-        retryDisposition: { kind: "never" },
-      });
+      throw socialError(
+        error.kind === "timeout"
+          ? "timeout"
+          : error.kind === "cancelled"
+            ? "cancelled"
+            : error.kind === "invalid-input"
+              ? "invalid_input"
+              : "media_error",
+        "media.upload",
+        {
+          message: `LinkedIn document upload for ${mediaId} did not complete: ${error.message}`,
+          upstreamStatus: error.status,
+          retryDisposition: { kind: "never" },
+        },
+      );
     }
 
     // A stream without byteSize can end empty; LinkedIn cannot publish an empty document.
     if (transferred === 0)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
+      throw socialError("invalid_input", "media.upload", {
         message: `LinkedIn document upload for ${mediaId} sent no bytes. Provide a non-empty document.`,
         retryDisposition: { kind: "never" },
       });
 
-    return {
-      kind: "media",
-      version: 1,
-      backend: account.backend,
-      platform: "linkedin",
-      accountId: account.accountId,
-      mediaId,
-    };
+    return mediaRef(account, mediaId);
   }
 
   async function readDocument(ref: MediaRef, context: AdapterOperationContext, operation: string) {
     authorize(ref, context);
 
     if (!linkedInDocumentUrn.test(ref.mediaId))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "Use the urn:li:document reference returned by media.upload.",
       });
 
-    const document = object(
-      await request(`/rest/documents/${encodeURIComponent(ref.mediaId)}`, context),
+    const document = await readObject(
+      `/rest/documents/${encodeURIComponent(ref.mediaId)}`,
+      context,
     );
 
     if (
       document["owner"] !== ref.accountId ||
       (document["id"] !== undefined && document["id"] !== ref.mediaId)
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation,
+      throw socialError("unauthorized", operation, {
         message: "LinkedIn document belongs to another author.",
       });
 
@@ -2596,18 +2553,14 @@ export function linkedin(
     context: AdapterOperationContext,
   ): Promise<JsonObject> {
     if (media.source.kind !== "media-ref")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.publish",
+      throw socialError("invalid_input", "posts.publish", {
         message: "Upload the document first with media.upload.",
       });
 
     const document = await readDocument(media.source.ref, context, "posts.publish");
 
     if (document["status"] !== "AVAILABLE")
-      throw new SocialError({
-        code: "media_error",
-        operation: "posts.publish",
+      throw socialError("media_error", "posts.publish", {
         message:
           "Document is not AVAILABLE. Check its status with the native documentStatus helper, then publish again with a new idempotency key.",
       });
@@ -2628,7 +2581,7 @@ export function linkedin(
     let image: JsonObject | undefined;
 
     try {
-      image = object(await request(`/rest/images/${encodeURIComponent(mediaId)}`, context));
+      image = await readObject(`/rest/images/${encodeURIComponent(mediaId)}`, context);
     } catch (error) {
       if (
         !(error instanceof SocialError) ||
@@ -2639,16 +2592,12 @@ export function linkedin(
     }
 
     if (image?.["owner"] !== undefined && image["owner"] !== account.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "media.read",
+      throw socialError("unauthorized", "media.read", {
         message: "LinkedIn image belongs to a different author.",
       });
 
     if (image?.["status"] !== undefined && image["status"] !== "AVAILABLE")
-      throw new SocialError({
-        code: "media_error",
-        operation: "media.read",
+      throw socialError("media_error", "media.read", {
         message: "Image is not AVAILABLE. Check it with native imageStatus before using it.",
       });
   }
@@ -2753,9 +2702,7 @@ export function linkedin(
       count < 1 ||
       count > 100
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "LinkedIn requires a returned offset and page size from 1 to 100.",
       });
 
@@ -2813,9 +2760,7 @@ export function linkedin(
     operation: string,
   ): JsonObject[] | undefined => {
     if (!text.trim() || text.length > 1250)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "Provide a comment of 1 to 1,250 characters.",
       });
 
@@ -2830,9 +2775,7 @@ export function linkedin(
         mention.start + mention.length > text.length ||
         !linkedInMemberOrOrganization.test(mention.urn)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
+        throw socialError("invalid_input", operation, {
           message:
             "Comment mentions need non-overlapping start/length ranges inside the text and a person or organization URN.",
         });
@@ -2852,9 +2795,7 @@ export function linkedin(
 
   /** The `?actor=` query LinkedIn requires when an organization edits or deletes a comment. */
   const organizationActor = () =>
-    options.auth.author.startsWith("urn:li:organization:")
-      ? `?actor=${encodeURIComponent(options.auth.author)}`
-      : "";
+    isOrg ? `?actor=${encodeURIComponent(options.auth.author)}` : "";
 
   /** First value of a MultiLocaleString, preferring the flattened `localized{Field}` form. */
   const localizedText = (row: JsonObject, field: string, flattened: string) => {
@@ -2873,9 +2814,7 @@ export function linkedin(
     const id = string(row["id"]);
 
     if (!/^[a-zA-Z0-9_-]+$/.test(id))
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "profile.read",
+      throw socialError("upstream_failure", "profile.read", {
         message: "LinkedIn returned a profile without a valid person ID.",
       });
 
@@ -2917,9 +2856,7 @@ export function linkedin(
     }
 
     if (projection.length > 1000 || !/^\([A-Za-z0-9_~,()]+\)$/.test(projection) || depth !== 0)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "A projection is a parenthesized Rest.li field list, such as (id,firstName).",
       });
 
@@ -2976,9 +2913,7 @@ export function linkedin(
     const status = Object.entries(object(row["status"]))[0];
 
     if (actionType === undefined || status === undefined)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "organizations.authorizations.read",
+      throw socialError("upstream_failure", "organizations.authorizations.read", {
         message: "LinkedIn returned an organization authorization without an action or status.",
       });
 
@@ -3008,9 +2943,7 @@ export function linkedin(
     const key = locale ?? "en_US";
 
     if (!/^[a-z]{2}(?:_[A-Z]{2})?$/.test(key))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "events.write",
+      throw socialError("invalid_input", "events.write", {
         message: "An event locale is a key such as en_US.",
       });
 
@@ -3038,9 +2971,7 @@ export function linkedin(
 
   const eventAddress = (address: LinkedInEventAddress) => {
     if (address.country !== undefined && !/^[A-Z]{2}$/.test(address.country))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "events.write",
+      throw socialError("invalid_input", "events.write", {
         message: "Event address fields are strings and country is an ISO-3166 two-letter code.",
       });
 
@@ -3057,9 +2988,7 @@ export function linkedin(
   /** Wire `type` for a create (full type) or update (changed sub-fields of the same type). */
   const eventTypeWire = (type: LinkedInEventType | LinkedInEventTypeChanges, locale: string) => {
     if (!eventInstant(type.endsAt))
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "events.write",
+      throw socialError("invalid_input", "events.write", {
         message: "Event endsAt must be positive epoch milliseconds.",
       });
 
@@ -3077,9 +3006,7 @@ export function linkedin(
         };
       case "external":
         if (!eventHttpsUrl(type.url))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.write",
+          throw socialError("invalid_input", "events.write", {
             message: "An external event url must be HTTPS.",
           });
 
@@ -3088,9 +3015,7 @@ export function linkedin(
         };
       case "inPerson":
         if (!eventHttpsUrl(type.url))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.write",
+          throw socialError("invalid_input", "events.write", {
             message: "An in-person event url must be HTTPS.",
           });
 
@@ -3134,9 +3059,7 @@ export function linkedin(
     }
 
     if (Object.keys(fields).length === 0)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "events.write",
+      throw socialError("invalid_input", "events.write", {
         message: "An event type change needs at least one sub-field to update.",
       });
 
@@ -3147,9 +3070,7 @@ export function linkedin(
     const id = longId(row["id"]) ?? fallbackId;
 
     if (id === undefined)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "events.read",
+      throw socialError("upstream_failure", "events.read", {
         message: "LinkedIn returned an event without an ID.",
       });
 
@@ -3193,9 +3114,7 @@ export function linkedin(
     const id = linkedInEventUrn.exec(event)?.[1];
 
     if (id === undefined)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "events.read",
+      throw socialError("invalid_input", "events.read", {
         message: "Identify the event by its urn:li:event URN.",
       });
 
@@ -3273,9 +3192,7 @@ export function linkedin(
       ids.length > 100 ||
       !ids.every((id) => linkedInPostUrn.test(id) || linkedInCommentUrn.test(id))
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "Batch read 1 to 100 share, ugcPost or comment URNs.",
       });
 
@@ -3331,9 +3248,7 @@ export function linkedin(
     authorize(account, context);
 
     if (!account.accountId.startsWith("urn:li:person:"))
-      throw new SocialError({
-        code: "unsupported_capability",
-        operation,
+      throw socialError("unsupported_capability", operation, {
         message: "LinkedIn member analytics require a member account, not an organization account.",
       });
   };
@@ -3353,9 +3268,7 @@ export function linkedin(
   /** Rest.li record form, for example (start:(year:2024,month:5,day:4),end:(...)). */
   const dateRangeParam = (range: LinkedInDateRange, operation: string) => {
     if (!validDate(range.start) || !validDate(range.end) || (!range.start && !range.end))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "dateRange needs a start or end with integer year, month (1-12) and day (1-31).",
       });
 
@@ -3406,9 +3319,7 @@ export function linkedin(
       const count = optionalNumber(row["count"]);
 
       if (metric === undefined || count === undefined)
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "analytics.member.read",
+        throw socialError("upstream_failure", "analytics.member.read", {
           message: "LinkedIn returned a member analytics element without a metric and count.",
         });
 
@@ -3425,9 +3336,7 @@ export function linkedin(
   /** The memberCreator analytics `entity` parameter: (share:{urn}) or (ugc:{urn}). */
   const memberAnalyticsEntity = (postId: string, operation: string) => {
     if (!linkedInPostUrn.test(postId))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
+      throw socialError("invalid_input", operation, {
         message: "Member analytics need a urn:li:share or urn:li:ugcPost post.",
       });
 
@@ -3448,7 +3357,7 @@ export function linkedin(
         ? "q=me"
         : `q=dateRange&dateRange=${dateRangeParam(dateRange, "analytics.member.followers.read")}`;
 
-    const result = object(await request(`/rest/memberFollowersCount?${query}`, context));
+    const result = await readObject(`/rest/memberFollowersCount?${query}`, context);
 
     return array(result["elements"]).flatMap((value) => {
       const row = object(value);
@@ -3495,9 +3404,7 @@ export function linkedin(
           (range.start === undefined && range.end === undefined) ||
           (range.start !== undefined && range.end !== undefined && range.end <= range.start)))
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "notifications.read",
+      throw socialError("invalid_input", "notifications.read", {
         message:
           "Use documented notification actions, one action with an urn:li:activity sourcePost, and a timeRange of nonnegative epoch milliseconds with end after start.",
       });
@@ -3513,19 +3420,15 @@ export function linkedin(
     const sourcePost =
       input.sourcePost === undefined ? "" : `&sourcePost=${restliEncode(input.sourcePost)}`;
 
-    const result = object(
-      await request(
-        `/rest/organizationalEntityNotifications?q=criteria&actions=List(${actions.join(",")})&organizationalEntity=${encodeURIComponent(account.accountId)}${timeRange}${sourcePost}&start=${start}&count=${count}`,
-        context,
-      ),
+    const result = await readObject(
+      `/rest/organizationalEntityNotifications?q=criteria&actions=List(${actions.join(",")})&organizationalEntity=${encodeURIComponent(account.accountId)}${timeRange}${sourcePost}&start=${start}&count=${count}`,
+      context,
     );
 
     const rows = array(result["elements"]).map(object);
 
     if (rows.some((row) => row["organizationalEntity"] !== account.accountId))
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "notifications.read",
+      throw socialError("unauthorized", "notifications.read", {
         message: "LinkedIn returned a notification for another organization.",
       });
 
@@ -3553,9 +3456,7 @@ export function linkedin(
       !/^urn:li:developerApplication:\d+$/.test(developerApplication) ||
       !/^urn:li:person:[a-zA-Z0-9_-]+$/.test(member)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "webhooks.subscriptions.write",
+      throw socialError("invalid_input", "webhooks.subscriptions.write", {
         message:
           "Provide a urn:li:developerApplication URN and the administrator's urn:li:person URN.",
       });
@@ -3571,9 +3472,7 @@ export function linkedin(
     authorize(account, context);
 
     if (!account.accountId.startsWith("urn:li:organization:"))
-      throw new SocialError({
-        code: "unsupported_capability",
-        operation,
+      throw socialError("unsupported_capability", operation, {
         message: "This LinkedIn operation requires an organization account, not a member account.",
       });
   };
@@ -3592,16 +3491,12 @@ export function linkedin(
         interval.start !== undefined &&
         (!Number.isSafeInteger(interval.start) || interval.start < 0)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "analytics.organization.read",
+        throw socialError("invalid_input", "analytics.organization.read", {
           message: "Interval start must be a nonnegative epoch-millisecond integer.",
         });
 
       if (interval.end !== undefined && (!Number.isSafeInteger(interval.end) || interval.end < 0))
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "analytics.organization.read",
+        throw socialError("invalid_input", "analytics.organization.read", {
           message: "Interval end must be a nonnegative epoch-millisecond integer.",
         });
 
@@ -3610,16 +3505,12 @@ export function linkedin(
         interval.end !== undefined &&
         interval.end <= interval.start
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "analytics.organization.read",
+        throw socialError("invalid_input", "analytics.organization.read", {
           message: "Interval end must be after interval start.",
         });
 
       if (interval.start === undefined)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "analytics.organization.read",
+        throw socialError("invalid_input", "analytics.organization.read", {
           message: "Interval start is required for time-bound organization statistics.",
         });
 
@@ -3637,9 +3528,7 @@ export function linkedin(
             : ["DAY", "MONTH"]
         ).includes(interval.granularity)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "analytics.organization.read",
+        throw socialError("invalid_input", "analytics.organization.read", {
           message:
             "Follower intervals support DAY, WEEK or MONTH; page and share intervals support DAY or MONTH.",
         });
@@ -3843,141 +3732,66 @@ export function linkedin(
       runtime: ["node22", "node24", "bun"],
       capabilities: [
         rawRequestCapability("linkedin", "api.linkedin.com"),
-        {
-          platform: "linkedin",
-          operation: "posts.publish",
-          availability: "available" as const,
-          formats: [
-            "text" as const,
-            "image" as const,
-            "carousel" as const,
-            "video" as const,
-            "document" as const,
-          ],
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social"
-              : "w_member_social",
-          ],
-          // Mirrors prepareTarget: account-bound media references, at most 20 images per post.
-          constraints: { mediaSources: ["media-ref" as const], maxItems: 20 },
-          notes: options.auth.author.startsWith("urn:li:organization:")
+        capability("posts.publish", "available", {
+          formats: ["text", "image", "carousel", "video", "document"],
+          requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
+          constraints: { mediaSources: ["media-ref"], maxItems: 20 },
+          notes: isOrg
             ? "Explicit organization author with public visibility, optional targetEntities targeting, annotations and reshare control. Requires product approval and ADMINISTRATOR, CONTENT_ADMIN (ACL CONTENT_ADMINISTRATOR) or DIRECT_SPONSORED_CONTENT_POSTER role. Supports image, multi-image, video and document posts."
             : "Explicit member author with public or connections visibility, annotations and reshare control. Requires w_member_social from Share on LinkedIn; no organization role is needed. Supports image, multi-image, video and document posts.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.schedule",
-          availability: "unsupported-by-platform" as const,
+        }),
+        capability("posts.schedule", "unsupported-by-platform", {
           notes:
             "The Posts API accepts only lifecycleState PUBLISHED on creation and has no publish-time field.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.read",
-          availability: "available" as const,
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "r_organization_social"
-              : "r_member_social",
-          ],
+        }),
+        capability("posts.read", "available", {
+          requiredScopes: [isOrg ? "r_organization_social" : "r_member_social"],
           notes:
             "Member post reads require the closed r_member_social grant, unavailable to new apps. Publication permission does not grant read permission.",
-        },
-        {
-          platform: "linkedin",
-          operation: "accounts.read",
-          availability: "available" as const,
-          requiredScopes: options.auth.author.startsWith("urn:li:organization:")
-            ? ["rw_organization_admin"]
-            : ["openid", "profile"],
-          notes: options.auth.author.startsWith("urn:li:organization:")
+        }),
+        capability("accounts.read", "available", {
+          requiredScopes: isOrg ? ["rw_organization_admin"] : ["openid", "profile"],
+          notes: isOrg
             ? "Returns the configured organization only. Reads /rest/organizations/{id}, which LinkedIn restricts to members with an approved ADMINISTRATOR role."
             : "Returns the configured member only. Reads the OpenID Connect userinfo endpoint and checks that sub matches the author URN. Requires the Sign In with LinkedIn using OpenID Connect product.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.multi-image",
-          availability: "available" as const,
-          formats: ["carousel" as const],
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social"
-              : "w_member_social",
-          ],
+        }),
+        capability("posts.multi-image", "available", {
+          formats: ["carousel"],
+          requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "Publishes 2 to 20 registered images through posts.publish as organic MultiImage content. Every image must be owned by the author and AVAILABLE. Sponsored multi-image posts are not supported.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.video",
-          availability: "available" as const,
-          formats: ["video" as const],
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social"
-              : "w_member_social",
-          ],
+        }),
+        capability("posts.video", "available", {
+          formats: ["video"],
+          requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "Upload one MP4 Blob (75 KB to 500 MB, 3 seconds to 30 minutes) with media.upload, then publish the video URN once it is AVAILABLE. Check processing with native videoStatus (one read) or the opt-in native waitForVideo (bounded reads within the operation budget). Publishing reads the status once and never waits; a processing video fails with no post created. The attachment caption becomes the optional video title.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.document",
-          availability: "available" as const,
-          formats: ["document" as const],
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social"
-              : "w_member_social",
-          ],
+        }),
+        capability("posts.document", "available", {
+          formats: ["document"],
+          requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "One PDF, PPT, PPTX, DOC or DOCX file up to 100 MB and 300 pages, uploaded through the Documents API. LinkedIn enforces the page limit during processing. Requires a title and AVAILABLE status.",
-        },
-        { platform: "linkedin", operation: "polls.create", availability: "available" as const },
-        {
-          platform: "linkedin",
-          operation: "reactions.write",
-          availability: "available" as const,
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social_feed"
-              : "w_member_social_feed",
-          ],
-        },
-        { platform: "linkedin", operation: "reshares.write", availability: "available" as const },
-        { platform: "linkedin", operation: "posts.update", availability: "available" as const },
-        { platform: "linkedin", operation: "posts.delete", availability: "available" as const },
-        {
-          platform: "linkedin",
-          operation: "posts.removeFromPlatform",
-          availability: "available" as const,
-        },
-        {
-          platform: "linkedin",
-          operation: "comments.delete",
-          availability: "available" as const,
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social_feed"
-              : "w_member_social_feed",
-          ],
+        }),
+        capability("polls.create", "available"),
+        capability("reactions.write", "available", {
+          requiredScopes: [isOrg ? "w_organization_social_feed" : "w_member_social_feed"],
+        }),
+        capability("reshares.write", "available"),
+        capability("posts.update", "available"),
+        capability("posts.delete", "available"),
+        capability("posts.removeFromPlatform", "available"),
+        capability("comments.delete", "available", {
+          requiredScopes: [isOrg ? "w_organization_social_feed" : "w_member_social_feed"],
           notes:
             "Native deleteComment needs the post URN and the complete commentUrn. LinkedIn does not document which comments an actor may delete; expect only the configured author's own comments to succeed.",
-        },
-        {
-          platform: "linkedin",
-          operation: "media.video",
-          availability: "available" as const,
-          formats: ["video" as const],
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "w_organization_social"
-              : "w_member_social",
-          ],
+        }),
+        capability("media.video", "available", {
+          formats: ["video"],
+          requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "Native uploadVideo uploads an MP4 like media.upload, plus an English SRT captions file and templateName/linkbackContext attribution (API version 202602+). A JPEG or PNG media.thumbnail Blob becomes the custom thumbnail on both paths.",
-        },
+        }),
         ...(
           [
             [
@@ -3989,27 +3803,17 @@ export function linkedin(
               "Native listOrganizationNotificationSubscriptions lists the authenticated member's subscriptions for the configured organization.",
             ],
           ] as const
-        ).map(([operation, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: options.auth.author.startsWith("urn:li:organization:")
-            ? ("approval-dependent" as const)
-            : ("account-ineligible" as const),
-          requiredScopes: ["rw_organization_admin"],
-          notes: `${notes} Needs an approved webhook use case, a validated webhook and an ADMINISTRATOR role; the subscription ends with that member's grant or role.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "posts.read.batch",
-          availability: "available" as const,
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "r_organization_social"
-              : "r_member_social",
-          ],
+        ).map(([operation, notes]) =>
+          capability(operation, isOrg ? "approval-dependent" : "account-ineligible", {
+            requiredScopes: ["rw_organization_admin"],
+            notes: `${notes} Needs an approved webhook use case, a validated webhook and an ADMINISTRATOR role; the subscription ends with that member's grant or role.`,
+          }),
+        ),
+        capability("posts.read.batch", "available", {
+          requiredScopes: [isOrg ? "r_organization_social" : "r_member_social"],
           notes:
             "Native getPosts sends BATCH_GET for up to 100 of the author's posts; native getPost reads one with viewContext READER or AUTHOR. LinkedIn does not allow BATCH_GET in the Development tier.",
-        },
+        }),
         ...(
           [
             [
@@ -4048,104 +3852,61 @@ export function linkedin(
               "Native editComment replaces message text and mention attributes.",
             ],
           ] as const
-        ).map(([operation, access, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "available" as const,
-          requiredScopes: [
-            `${access}_${options.auth.author.startsWith("urn:li:organization:") ? "organization" : "member"}_social_feed`,
-          ],
-          notes:
-            access === "r"
-              ? `${notes} LinkedIn restricts member r_member_social_feed to select developers.`
-              : notes,
-        })),
-        {
-          platform: "linkedin",
-          operation: "analytics.organization.read",
-          availability: options.auth.author.startsWith("urn:li:organization:")
-            ? ("available" as const)
-            : ("account-ineligible" as const),
+        ).map(([operation, access, notes]) =>
+          capability(operation, "available", {
+            requiredScopes: [`${access}_${isOrg ? "organization" : "member"}_social_feed`],
+            notes:
+              access === "r"
+                ? `${notes} LinkedIn restricts member r_member_social_feed to select developers.`
+                : notes,
+          }),
+        ),
+        capability("analytics.organization.read", isOrg ? "available" : "account-ineligible", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Requires the Community Management API product and organization administrator access. Member accounts are not eligible.",
-        },
-        {
-          platform: "linkedin",
-          operation: "articles.create",
-          availability: "available" as const,
+        }),
+        capability("articles.create", "available", {
           notes:
             "Publishes an article-link post through the Posts API. LinkedIn does not scrape article URLs; title and description are required by this adapter. The LinkedIn articleThumbnail option sends an uploaded image URN as the thumbnail.",
-        },
-        {
-          platform: "linkedin",
-          operation: "profile.update",
-          availability: "not-implemented-by-adapter" as const,
+        }),
+        capability("profile.update", "not-implemented-by-adapter", {
           notes:
             "Member profile writes use the Profile Edit API, which LinkedIn restricts to approved developers. This adapter does not implement it.",
-        },
-        {
-          platform: "linkedin",
-          operation: "messages.write",
-          availability: "not-implemented-by-adapter" as const,
+        }),
+        capability("messages.write", "not-implemented-by-adapter", {
           notes:
             "LinkedIn has a restricted partner Messages API. This adapter implements no message send method.",
-        },
-        {
-          platform: "linkedin",
-          operation: "webhooks.verify",
-          availability: "approval-dependent" as const,
+        }),
+        capability("webhooks.verify", "approval-dependent", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "LinkedIn enables webhooks only for apps with an approved webhook use case. Organization social action notifications also need the Community Management API and an organization administrator. Verifies X-LI-Signature (HMAC-SHA256 over hmacsha256= plus the raw body) with the app client secret; answer the GET validation with answerLinkedInWebhookChallenge.",
-        },
-        {
-          platform: "linkedin",
-          operation: "notifications.read",
-          availability: options.auth.author.startsWith("urn:li:organization:")
-            ? ("available" as const)
-            : ("account-ineligible" as const),
+        }),
+        capability("notifications.read", isOrg ? "available" : "account-ineligible", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Organization social-action notifications from the last 60 days, pulled with offset paging; native listOrganizationNotifications adds action, sourcePost and timeRange filters. Requires the Community Management API product and organization administrator access. LinkedIn has no member notification API.",
-        },
-        {
-          platform: "linkedin",
-          operation: "notifications.seen",
-          availability: "unsupported-by-platform" as const,
+        }),
+        capability("notifications.seen", "unsupported-by-platform", {
           notes: "LinkedIn does not expose a seen or read state for notifications.",
-        },
-        {
-          platform: "linkedin",
-          operation: "analytics.account.read",
-          availability: "available" as const,
-          requiredScopes: options.auth.author.startsWith("urn:li:organization:")
-            ? ["rw_organization_admin"]
-            : ["r_member_profileAnalytics"],
-          notes: options.auth.author.startsWith("urn:li:organization:")
+        }),
+        capability("analytics.account.read", "available", {
+          requiredScopes: isOrg ? ["rw_organization_admin"] : ["r_member_profileAnalytics"],
+          notes: isOrg
             ? "Total followers for the configured organization from networkSizes with COMPANY_FOLLOWED_BY_MEMBER. The provider documents this count for any organization; SDK author binding still applies."
             : "Lifetime follower count for the configured member from memberFollowersCount (q=me). Requires the Community Management r_member_profileAnalytics scope.",
-        },
-        {
-          platform: "linkedin",
-          operation: "analytics.member.posts.read",
-          availability: options.auth.author.startsWith("urn:li:person:")
-            ? ("available" as const)
-            : ("account-ineligible" as const),
+        }),
+        capability("analytics.member.posts.read", isOrg ? "account-ineligible" : "available", {
           requiredScopes: ["r_member_postAnalytics"],
           notes:
             "Native getMemberPostAnalytics (memberCreatorPostAnalytics) and getMemberVideoAnalytics (memberCreatorVideoAnalytics) for the configured member. Organization accounts are not eligible.",
-        },
-        {
-          platform: "linkedin",
-          operation: "analytics.member.followers.read",
-          availability: options.auth.author.startsWith("urn:li:person:")
-            ? ("available" as const)
-            : ("account-ineligible" as const),
+        }),
+        capability("analytics.member.followers.read", isOrg ? "account-ineligible" : "available", {
           requiredScopes: ["r_member_profileAnalytics"],
           notes:
             "Native getMemberFollowerCount reads memberFollowersCount, lifetime or daily within a dateRange.",
-        },
+        }),
         ...(
           [
             [
@@ -4161,23 +3922,17 @@ export function linkedin(
               "Native listOrganizationRoles uses the organizationAcls organization finder for the configured organization.",
             ],
           ] as const
-        ).map(([operation, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: options.auth.author.startsWith("urn:li:organization:")
-            ? ("available" as const)
-            : ("account-ineligible" as const),
-          requiredScopes: ["rw_organization_admin"],
-          notes: `${notes} Requires an ADMINISTRATOR role.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "organizations.read",
-          availability: "available" as const,
+        ).map(([operation, notes]) =>
+          capability(operation, isOrg ? "available" : "account-ineligible", {
+            requiredScopes: ["rw_organization_admin"],
+            notes: `${notes} Requires an ADMINISTRATOR role.`,
+          }),
+        ),
+        capability("organizations.read", "available", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Native lookupOrganizations (organizationsLookup), findOrganizationByVanityName (q=vanityName) and listOrganizationBrands (q=parentOrganization). Lookups return non-admin fields; brand discovery returns only brands the member administers.",
-        },
+        }),
         ...(
           [
             [
@@ -4191,23 +3946,17 @@ export function linkedin(
               "Native getReaction reads one reaction by (actor, entity) and returns undefined on 404; getReactions batch gets up to 100 keys.",
             ],
           ] as const
-        ).map(([operation, access, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "available" as const,
-          requiredScopes: [
-            `${access}_${options.auth.author.startsWith("urn:li:organization:") ? "organization" : "member"}_social_feed`,
-          ],
-          notes: `${notes} LinkedIn restricts member r_member_social_feed to select developers.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "media.read.batch",
-          availability: "available" as const,
-          formats: ["image" as const, "video" as const, "document" as const],
+        ).map(([operation, access, notes]) =>
+          capability(operation, "available", {
+            requiredScopes: [`${access}_${isOrg ? "organization" : "member"}_social_feed`],
+            notes: `${notes} LinkedIn restricts member r_member_social_feed to select developers.`,
+          }),
+        ),
+        capability("media.read.batch", "available", {
+          formats: ["image", "video", "document"],
           notes:
             "Native mediaStatuses reads up to 100 of the author's images, videos and documents with one images?ids=List, videos?ids=List or documents?ids=List request per type. Scopes match media.read.",
-        },
+        }),
         ...(
           [
             [
@@ -4221,112 +3970,69 @@ export function linkedin(
               "Native getEvent and listEvents (q=eventsByOrganizer with excludeCancelled, timeBasedFilter, entryCriteria and sortOrder). Events are readable only after they are posted.",
             ],
           ] as const
-        ).map(([operation, scope, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "approval-dependent" as const,
-          requiredScopes: [scope],
-          notes: `${notes} LinkedIn grants the Events API separately from the Marketing API program; organization organizers need an ADMINISTRATOR or CONTENT_ADMINISTRATOR role.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "analytics.video.read",
-          availability: options.auth.author.startsWith("urn:li:organization:")
-            ? ("available" as const)
-            : ("account-ineligible" as const),
+        ).map(([operation, scope, notes]) =>
+          capability(operation, "approval-dependent", {
+            requiredScopes: [scope],
+            notes: `${notes} LinkedIn grants the Events API separately from the Marketing API program; organization organizers need an ADMINISTRATOR or CONTENT_ADMINISTRATOR role.`,
+          }),
+        ),
+        capability("analytics.video.read", isOrg ? "available" : "account-ineligible", {
           requiredScopes: ["r_organization_social"],
           notes:
             "Native getOrganizationVideoAnalytics reads videoAnalytics (VIDEO_VIEW, VIEWER, TIME_WATCHED, TIME_WATCHED_FOR_VIDEO_VIEWS) for one ugcPost video with DAY, WEEK or ALL aggregation and an optional timeRange. Member accounts use getMemberVideoAnalytics.",
-        },
-        {
-          platform: "linkedin",
-          operation: "organizations.authorizations.read",
-          availability: "available" as const,
+        }),
+        capability("organizations.authorizations.read", "available", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Native getOrganizationAuthorization, getOrganizationAuthorizations (BATCH_GET) and findOrganizationAuthorizations (bq=authorizationActionsAndImpersonator) ask LinkedIn whether a member may take an action, such as ORGANIC_SHARE_CREATE or UPDATE_ANALYTICS_READ, for an organization.",
-        },
-        {
-          platform: "linkedin",
-          operation: "profile.read",
-          availability: "approval-dependent" as const,
+        }),
+        capability("profile.read", "approval-dependent", {
           requiredScopes: ["r_liteprofile"],
           notes:
             "Native getProfile (GET /v2/me, member authors only) and getPeople (GET /v2/people/(id:...) or /v2/people?ids=List(...), up to 50) with optional projections. LinkedIn restricts the Profile API to approved developers; r_basicprofile adds headline and vanityName. Store other members' profile data only as LinkedIn's terms allow.",
-        },
-        {
-          platform: "linkedin",
-          operation: "mentions.resolve",
-          availability: options.auth.author.startsWith("urn:li:organization:")
-            ? ("approval-dependent" as const)
-            : ("account-ineligible" as const),
+        }),
+        capability("mentions.resolve", isOrg ? "approval-dependent" : "account-ineligible", {
           requiredScopes: ["r_organization_followers"],
           notes:
             "Native resolveMemberVanityUrl maps a follower's profile URL to a person URN with vanityUrl q=vanityUrlAsOrganization. LinkedIn restricts the People Typeahead endpoints to select developers; keyword search (peopleTypeahead) is not implemented.",
-        },
+        }),
         ...["analytics.followers.read", "analytics.page.read", "analytics.shares.read"].map(
-          (operation) => ({
-            platform: "linkedin" as const,
-            operation,
-            availability: options.auth.author.startsWith("urn:li:organization:")
-              ? ("available" as const)
-              : ("account-ineligible" as const),
-            requiredScopes: ["rw_organization_admin"],
-            notes:
-              "Community Management API product and organization administrator access are required. Member accounts are not eligible.",
-          }),
+          (operation) =>
+            capability(operation, isOrg ? "available" : "account-ineligible", {
+              requiredScopes: ["rw_organization_admin"],
+              notes:
+                "Community Management API product and organization administrator access are required. Member accounts are not eligible.",
+            }),
         ),
-        {
-          platform: "linkedin",
-          operation: "posts.list",
-          availability: "available" as const,
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "r_organization_social"
-              : "r_member_social",
-          ],
+        capability("posts.list", "available", {
+          requiredScopes: [isOrg ? "r_organization_social" : "r_member_social"],
           notes: "Author-feed pagination uses the returned offset cursor.",
-        },
-        {
-          platform: "linkedin",
-          operation: "media.upload",
-          availability: "available" as const,
-          formats: ["image" as const, "video" as const, "document" as const],
-        },
-        {
-          platform: "linkedin",
-          operation: "media.read",
-          availability: "available" as const,
-          formats: ["image" as const, "video" as const, "document" as const],
+        }),
+        capability("media.upload", "available", { formats: ["image", "video", "document"] }),
+        capability("media.read", "available", {
+          formats: ["image", "video", "document"],
           notes:
             "Reads the configured author's uploaded media status through native helpers. Scopes vary by API and cannot be expressed as one required-scopes list. Videos: w_member_social or w_organization_social for the configured author (ads permissions are also documented). Images: rw_ads, w_organization_social, or w_power_creators; w_member_social alone cannot GET versioned images. Documents: the API lists w_member_social, r_member_social, w_organization_social, r_organization_social, rw_ads, and r_ads, without a GET-specific scope mapping. Provider ownership and organization role checks still apply.",
-        },
-        ...["comments.read", "comments.write", "analytics.read"].map((operation) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "available" as const,
-          requiredScopes: [
-            options.auth.author.startsWith("urn:li:organization:")
-              ? operation === "comments.write"
-                ? "w_organization_social_feed"
-                : "r_organization_social_feed"
-              : operation === "comments.write"
-                ? "w_member_social_feed"
-                : "r_member_social_feed",
-            options.auth.author.startsWith("urn:li:organization:")
-              ? "r_organization_social"
-              : "r_member_social",
-            ...(operation === "comments.write"
-              ? [
-                  options.auth.author.startsWith("urn:li:organization:")
-                    ? "r_organization_social_feed"
-                    : "r_member_social_feed",
-                ]
-              : []),
-          ],
-          notes:
-            "Community Management product permissions and author post read access required. Member r_member_social is a closed grant unavailable to new apps. Analytics contains returned social-action counts only.",
-        })),
+        }),
+        ...["comments.read", "comments.write", "analytics.read"].map((operation) =>
+          capability(operation, "available", {
+            requiredScopes: [
+              isOrg
+                ? operation === "comments.write"
+                  ? "w_organization_social_feed"
+                  : "r_organization_social_feed"
+                : operation === "comments.write"
+                  ? "w_member_social_feed"
+                  : "r_member_social_feed",
+              isOrg ? "r_organization_social" : "r_member_social",
+              ...(operation === "comments.write"
+                ? [isOrg ? "r_organization_social_feed" : "r_member_social_feed"]
+                : []),
+            ],
+            notes:
+              "Community Management product permissions and author post read access required. Member r_member_social is a closed grant unavailable to new apps. Analytics contains returned social-action counts only.",
+          }),
+        ),
       ],
     },
     accounts: {
@@ -4471,11 +4177,9 @@ export function linkedin(
           let image: JsonObject | undefined;
 
           try {
-            image = object(
-              await request(
-                `/rest/${video ? "videos" : "images"}/${encodeURIComponent(item.source.ref.mediaId)}`,
-                context,
-              ),
+            image = await readObject(
+              `/rest/${video ? "videos" : "images"}/${encodeURIComponent(item.source.ref.mediaId)}`,
+              context,
             );
           } catch (error) {
             // Only image reads keep the member-token 403 exception. A video must prove AVAILABLE.
@@ -4483,29 +4187,23 @@ export function linkedin(
               video ||
               !(error instanceof SocialError) ||
               error.code !== "missing_permission" ||
-              !options.auth.author.startsWith("urn:li:person:")
+              isOrg
             )
               throw error;
           }
 
           if (image?.["owner"] !== undefined && image["owner"] !== target.account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "posts.publish",
+            throw socialError("unauthorized", "posts.publish", {
               message: `LinkedIn ${video ? "video" : "image"} belongs to a different author.`,
             });
 
           if (image?.["id"] !== undefined && image["id"] !== item.source.ref.mediaId)
-            throw new SocialError({
-              code: "media_error",
-              operation: "posts.publish",
+            throw socialError("media_error", "posts.publish", {
               message: `LinkedIn returned a different ${video ? "video" : "image"} than the one attached. No post was created.`,
             });
 
           if (video && image?.["status"] === "PROCESSING_FAILED")
-            throw new SocialError({
-              code: "media_error",
-              operation: "posts.publish",
+            throw socialError("media_error", "posts.publish", {
               message:
                 "LinkedIn could not process this video. Upload it again; no post was created.",
               retryDisposition: { kind: "never" },
@@ -4516,9 +4214,7 @@ export function linkedin(
             (image?.["status"] === "PROCESSING" || image?.["status"] === "WAITING_UPLOAD")
           )
             // No post exists yet, so publishing again later is safe. The SDK does not retry.
-            throw new SocialError({
-              code: "media_error",
-              operation: "posts.publish",
+            throw socialError("media_error", "posts.publish", {
               message:
                 "Video is still processing; no post was created. Wait with native waitForVideo or check videoStatus, then publish again with a new idempotency key.",
               retryDisposition: { kind: "after-delay", delayMs: linkedInVideoRetryDelayMs },
@@ -4529,9 +4225,7 @@ export function linkedin(
               ? image?.["status"] !== "AVAILABLE"
               : image?.["status"] !== undefined && image["status"] !== "AVAILABLE"
           )
-            throw new SocialError({
-              code: "media_error",
-              operation: "posts.publish",
+            throw socialError("media_error", "posts.publish", {
               message: video
                 ? "Video is not AVAILABLE. Check it with native videoStatus before publishing."
                 : "Image is not AVAILABLE. Check its status explicitly before publishing.",
@@ -4557,9 +4251,7 @@ export function linkedin(
         const rendered = renderCommentary(target.content.text ?? "", settings.annotations);
 
         if (issues[0] !== undefined || rendered.kind === "error")
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.publish",
+          throw socialError("invalid_input", "posts.publish", {
             message: issues[0]?.[1] ?? (rendered.kind === "error" ? rendered.message : ""),
           });
 
@@ -4656,25 +4348,19 @@ export function linkedin(
           count < 1 ||
           count > 100
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
+          throw socialError("invalid_input", "posts.read", {
             message: "LinkedIn requires a nonnegative offset and page size from 1 to 100.",
           });
 
-        const result = object(
-          await request(
-            `/rest/posts?q=author&author=${encodeURIComponent(options.auth.author)}&start=${start}&count=${count}&sortBy=LAST_MODIFIED`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/posts?q=author&author=${encodeURIComponent(options.auth.author)}&start=${start}&count=${count}&sortBy=LAST_MODIFIED`,
+          context,
         );
 
         const rows = array(result["elements"]).map(object);
 
         if (rows.some((row) => row["author"] !== options.auth.author))
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "posts.read",
+          throw socialError("unauthorized", "posts.read", {
             message: "LinkedIn returned a post from another author.",
           });
 
@@ -4719,9 +4405,7 @@ export function linkedin(
       ) {
         // Cursors are decimal offsets this adapter returned; reject "", "1e2", "0x10", and padding.
         if (input.cursor !== undefined && !/^(?:0|[1-9][0-9]{0,8})$/.test(input.cursor))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
+          throw socialError("invalid_input", "comments.read", {
             message: "Use a LinkedIn comment cursor returned by a previous page.",
           });
 
@@ -4738,9 +4422,7 @@ export function linkedin(
           count < 1 ||
           count > 100
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
+          throw socialError("invalid_input", "comments.read", {
             message:
               "LinkedIn comment pagination requires a returned offset and a page size from 1 to 100.",
           });
@@ -4748,11 +4430,9 @@ export function linkedin(
         let result: JsonObject;
 
         try {
-          result = object(
-            await request(
-              `/rest/socialActions/${encodeURIComponent(ref.postId)}/comments?start=${start}&count=${count}`,
-              context,
-            ),
+          result = await readObject(
+            `/rest/socialActions/${encodeURIComponent(ref.postId)}/comments?start=${start}&count=${count}`,
+            context,
           );
         } catch (error) {
           // A collection 404 can also follow post deletion; verify it is still readable.
@@ -4789,9 +4469,7 @@ export function linkedin(
         context: AdapterOperationContext,
       ): Promise<CommentRef> {
         if (!content.text.trim() || content.text.length > 1250)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.write",
+          throw socialError("invalid_input", "comments.write", {
             message: "Provide a comment of 1 to 1,250 characters.",
           });
 
@@ -4802,32 +4480,24 @@ export function linkedin(
         );
 
         if (!match)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.write",
+          throw socialError("invalid_input", "comments.write", {
             message: "Use the complete commentUrn returned by LinkedIn comment reads.",
           });
 
-        const parent = object(
-          await request(
-            `/rest/socialActions/${encodeURIComponent(ref.postId)}/comments/${match[2]}`,
-            context,
-          ),
+        const parent = await readObject(
+          `/rest/socialActions/${encodeURIComponent(ref.postId)}/comments/${match[2]}`,
+          context,
         );
 
         if (parent["commentUrn"] !== ref.commentId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "comments.write",
+          throw socialError("unauthorized", "comments.write", {
             message: "Comment does not belong to the supplied post.",
           });
 
         const parentObject = optionalString(parent["object"]);
 
         if (parentObject !== undefined && parentObject !== ref.postId && parentObject !== match[1])
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "comments.write",
+          throw socialError("unauthorized", "comments.write", {
             message: "Comment parent object does not match the supplied post.",
           });
 
@@ -4868,9 +4538,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!account.accountId.startsWith("urn:li:organization:"))
-          throw new SocialError({
-            code: "unsupported_capability",
-            operation: "notifications.read",
+          throw socialError("unsupported_capability", "notifications.read", {
             message:
               "LinkedIn notifications are available for organization accounts only, not member accounts.",
           });
@@ -4883,9 +4551,7 @@ export function linkedin(
         context: AdapterOperationContext,
       ): Promise<void> {
         authorize(account, context);
-        throw new SocialError({
-          code: "unsupported_capability",
-          operation: "notifications.seen",
+        throw socialError("unsupported_capability", "notifications.seen", {
           message: "LinkedIn does not expose a seen state for organization notifications.",
         });
       },
@@ -4897,7 +4563,7 @@ export function linkedin(
       ): Promise<readonly MetricValue[]> {
         authorize(account, context);
 
-        if (options.auth.author.startsWith("urn:li:person:")) {
+        if (!isOrg) {
           const lifetime = (await memberFollowerCounts(undefined, context))[0];
 
           return lifetime === undefined
@@ -4915,11 +4581,9 @@ export function linkedin(
               ]);
         }
 
-        const response = object(
-          await request(
-            `/rest/networkSizes/${encodeURIComponent(options.auth.author)}?edgeType=COMPANY_FOLLOWED_BY_MEMBER`,
-            context,
-          ),
+        const response = await readObject(
+          `/rest/networkSizes/${encodeURIComponent(options.auth.author)}?edgeType=COMPANY_FOLLOWED_BY_MEMBER`,
+          context,
         );
 
         const value = optionalNumber(response["firstDegreeSize"]);
@@ -4944,14 +4608,13 @@ export function linkedin(
       ): Promise<readonly MetricValue[]> {
         await readPost(ref, context);
 
-        const result = object(
-          await request(`/rest/socialActions/${encodeURIComponent(ref.postId)}`, context),
+        const result = await readObject(
+          `/rest/socialActions/${encodeURIComponent(ref.postId)}`,
+          context,
         );
 
         if (result["target"] !== undefined && result["target"] !== ref.postId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "analytics.read",
+          throw socialError("unauthorized", "analytics.read", {
             message: "LinkedIn returned social actions for a different post.",
           });
 
@@ -4995,9 +4658,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!account.accountId.startsWith("urn:li:person:"))
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "accounts.read",
+          throw socialError("unauthorized", "accounts.read", {
             message:
               "LinkedIn administered organization lookup requires a member account reference.",
           });
@@ -5010,14 +4671,10 @@ export function linkedin(
       async imageStatus(ref: MediaRef, context: AdapterOperationContext) {
         authorize(ref, context);
 
-        const image = object(
-          await request(`/rest/images/${encodeURIComponent(ref.mediaId)}`, context),
-        );
+        const image = await readObject(`/rest/images/${encodeURIComponent(ref.mediaId)}`, context);
 
         if (image["owner"] !== ref.accountId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "media.read",
+          throw socialError("unauthorized", "media.read", {
             message: "LinkedIn image belongs to another author.",
           });
 
@@ -5026,9 +4683,7 @@ export function linkedin(
       videoStatus: readVideoStatus,
       async uploadVideo({ account, media, context, captions, templateName, linkbackContext }) {
         if (media.kind !== "video")
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "media.upload",
+          throw socialError("invalid_input", "media.upload", {
             message: "native uploadVideo takes a video attachment.",
           });
 
@@ -5055,9 +4710,7 @@ export function linkedin(
           maxChecks < 1 ||
           maxChecks > linkedInVideoWaitLimits.maxChecks
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "media.read",
+          throw socialError("invalid_input", "media.read", {
             message:
               "waitForVideo takes an integer intervalMs from 1,000 to 60,000 and maxChecks from 1 to 60.",
           });
@@ -5094,9 +4747,7 @@ export function linkedin(
         const refs = [...new Map(media.map((ref) => [ref.mediaId, ref])).values()];
 
         if (refs.length === 0 || refs.length > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "media.read",
+          throw socialError("invalid_input", "media.read", {
             message: "Read the status of 1 to 100 uploaded media references.",
           });
 
@@ -5107,9 +4758,7 @@ export function linkedin(
         const documents = refs.filter((ref) => linkedInDocumentUrn.test(ref.mediaId));
 
         if (images.length + videos.length + documents.length !== refs.length)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "media.read",
+          throw socialError("invalid_input", "media.read", {
             message:
               "Use urn:li:image, urn:li:video or urn:li:document references from media.upload.",
           });
@@ -5131,7 +4780,7 @@ export function linkedin(
           if (group.length === 0) continue;
 
           const batch = batchRows(
-            object(await request(path, context)),
+            await readObject(path, context),
             group.map((ref) => ref.mediaId),
           );
 
@@ -5139,9 +4788,7 @@ export function linkedin(
 
           for (const [mediaId, row] of batch.rows) {
             if (row["owner"] !== account.accountId || (row["id"] ?? mediaId) !== mediaId)
-              throw new SocialError({
-                code: "unauthorized",
-                operation: "media.read",
+              throw socialError("unauthorized", "media.read", {
                 message: "LinkedIn returned media that belongs to another author.",
               });
 
@@ -5162,9 +4809,7 @@ export function linkedin(
       async registerVideo({ account, context }) {
         authorize(account, context);
 
-        throw new SocialError({
-          code: "unsupported_capability",
-          operation: "posts.video",
+        throw socialError("unsupported_capability", "posts.video", {
           message:
             "registerVideo is deprecated. Upload the video with media.upload and check it with videoStatus.",
         });
@@ -5189,37 +4834,20 @@ export function linkedin(
           pollOptions.some((option) => !option.trim() || option.length > 30) ||
           !["ONE_DAY", "THREE_DAYS", "SEVEN_DAYS", "FOURTEEN_DAYS"].includes(duration)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "polls.create",
+          throw socialError("invalid_input", "polls.create", {
             message:
               "A LinkedIn poll needs a question of 1 to 140 characters, 2 to 4 options of 1 to 30 characters, a documented duration, and commentary of at most 3,000 characters.",
           });
 
-        const answer = await exchange(
-          "/rest/posts",
-          context,
-          {
-            author: account.accountId,
-            commentary: escapeCommentary(text),
-            visibility: "PUBLIC",
-            distribution: {
-              feedDistribution: "MAIN_FEED",
-              targetEntities: [],
-              thirdPartyDistributionChannels: [],
-            },
-            lifecycleState: "PUBLISHED",
-            isReshareDisabledByAuthor: false,
-            content: {
-              poll: {
-                question,
-                options: pollOptions.map((option) => ({ text: option })),
-                settings: { duration },
-              },
+        const answer = await createOrganicPost(account, text, context, {
+          content: {
+            poll: {
+              question,
+              options: pollOptions.map((option) => ({ text: option })),
+              settings: { duration },
             },
           },
-          ["x-restli-id"],
-        );
+        });
 
         // A Posts API create answers 201 with the post URN in x-restli-id.
         // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api?view=li-lms-2026-10
@@ -5232,9 +4860,7 @@ export function linkedin(
 
         // Reactions API (li-lms-2026-10): MAYBE is deprecated and returns 400 on create.
         if (!isLinkedInReactionType(reaction))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "reactions.write",
+          throw socialError("invalid_input", "reactions.write", {
             message: `LinkedIn reactionType must be one of ${linkedInReactionTypes.join(", ")}.`,
           });
 
@@ -5267,31 +4893,14 @@ export function linkedin(
         authorize(account, context);
 
         if (text.length > 3000 || !/^urn:li:(?:share|ugcPost):\d+$/.test(postId))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "reshares.write",
+          throw socialError("invalid_input", "reshares.write", {
             message:
               "Reshare a urn:li:share or urn:li:ugcPost post with commentary of at most 3,000 characters.",
           });
 
-        const answer = await exchange(
-          "/rest/posts",
-          context,
-          {
-            author: account.accountId,
-            commentary: escapeCommentary(text),
-            visibility: "PUBLIC",
-            distribution: {
-              feedDistribution: "MAIN_FEED",
-              targetEntities: [],
-              thirdPartyDistributionChannels: [],
-            },
-            lifecycleState: "PUBLISHED",
-            isReshareDisabledByAuthor: false,
-            reshareContext: { parent: postId },
-          },
-          ["x-restli-id"],
-        );
+        const answer = await createOrganicPost(account, text, context, {
+          reshareContext: { parent: postId },
+        });
 
         // A Posts API create answers 201 with the post URN in x-restli-id.
         // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api?view=li-lms-2026-10
@@ -5328,9 +4937,7 @@ export function linkedin(
               changes.contentCallToActionLabel === undefined &&
               landingPage === undefined)
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "posts.update",
+            throw socialError("invalid_input", "posts.update", {
               message:
                 rendered?.kind === "error"
                   ? rendered.message
@@ -5348,9 +4955,7 @@ export function linkedin(
           };
         } else if (body !== undefined) patch = { $set: body };
         else
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.update",
+          throw socialError("invalid_input", "posts.update", {
             message: "Provide typed changes or a raw body.",
           });
 
@@ -5398,16 +5003,12 @@ export function linkedin(
         );
 
         if (!/^urn:li:(share|ugcPost):\d+$/.test(postId) || !match)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.delete",
+          throw socialError("invalid_input", "comments.delete", {
             message:
               "Provide the share or ugcPost URN and the complete commentUrn returned by comment reads.",
           });
 
-        const actor = options.auth.author.startsWith("urn:li:organization:")
-          ? `?actor=${encodeURIComponent(options.auth.author)}`
-          : "";
+        const actor = isOrg ? `?actor=${encodeURIComponent(options.auth.author)}` : "";
 
         // The Comments API page documents no delete status; Rest.li answers with an empty body.
         confirmedEmpty(
@@ -5425,16 +5026,12 @@ export function linkedin(
         authorize(account, context);
 
         if (!account.accountId.startsWith("urn:li:organization:"))
-          throw new SocialError({
-            code: "unsupported_capability",
-            operation: "analytics.organization.read",
+          throw socialError("unsupported_capability", "analytics.organization.read", {
             message: "Organization analytics requires an organization author.",
           });
 
         const invalidQuery = () =>
-          new SocialError({
-            code: "invalid_input",
-            operation: "analytics.organization.read",
+          socialError("invalid_input", "analytics.organization.read", {
             message:
               "Supported query fields are q=organizationalEntity, the configured organizationalEntity, and timeIntervals with DAY or MONTH and a timeRange start/end. Use typed statistics methods for other reports.",
           });
@@ -5479,32 +5076,28 @@ export function linkedin(
           }
         }
 
-        return object(
-          await request(
-            statisticsPath(
-              "/rest/organizationalEntityShareStatistics",
-              "organizationalEntity",
-              account,
-              interval,
-            ),
-            context,
+        return await readObject(
+          statisticsPath(
+            "/rest/organizationalEntityShareStatistics",
+            "organizationalEntity",
+            account,
+            interval,
           ),
+          context,
         );
       },
       async getOrganizationFollowerStatistics({ account, interval, context }) {
         organizationOnly(account, context, "analytics.followers.read");
 
         return parseFollowerStatistics(
-          object(
-            await request(
-              statisticsPath(
-                "/rest/organizationalEntityFollowerStatistics",
-                "organizationalEntity",
-                account,
-                interval,
-              ),
-              context,
+          await readObject(
+            statisticsPath(
+              "/rest/organizationalEntityFollowerStatistics",
+              "organizationalEntity",
+              account,
+              interval,
             ),
+            context,
           ),
           interval?.granularity,
         );
@@ -5513,11 +5106,9 @@ export function linkedin(
         organizationOnly(account, context, "analytics.page.read");
 
         return parsePageStatistics(
-          object(
-            await request(
-              statisticsPath("/rest/organizationPageStatistics", "organization", account, interval),
-              context,
-            ),
+          await readObject(
+            statisticsPath("/rest/organizationPageStatistics", "organization", account, interval),
+            context,
           ),
           interval?.granularity,
         );
@@ -5526,16 +5117,14 @@ export function linkedin(
         organizationOnly(account, context, "analytics.shares.read");
 
         return parseShareStatistics(
-          object(
-            await request(
-              statisticsPath(
-                "/rest/organizationalEntityShareStatistics",
-                "organizationalEntity",
-                account,
-                interval,
-              ),
-              context,
+          await readObject(
+            statisticsPath(
+              "/rest/organizationalEntityShareStatistics",
+              "organizationalEntity",
+              account,
+              interval,
             ),
+            context,
           ),
           interval?.granularity,
         );
@@ -5543,11 +5132,9 @@ export function linkedin(
       async getOrganizationFollowerCount({ account, context }) {
         organizationOnly(account, context, "analytics.account.read");
 
-        const response = object(
-          await request(
-            `/rest/networkSizes/${encodeURIComponent(account.accountId)}?edgeType=COMPANY_FOLLOWED_BY_MEMBER`,
-            context,
-          ),
+        const response = await readObject(
+          `/rest/networkSizes/${encodeURIComponent(account.accountId)}?edgeType=COMPANY_FOLLOWED_BY_MEMBER`,
+          context,
         );
 
         return optionalNumber(response["firstDegreeSize"]);
@@ -5564,20 +5151,16 @@ export function linkedin(
           (role !== undefined && !isOrganizationRole(role)) ||
           (state !== undefined && !isRoleState(state))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.roles.read",
+          throw socialError("invalid_input", "organizations.roles.read", {
             message: "Use a documented organization role and role state.",
           });
 
         const filters = `${role === undefined ? "" : `&role=${role}`}${state === undefined ? "" : `&state=${state}`}`;
 
         // Organization Access Control "Find Organization Access Control" (li-lms-2026-10).
-        const result = object(
-          await request(
-            `/rest/organizationAcls?q=organization&organization=${restliEncode(account.accountId)}${filters}&start=${start}&count=${count}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/organizationAcls?q=organization&organization=${restliEncode(account.accountId)}${filters}&start=${start}&count=${count}`,
+          context,
         );
 
         const rows = array(result["elements"]).map(object);
@@ -5592,9 +5175,7 @@ export function linkedin(
           const rowState = row["state"];
 
           if (organization !== account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "organizations.roles.read",
+            throw socialError("unauthorized", "organizations.roles.read", {
               message: "LinkedIn returned a role for another organization.",
             });
 
@@ -5618,15 +5199,14 @@ export function linkedin(
         );
 
         if (ids.length === 0 || ids.length > 100 || ids.includes(""))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.read",
+          throw socialError("invalid_input", "organizations.read", {
             message: "Look up 1 to 100 numeric urn:li:organization URNs.",
           });
 
         // Organization Lookup "Batch Get Non-Administered Organizations" (li-lms-2026-10).
-        const result = object(
-          await request(`/rest/organizationsLookup?ids=List(${ids.join(",")})`, context),
+        const result = await readObject(
+          `/rest/organizationsLookup?ids=List(${ids.join(",")})`,
+          context,
         );
 
         const results = optionalObject(result["results"]) ?? {};
@@ -5652,17 +5232,13 @@ export function linkedin(
         authorize(account, context);
 
         if (!vanityName.trim() || vanityName.length > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.read",
+          throw socialError("invalid_input", "organizations.read", {
             message: "Provide a vanity name of 1 to 100 characters.",
           });
 
-        const result = object(
-          await request(
-            `/rest/organizations?q=vanityName&vanityName=${encodeURIComponent(vanityName.trim())}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/organizations?q=vanityName&vanityName=${encodeURIComponent(vanityName.trim())}`,
+          context,
         );
 
         return array(result["elements"]).flatMap(decodeOrganizationSummary);
@@ -5673,18 +5249,14 @@ export function linkedin(
         const { start, count } = offsetPage(definedFields({ cursor, limit }), "organizations.read");
 
         if (!/^urn:li:organization:[1-9][0-9]*$/.test(parent))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.read",
+          throw socialError("invalid_input", "organizations.read", {
             message: "Provide the parent organization as a numeric urn:li:organization URN.",
           });
 
         // Organization Lookup "Find Administered Organization by Parent Organization".
-        const result = object(
-          await request(
-            `/rest/organizations?q=parentOrganization&parent=${restliEncode(parent)}&start=${start}&count=${count}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/organizations?q=parentOrganization&parent=${restliEncode(parent)}&start=${start}&count=${count}`,
+          context,
         );
 
         const rows = array(result["elements"]);
@@ -5698,9 +5270,7 @@ export function linkedin(
         const ids = [...new Set(postIds)];
 
         if (ids.length === 0 || ids.length > 100 || !ids.every((id) => linkedInPostUrn.test(id)))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "analytics.shares.posts.read",
+          throw socialError("invalid_input", "analytics.shares.posts.read", {
             message: "Request statistics for 1 to 100 urn:li:share or urn:li:ugcPost posts.",
           });
 
@@ -5709,11 +5279,9 @@ export function linkedin(
         // Share statistics for specific posts are lifetime only; timeIntervals is not supported.
         const filters = `${shares.length === 0 ? "" : `&shares=List(${shares.map(restliEncode).join(",")})`}${ugcPosts.length === 0 ? "" : `&ugcPosts=List(${ugcPosts.map(restliEncode).join(",")})`}`;
 
-        const result = object(
-          await request(
-            `${statisticsPath("/rest/organizationalEntityShareStatistics", "organizationalEntity", account)}${filters}`,
-            context,
-          ),
+        const result = await readObject(
+          `${statisticsPath("/rest/organizationalEntityShareStatistics", "organizationalEntity", account)}${filters}`,
+          context,
         );
 
         return array(result["elements"]).flatMap((value) => {
@@ -5721,9 +5289,7 @@ export function linkedin(
           const post = optionalString(row["share"]) ?? optionalString(row["ugcPost"]);
 
           if (row["organizationalEntity"] !== account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "analytics.shares.posts.read",
+            throw socialError("unauthorized", "analytics.shares.posts.read", {
               message: "LinkedIn returned statistics for another organization.",
             });
 
@@ -5739,11 +5305,9 @@ export function linkedin(
         const brand = `urn:li:organizationBrand:${account.accountId.slice(20)}`;
 
         return parsePageStatistics(
-          object(
-            await request(
-              statisticsPath("/rest/brandPageStatistics", "brand", account, interval, brand),
-              context,
-            ),
+          await readObject(
+            statisticsPath("/rest/brandPageStatistics", "brand", account, interval, brand),
+            context,
           ),
           interval?.granularity,
           "brand",
@@ -5783,9 +5347,7 @@ export function linkedin(
           (aggregation === "DAILY" && noDaily.includes(metric)) ||
           (newer.includes(metric) && options.apiVersion < "202604")
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "analytics.member.posts.read",
+          throw socialError("invalid_input", "analytics.member.posts.read", {
             message:
               "Use a documented member post metric (newer metrics need version 202604 or later) with TOTAL or DAILY aggregation; DAILY is not supported for MEMBERS_REACHED, LINK_CLICKS, FOLLOWER_GAINED_FROM_CONTENT or PROFILE_VIEW_FROM_CONTENT.",
           });
@@ -5801,11 +5363,9 @@ export function linkedin(
             : `&dateRange=${dateRangeParam(dateRange, "analytics.member.posts.read")}`;
 
         return memberAnalyticsPoints(
-          object(
-            await request(
-              `/rest/memberCreatorPostAnalytics?${finder}&queryType=${metric}&aggregation=${aggregation}${range}`,
-              context,
-            ),
+          await readObject(
+            `/rest/memberCreatorPostAnalytics?${finder}&queryType=${metric}&aggregation=${aggregation}${range}`,
+            context,
           ),
         );
       },
@@ -5825,9 +5385,7 @@ export function linkedin(
           (aggregation !== "TOTAL" && aggregation !== "DAILY") ||
           (metric !== "VIDEO_PLAY" && (aggregation === "DAILY" || dateRange !== undefined))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "analytics.member.posts.read",
+          throw socialError("invalid_input", "analytics.member.posts.read", {
             message:
               "Use VIDEO_PLAY, VIDEO_VIEWER or VIDEO_WATCH_TIME; only VIDEO_PLAY supports DAILY aggregation or a dateRange.",
           });
@@ -5838,11 +5396,9 @@ export function linkedin(
             : `&dateRange=${dateRangeParam(dateRange, "analytics.member.posts.read")}`;
 
         return memberAnalyticsPoints(
-          object(
-            await request(
-              `/rest/memberCreatorVideoAnalytics?q=entity&entity=${memberAnalyticsEntity(postId, "analytics.member.posts.read")}&queryType=${metric}&aggregation=${aggregation}${range}`,
-              context,
-            ),
+          await readObject(
+            `/rest/memberCreatorVideoAnalytics?q=entity&entity=${memberAnalyticsEntity(postId, "analytics.member.posts.read")}&queryType=${metric}&aggregation=${aggregation}${range}`,
+            context,
           ),
         );
       },
@@ -5855,26 +5411,20 @@ export function linkedin(
         authorize(account, context);
 
         if (!linkedInPostUrn.test(postId) || (viewContext !== "READER" && viewContext !== "AUTHOR"))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
+          throw socialError("invalid_input", "posts.read", {
             message:
               "Read a urn:li:share or urn:li:ugcPost post with viewContext READER or AUTHOR.",
           });
 
         const post = decodePost(
-          object(
-            await request(
-              `/rest/posts/${encodeURIComponent(postId)}?viewContext=${viewContext}`,
-              context,
-            ),
+          await readObject(
+            `/rest/posts/${encodeURIComponent(postId)}?viewContext=${viewContext}`,
+            context,
           ),
         );
 
         if (post.author !== account.accountId || post.id !== postId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "posts.read",
+          throw socialError("unauthorized", "posts.read", {
             message: "LinkedIn returned a post from another author or a different post.",
           });
 
@@ -5891,9 +5441,7 @@ export function linkedin(
           !ids.every((id) => linkedInPostUrn.test(id)) ||
           (viewContext !== "READER" && viewContext !== "AUTHOR")
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
+          throw socialError("invalid_input", "posts.read", {
             message:
               "Batch get 1 to 100 urn:li:share or urn:li:ugcPost posts with viewContext READER or AUTHOR.",
           });
@@ -5931,9 +5479,7 @@ export function linkedin(
           const post = decodePost(row);
 
           if (post.author !== account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "posts.read",
+            throw socialError("unauthorized", "posts.read", {
               message: "LinkedIn returned a post from another author.",
             });
           posts.push(post);
@@ -5945,15 +5491,13 @@ export function linkedin(
         authorize(account, context);
 
         if (!linkedInPostUrn.test(entity) && !linkedInCommentUrn.test(entity))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "social-metadata.read",
+          throw socialError("invalid_input", "social-metadata.read", {
             message: "Read social metadata for a share, ugcPost or comment URN.",
           });
 
         // Social Metadata API (li-lms-2026-10): reactionSummaries keyed by type, commentSummary.
         return decodeSocialMetadata(
-          object(await request(`/rest/socialMetadata/${restliEncode(entity)}`, context)),
+          await readObject(`/rest/socialMetadata/${restliEncode(entity)}`, context),
         );
       },
       async getSocialMetadataBatch({ account, entities, context }) {
@@ -5962,11 +5506,9 @@ export function linkedin(
         const ids = socialBatchIds(entities, "social-metadata.read");
 
         // Social Metadata API "Batch Get a Summary of Social Metadata" (li-lms-2026-10).
-        const result = object(
-          await request(
-            `/rest/socialMetadata?ids=List(${ids.map(restliEncode).join(",")})`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/socialMetadata?ids=List(${ids.map(restliEncode).join(",")})`,
+          context,
         );
 
         const { rows, errors } = batchRows(result, ids);
@@ -5982,11 +5524,9 @@ export function linkedin(
         const ids = socialBatchIds(entities, "social-metadata.read");
 
         // Social Actions API "Batch_GET Summary of Social Actions" (li-lms-2026-10).
-        const result = object(
-          await request(
-            `/rest/socialActions?ids=List(${ids.map(restliEncode).join(",")})`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/socialActions?ids=List(${ids.map(restliEncode).join(",")})`,
+          context,
         );
 
         const { rows, errors } = batchRows(result, ids);
@@ -6032,19 +5572,15 @@ export function linkedin(
           urns.length > 100 ||
           numeric.includes("")
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
+          throw socialError("invalid_input", "comments.read", {
             message:
               "Batch read 1 to 100 complete commentUrns on a share, ugcPost or comment target.",
           });
 
         // Comments API "Batch Get Comments" (li-lms-2026-10): results are keyed by comment ID.
-        const result = object(
-          await request(
-            `/rest/socialActions/${restliEncode(target)}/comments?ids=List(${numeric.join(",")})`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/socialActions/${restliEncode(target)}/comments?ids=List(${numeric.join(",")})`,
+          context,
         );
 
         const idOf = new Map(urns.map((urn, index) => [urn, numeric[index] ?? ""]));
@@ -6052,9 +5588,7 @@ export function linkedin(
 
         const comments = rows.map(([urn, row]) => {
           if (row["commentUrn"] !== urn)
-            throw new SocialError({
-              code: "upstream_failure",
-              operation: "comments.read",
+            throw socialError("upstream_failure", "comments.read", {
               message: "LinkedIn returned a different comment than the requested commentUrn.",
             });
 
@@ -6067,9 +5601,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!isReactionKey({ actor, entity }))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "reactions.read",
+          throw socialError("invalid_input", "reactions.read", {
             message:
               "Read a reaction by a person or organization actor on a share, ugcPost or comment URN.",
           });
@@ -6077,7 +5609,7 @@ export function linkedin(
         // Reactions API "Get a Reaction" (li-lms-2026-10).
         try {
           return decodeReaction(
-            object(await request(`/rest/reactions/${reactionKey({ actor, entity })}`, context)),
+            await readObject(`/rest/reactions/${reactionKey({ actor, entity })}`, context),
           );
         } catch (error) {
           if (error instanceof SocialError && error.code === "not_found") return undefined;
@@ -6091,16 +5623,15 @@ export function linkedin(
         const unique = [...new Map(keys.map((key) => [reactionKey(key), key])).values()];
 
         if (unique.length === 0 || unique.length > 100 || !unique.every(isReactionKey))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "reactions.read",
+          throw socialError("invalid_input", "reactions.read", {
             message:
               "Batch read 1 to 100 reactions keyed by a person or organization actor and a share, ugcPost or comment URN.",
           });
 
         // Reactions API "Batch Get a Collection of Reactions" (li-lms-2026-10).
-        const result = object(
-          await request(`/rest/reactions?ids=List(${unique.map(reactionKey).join(",")})`, context),
+        const result = await readObject(
+          `/rest/reactions?ids=List(${unique.map(reactionKey).join(",")})`,
+          context,
         );
 
         const byKey = new Map(unique.map((key) => [reactionKey(key), key]));
@@ -6125,9 +5656,7 @@ export function linkedin(
         organizationOnly(account, context, "mentions.resolve");
 
         if (!/^https:\/\/www\.linkedin\.com\/in\/[^/?#\s]{1,100}\/?$/.test(vanityUrl))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "mentions.resolve",
+          throw socialError("invalid_input", "mentions.resolve", {
             message:
               "Provide a member profile URL of the form https://www.linkedin.com/in/{vanityName}.",
           });
@@ -6137,11 +5666,9 @@ export function linkedin(
          * accessed 2026-11-04): an exact match that returns { member } elements.
          * https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-atmention-search-api?view=li-lms-2026-10
          */
-        const result = object(
-          await request(
-            `/rest/vanityUrl?q=vanityUrlAsOrganization&vanityUrl=${encodeURIComponent(vanityUrl)}&organization=${encodeURIComponent(account.accountId)}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/vanityUrl?q=vanityUrlAsOrganization&vanityUrl=${encodeURIComponent(vanityUrl)}&organization=${encodeURIComponent(account.accountId)}`,
+          context,
         );
 
         const member = optionalString(optionalObject(array(result["elements"])[0])?.["member"]);
@@ -6149,9 +5676,7 @@ export function linkedin(
         if (member === undefined) return undefined;
 
         if (!/^urn:li:person:[a-zA-Z0-9_-]+$/.test(member))
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "mentions.resolve",
+          throw socialError("upstream_failure", "mentions.resolve", {
             message: "LinkedIn returned a vanity URL match that is not a person URN.",
           });
 
@@ -6161,9 +5686,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!account.accountId.startsWith("urn:li:person:"))
-          throw new SocialError({
-            code: "unsupported_capability",
-            operation: "profile.read",
+          throw socialError("unsupported_capability", "profile.read", {
             message: "GET /v2/me returns the token's member; use it with a member author.",
           });
 
@@ -6171,13 +5694,11 @@ export function linkedin(
 
         // Profile API "Retrieve Current Member's Profile" (accessed 2026-11-04).
         const profile = decodeProfile(
-          object(await request(`/v2/me${query === "" ? "" : `?${query}`}`, context)),
+          await readObject(`/v2/me${query === "" ? "" : `?${query}`}`, context),
         );
 
         if (profile.personUrn !== account.accountId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "profile.read",
+          throw socialError("unauthorized", "profile.read", {
             message: "The authenticated LinkedIn member differs from the configured author URN.",
           });
 
@@ -6190,9 +5711,7 @@ export function linkedin(
         const ids = urns.map((urn) => /^urn:li:person:([a-zA-Z0-9_-]+)$/.exec(urn)?.[1] ?? "");
 
         if (urns.length === 0 || urns.length > 50 || ids.includes(""))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "profile.read",
+          throw socialError("invalid_input", "profile.read", {
             message: "Read 1 to 50 urn:li:person profiles.",
           });
 
@@ -6209,9 +5728,7 @@ export function linkedin(
             );
 
             if (profile.personUrn !== urns[0])
-              throw new SocialError({
-                code: "upstream_failure",
-                operation: "profile.read",
+              throw socialError("upstream_failure", "profile.read", {
                 message: "LinkedIn returned a different member than the requested person URN.",
               });
 
@@ -6254,9 +5771,7 @@ export function linkedin(
           const profile = decodeProfile(row);
 
           if (profile.personUrn !== urn)
-            throw new SocialError({
-              code: "upstream_failure",
-              operation: "profile.read",
+            throw socialError("upstream_failure", "profile.read", {
               message: "LinkedIn returned a different member than the requested person URN.",
             });
 
@@ -6269,9 +5784,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!isAuthorizationKey(key))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.authorizations.read",
+          throw socialError("invalid_input", "organizations.authorizations.read", {
             message:
               "Provide a person impersonator, a numeric organization URN and a documented authorization action.",
           });
@@ -6287,18 +5800,14 @@ export function linkedin(
         const unique = [...new Map(keys.map((key) => [authorizationKey(key), key])).values()];
 
         if (unique.length === 0 || unique.length > 100 || !unique.every(isAuthorizationKey))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.authorizations.read",
+          throw socialError("invalid_input", "organizations.authorizations.read", {
             message:
               "Batch check 1 to 100 keys of a person impersonator, a numeric organization URN and a documented action.",
           });
 
-        const result = object(
-          await request(
-            `/rest/organizationAuthorizations?ids=List(${unique.map(authorizationKey).join(",")})`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/organizationAuthorizations?ids=List(${unique.map(authorizationKey).join(",")})`,
+          context,
         );
 
         // LinkedIn reorders the fields of result keys, so match on the decoded record instead.
@@ -6322,26 +5831,20 @@ export function linkedin(
         authorize(account, context);
 
         if (actions.length === 0 || actions.length > 20 || !actions.every(isAuthorizationAction))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "organizations.authorizations.read",
+          throw socialError("invalid_input", "organizations.authorizations.read", {
             message: "Find authorizations for 1 to 20 documented actions.",
           });
 
         // Organization Authorizations batch finder authorizationActionsAndImpersonator.
-        const result = object(
-          await request(
-            `/rest/organizationAuthorizations?bq=authorizationActionsAndImpersonator&authorizationActions=List(${actions.map((action) => `(authorizationAction:${authorizationAction(action)})`).join(",")})`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/organizationAuthorizations?bq=authorizationActionsAndImpersonator&authorizationActions=List(${actions.map((action) => `(authorizationAction:${authorizationAction(action)})`).join(",")})`,
+          context,
         );
 
         const groups = array(result["elements"]);
 
         if (groups.length !== actions.length)
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "organizations.authorizations.read",
+          throw socialError("upstream_failure", "organizations.authorizations.read", {
             message: "LinkedIn returned a different number of result lists than requested actions.",
           });
 
@@ -6381,9 +5884,7 @@ export function linkedin(
             timeRange.end !== undefined &&
             timeRange.start >= timeRange.end)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "analytics.video.read",
+          throw socialError("invalid_input", "analytics.video.read", {
             message:
               "Read video analytics for a urn:li:ugcPost post with a documented metric, DAY, WEEK or ALL aggregation, and an epoch-millisecond timeRange whose start is before its end.",
           });
@@ -6397,11 +5898,9 @@ export function linkedin(
               ].join(",")})`;
 
         // Video Analytics API (li-lms-2026-10, accessed 2026-11-04).
-        const result = object(
-          await request(
-            `/rest/videoAnalytics?q=entity&entity=${restliEncode(postId)}&type=${metric}${range}&aggregation=${aggregation}&start=${start}&count=${count}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/videoAnalytics?q=entity&entity=${restliEncode(postId)}&type=${metric}${range}&aggregation=${aggregation}&start=${start}&count=${count}`,
+          context,
         );
 
         const items = array(result["elements"]).map((value): LinkedInVideoAnalyticsPoint => {
@@ -6410,9 +5909,7 @@ export function linkedin(
           const amount = optionalNumber(row["value"]);
 
           if (amount === undefined)
-            throw new SocialError({
-              code: "upstream_failure",
-              operation: "analytics.video.read",
+            throw socialError("upstream_failure", "analytics.video.read", {
               message: "LinkedIn returned a video analytics element without a value.",
             });
 
@@ -6465,9 +5962,7 @@ export function linkedin(
               ? !eventHttpsUrl(leadGenForm.privacyPolicyUrl)
               : !leadGenForm.leadGenForm.startsWith("urn:li:versionedLeadGenForm:")))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.write",
+          throw socialError("invalid_input", "events.write", {
             message:
               "An event needs a name, positive epoch-millisecond startsAt before endsAt, and valid optional vanityName, digitalmediaAsset background image, discoveryMode and lead form.",
           });
@@ -6537,12 +6032,10 @@ export function linkedin(
         authorize(account, context);
 
         // Events API "Fetch an Event": readable only after the event is posted.
-        const decoded = decodeEvent(object(await request(eventPath(event), context)));
+        const decoded = decodeEvent(await readObject(eventPath(event), context));
 
         if (decoded.eventUrn !== event || decoded.organizer !== account.accountId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "events.read",
+          throw socialError("unauthorized", "events.read", {
             message: "LinkedIn returned an event of another organizer or a different event.",
           });
 
@@ -6567,9 +6060,7 @@ export function linkedin(
             changes.type?.endsAt !== undefined &&
             changes.type.endsAt <= changes.startsAt)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.write",
+          throw socialError("invalid_input", "events.write", {
             message:
               "Event changes need a non-empty name or description, a valid vanityName, positive epoch-millisecond times with startsAt before endsAt, and a digitalmediaAsset background image.",
           });
@@ -6587,9 +6078,7 @@ export function linkedin(
         const type = changes.type === undefined ? undefined : eventTypePatch(changes.type, key);
 
         if (Object.keys(set).length === 0 && type === undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.write",
+          throw socialError("invalid_input", "events.write", {
             message: "Provide at least one event change.",
           });
 
@@ -6664,9 +6153,7 @@ export function linkedin(
           (entryCriteria !== undefined && !["PUBLIC", "GATED"].includes(entryCriteria)) ||
           (sortOrder !== undefined && !["START_TIME_ASC", "END_TIME_DESC"].includes(sortOrder))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.read",
+          throw socialError("invalid_input", "events.read", {
             message:
               "Use a documented timeBasedFilter (lifeCycleState, ongoingTimeRange or startTimeRange), entryCriteria PUBLIC or GATED, and sortOrder START_TIME_ASC or END_TIME_DESC.",
           });
@@ -6683,15 +6170,13 @@ export function linkedin(
           ...(sortOrder === undefined ? [] : [`sortOrder=${sortOrder}`]),
         ].join("&");
 
-        const result = object(await request(`/rest/events?${query}`, context));
+        const result = await readObject(`/rest/events?${query}`, context);
 
         const items = array(result["elements"]).map((value) => {
           const decoded = decodeEvent(object(value));
 
           if (decoded.organizer !== undefined && decoded.organizer !== account.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "events.read",
+            throw socialError("unauthorized", "events.read", {
               message: "LinkedIn returned an event of another organizer.",
             });
 
@@ -6711,9 +6196,7 @@ export function linkedin(
           image.size === 0 ||
           image.size > maxBytes
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.write",
+          throw socialError("invalid_input", "events.write", {
             message: "Provide a nonempty JPEG or PNG background image within the SDK's 20 MiB cap.",
           });
 
@@ -6744,9 +6227,7 @@ export function linkedin(
         );
 
         if (!/^urn:li:digitalmediaAsset:[a-zA-Z0-9_-]+$/.test(asset))
-          throw new SocialError({
-            code: "media_error",
-            operation: "events.write",
+          throw socialError("media_error", "events.write", {
             message: "LinkedIn returned an invalid background image asset URN.",
           });
 
@@ -6765,20 +6246,21 @@ export function linkedin(
         } catch (error) {
           if (!(error instanceof HttpError)) throw error;
 
-          throw new SocialError({
-            code:
-              error.kind === "timeout"
-                ? "timeout"
-                : error.kind === "cancelled"
-                  ? "cancelled"
-                  : error.kind === "invalid-input"
-                    ? "invalid_input"
-                    : "media_error",
-            operation: "events.write",
-            message: `LinkedIn background image upload did not complete: ${error.message}`,
-            upstreamStatus: error.status,
-            retryDisposition: { kind: "never" },
-          });
+          throw socialError(
+            error.kind === "timeout"
+              ? "timeout"
+              : error.kind === "cancelled"
+                ? "cancelled"
+                : error.kind === "invalid-input"
+                  ? "invalid_input"
+                  : "media_error",
+            "events.write",
+            {
+              message: `LinkedIn background image upload did not complete: ${error.message}`,
+              upstreamStatus: error.status,
+              retryDisposition: { kind: "never" },
+            },
+          );
         }
 
         return `urn:li:digitalmediaAsset:${asset.slice("urn:li:digitalmediaAsset:".length)}`;
@@ -6790,33 +6272,16 @@ export function linkedin(
           (!linkedInEventUrn.test(reference) && !/^urn:li:liveVideo:\d+$/.test(reference)) ||
           text.length > 3000
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "events.post",
+          throw socialError("invalid_input", "events.post", {
             message:
               "Post an event with its urn:li:event or urn:li:liveVideo reference and at most 3,000 characters of commentary.",
           });
 
         // Posts API ReferenceContent (Events API "Post an Event", li-lms-2026-10): 201 Created
         // with the post URN in x-restli-id.
-        const answer = await exchange(
-          "/rest/posts",
-          context,
-          {
-            author: account.accountId,
-            commentary: escapeCommentary(text),
-            visibility: "PUBLIC",
-            distribution: {
-              feedDistribution: "MAIN_FEED",
-              targetEntities: [],
-              thirdPartyDistributionChannels: [],
-            },
-            content: { reference: { id: reference } },
-            lifecycleState: "PUBLISHED",
-            isReshareDisabledByAuthor: false,
-          },
-          ["x-restli-id"],
-        );
+        const answer = await createOrganicPost(account, text, context, {
+          content: { reference: { id: reference } },
+        });
 
         return { postId: createdPostUrn(answer, "events.post") };
       },
@@ -6824,9 +6289,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!linkedInPostUrn.test(postId) || (state !== "OPEN" && state !== "CLOSED"))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.state.write",
+          throw socialError("invalid_input", "comments.state.write", {
             message: "Set commentsState OPEN or CLOSED on a urn:li:share or urn:li:ugcPost post.",
           });
 
@@ -6861,18 +6324,14 @@ export function linkedin(
           (!linkedInPostUrn.test(entity) && !linkedInCommentUrn.test(entity)) ||
           !["CHRONOLOGICAL", "REVERSE_CHRONOLOGICAL", "RELEVANCE"].includes(sort)
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "reactions.read",
+          throw socialError("invalid_input", "reactions.read", {
             message:
               "List reactions on a share, ugcPost or comment URN, sorted CHRONOLOGICAL, REVERSE_CHRONOLOGICAL or RELEVANCE.",
           });
 
-        const result = object(
-          await request(
-            `/rest/reactions/(entity:${restliEncode(entity)})?q=entity&sort=(value:${sort})&start=${start}&count=${count}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/reactions/(entity:${restliEncode(entity)})?q=entity&sort=(value:${sort})&start=${start}&count=${count}`,
+          context,
         );
 
         const items = array(result["elements"]).map((value) => decodeReaction(object(value)));
@@ -6883,9 +6342,7 @@ export function linkedin(
         authorize(account, context);
 
         if (!linkedInPostUrn.test(entity) && !linkedInCommentUrn.test(entity))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "reactions.delete",
+          throw socialError("invalid_input", "reactions.delete", {
             message: "Delete a reaction on a share, ugcPost or comment URN.",
           });
 
@@ -6910,33 +6367,25 @@ export function linkedin(
         const match = linkedInCommentUrn.exec(commentId);
 
         if (!linkedInPostUrn.test(postId) || !match)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
+          throw socialError("invalid_input", "comments.read", {
             message:
               "Provide the share or ugcPost URN and the complete commentUrn returned by comment reads.",
           });
 
-        const parent = object(
-          await request(
-            `/rest/socialActions/${encodeURIComponent(postId)}/comments/${match[2]}`,
-            context,
-          ),
+        const parent = await readObject(
+          `/rest/socialActions/${encodeURIComponent(postId)}/comments/${match[2]}`,
+          context,
         );
 
         if (parent["commentUrn"] !== commentId)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "comments.read",
+          throw socialError("unauthorized", "comments.read", {
             message: "Comment does not belong to the supplied post.",
           });
 
         // Comments API "Get Comments on Comments": the parent commentUrn is the target.
-        const result = object(
-          await request(
-            `/rest/socialActions/${restliEncode(commentId)}/comments?start=${start}&count=${count}`,
-            context,
-          ),
+        const result = await readObject(
+          `/rest/socialActions/${restliEncode(commentId)}/comments?start=${start}&count=${count}`,
+          context,
         );
 
         const items = array(result["elements"]).map(commentRecord);
@@ -6953,9 +6402,7 @@ export function linkedin(
           (parentCommentId !== undefined && !linkedInCommentUrn.test(parentCommentId)) ||
           (image !== undefined && !linkedInImageUrn.test(image.mediaId))
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.write",
+          throw socialError("invalid_input", "comments.write", {
             message:
               "Comment on a urn:li:share or urn:li:ugcPost post, reply to a complete commentUrn, and attach only an urn:li:image reference.",
           });
@@ -7028,9 +6475,7 @@ export function linkedin(
         }
 
         if (url?.protocol !== "https:")
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "webhooks.subscriptions.write",
+          throw socialError("invalid_input", "webhooks.subscriptions.write", {
             message: "The LinkedIn webhook must be an absolute HTTPS URL.",
           });
 
@@ -7049,11 +6494,9 @@ export function linkedin(
       async listOrganizationNotificationSubscriptions({ account, context }) {
         organizationOnly(account, context, "webhooks.subscriptions.read");
 
-        const result = object(
-          await request(
-            "/rest/eventSubscriptions?q=subscriberAndEventType&eventType=ORGANIZATION_SOCIAL_ACTION_NOTIFICATIONS",
-            context,
-          ),
+        const result = await readObject(
+          "/rest/eventSubscriptions?q=subscriberAndEventType&eventType=ORGANIZATION_SOCIAL_ACTION_NOTIFICATIONS",
+          context,
         );
 
         return array(result["elements"]).flatMap((value): LinkedInEventSubscription[] => {
@@ -7108,9 +6551,7 @@ export function linkedin(
         const match = linkedInCommentUrn.exec(commentId);
 
         if (!linkedInPostUrn.test(postId) || !match)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.edit",
+          throw socialError("invalid_input", "comments.edit", {
             message:
               "Provide the share or ugcPost URN and the complete commentUrn returned by comment reads.",
           });

@@ -1,5 +1,5 @@
 import { defineAdapter } from "../core/adapter.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode } from "../core/errors.js";
 import { profileRef } from "../core/types.js";
 import type {
   AdapterOperationContext,
@@ -121,11 +121,11 @@ function pollResults(value: JsonField): InstagramPollResults | undefined {
     const share = poll[`option_${letter}_votes_percentage`];
 
     if (!isString(text) || !isFiniteNumber(share) || share < 0 || share > 1)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "instagram.posts.read",
-        message: `Instagram returned an invalid poll option ${letter}.`,
-      });
+      reject(
+        "instagram.posts.read",
+        `Instagram returned an invalid poll option ${letter}.`,
+        "upstream_failure",
+      );
 
     options.push({ text, votesPercentage: share });
   }
@@ -133,11 +133,11 @@ function pollResults(value: JsonField): InstagramPollResults | undefined {
   const totalVotes = poll["total_votes"];
 
   if (!isFiniteNumber(totalVotes) || !Number.isSafeInteger(totalVotes) || totalVotes < 0)
-    throw new SocialError({
-      code: "upstream_failure",
-      operation: "instagram.posts.read",
-      message: "Instagram returned an invalid poll total_votes.",
-    });
+    reject(
+      "instagram.posts.read",
+      "Instagram returned an invalid poll total_votes.",
+      "upstream_failure",
+    );
 
   const expiresAt = poll["expiration_timestamp"];
 
@@ -167,6 +167,26 @@ export interface InstagramStoryUserTag {
 }
 
 const usernamePattern = /^[A-Za-z0-9._]{1,30}$/;
+
+function reject(
+  operation: string,
+  message: string,
+  code: SocialErrorCode = "invalid_input",
+): never {
+  throw new SocialError({ code, operation, message });
+}
+
+/** A dispatched write whose answer cannot confirm it: reconcile instead of repeating it. */
+function uncertain(operation: string, message: string): never {
+  throw new SocialError({
+    code: "ambiguous_outcome",
+    operation,
+    message,
+    retryDisposition: { kind: "reconcile-first" },
+  });
+}
+
+const node = (id: string, edge = "") => `/${encodeURIComponent(id)}${edge}`;
 
 const invalidOption = (operation: string, message: string): never => {
   throw new SocialError({
@@ -903,25 +923,19 @@ function sentMessage(value: JsonValue): InstagramSentMessage {
   const messageId = isJsonObject(value) ? value["message_id"] : undefined;
 
   if (!isJsonObject(value) || !isString(messageId) || messageId.length === 0)
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation: messageOperation,
-      message:
-        "Instagram did not return a message ID for the send. Read the conversation before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+    uncertain(
+      messageOperation,
+      "Instagram did not return a message ID for the send. Read the conversation before retrying.",
+    );
 
   const recipientId = value["recipient_id"];
 
   // A present recipient that is not a non-empty string is a malformed answer.
   if (recipientId !== undefined && (!isString(recipientId) || recipientId.length === 0))
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation: messageOperation,
-      message:
-        "Instagram returned a malformed recipient for the send. Read the conversation before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+    uncertain(
+      messageOperation,
+      "Instagram returned a malformed recipient for the send. Read the conversation before retrying.",
+    );
 
   return {
     messageId,
@@ -973,11 +987,11 @@ function insightRows(result: JsonObject): readonly InstagramInsight[] {
                       const value = item["value"];
 
                       if (!isFiniteNumber(value))
-                        throw new SocialError({
-                          code: "upstream_failure",
-                          operation: "instagram.analytics.read",
-                          message: "Instagram returned a non-numeric insights breakdown value.",
-                        });
+                        reject(
+                          "instagram.analytics.read",
+                          "Instagram returned a non-numeric insights breakdown value.",
+                          "upstream_failure",
+                        );
 
                       return {
                         dimensionValues: (optionalArray(item["dimension_values"]) ?? []).map(
@@ -1006,11 +1020,11 @@ function ruploadUri(value: JsonField): URL {
     uri.username !== "" ||
     uri.password !== ""
   )
-    throw new SocialError({
-      code: "upstream_failure",
-      operation: "instagram.media.upload",
-      message: "Instagram returned an upload URI outside rupload.facebook.com/ig-api-upload.",
-    });
+    reject(
+      "instagram.media.upload",
+      "Instagram returned an upload URI outside rupload.facebook.com/ig-api-upload.",
+      "upstream_failure",
+    );
 
   return uri;
 }
@@ -1885,12 +1899,10 @@ export function instagram(
   const writeObject = (value: JsonField, operation: string): JsonObject => {
     if (isJsonObject(value)) return value;
 
-    throw new SocialError({
-      code: "ambiguous_outcome",
+    uncertain(
       operation,
-      message: "Instagram returned an unreadable answer to the write. Reconcile before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+      "Instagram returned an unreadable answer to the write. Reconcile before retrying.",
+    );
   };
 
   /** Read the ID a write returned; without it the write is uncertain, not failed. */
@@ -1899,23 +1911,12 @@ export function instagram(
 
     if (isString(id) && id.length > 0) return id;
 
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation,
-      message: `Instagram returned no ${key} for the write. Reconcile before retrying.`,
-      retryDisposition: { kind: "reconcile-first" },
-    });
+    uncertain(operation, `Instagram returned no ${key} for the write. Reconcile before retrying.`);
   };
 
   /** Meta answers these writes with `{ success: true }`; anything else leaves the result unknown. */
   const confirmWrite = (value: JsonField, operation: string, message: string): void => {
-    if (!isJsonObject(value) || value["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation,
-        message,
-        retryDisposition: { kind: "reconcile-first" },
-      });
+    if (!isJsonObject(value) || value["success"] !== true) uncertain(operation, message);
   };
 
   const requireFacebookLogin = (operation: string) => {
@@ -1960,7 +1961,7 @@ export function instagram(
           : invalidOption(operation, "Pass exactly one of mediaId or commentId.");
 
     const result: JsonValue = await request(
-      `/${encodeURIComponent(input.account.accountId)}/likes`,
+      node(input.account.accountId, "/likes"),
       input.context,
       undefined,
       target,
@@ -1968,12 +1969,10 @@ export function instagram(
     );
 
     if (!isJsonObject(result) || result["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: `Instagram did not confirm the ${method === "POST" ? "like" : "unlike"}. Read the object before retrying.`,
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        `Instagram did not confirm the ${method === "POST" ? "like" : "unlike"}. Read the object before retrying.`,
+      );
   };
 
   // Meta's Instagram Login mentions guide lists only GET /{ig-user-id}/tags and
@@ -2010,34 +2009,25 @@ export function instagram(
         retryDisposition: { kind: "never" },
       });
 
-    const result: unknown = await request(
-      `/${encodeURIComponent(mediaId)}`,
-      context,
-      undefined,
-      {},
-      "DELETE",
-    );
+    const result: unknown = await remove(node(mediaId), context);
 
     const confirmed = isJsonValue(result) && isJsonObject(result) ? result["success"] : undefined;
 
     if (confirmed !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      uncertain(
         operation,
-        message: "Instagram did not confirm the media deletion. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Instagram did not confirm the media deletion. Reconcile before retrying.",
+      );
   };
 
   const pageLimit = (limit: number | undefined, max = 50) => {
     const value = limit ?? 25;
 
     if (!Number.isSafeInteger(value) || value < 1 || value > max)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "instagram.pagination",
-        message: `Instagram page limit must be an integer from 1 through ${max}.`,
-      });
+      reject(
+        "instagram.pagination",
+        `Instagram page limit must be an integer from 1 through ${max}.`,
+      );
 
     return value;
   };
@@ -2099,16 +2089,16 @@ export function instagram(
       ref.platform !== "instagram" ||
       ref.accountId !== options.auth.accountId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "instagram",
-        message: "Account reference does not match this Instagram authorization.",
-      });
+      reject(
+        "instagram",
+        "Account reference does not match this Instagram authorization.",
+        "unauthorized",
+      );
   };
 
   const status = async (id: string, context: AdapterOperationContext) =>
     object(
-      await request(`/${encodeURIComponent(id)}`, context, undefined, {
+      await request(node(id), context, undefined, {
         fields: "id,status_code,status",
       }),
     );
@@ -2124,11 +2114,7 @@ export function instagram(
       input.limit !== undefined &&
       (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.list",
-        message: "Instagram feed limit must be an integer from 1 through 100.",
-      });
+      reject("posts.list", "Instagram feed limit must be an integer from 1 through 100.");
 
     const query = {
       fields: mediaReadFields.join(","),
@@ -2139,7 +2125,7 @@ export function instagram(
     };
 
     const result = object(
-      await request(`/${encodeURIComponent(selected.accountId)}/media`, context, undefined, query),
+      await request(node(selected.accountId, "/media"), context, undefined, query),
     );
 
     const items = array(result["data"]).map((entry) => publicFields(entry, mediaReadFields));
@@ -2163,7 +2149,7 @@ export function instagram(
 
     const result = object(
       await request(
-        flavor === "facebook-login" ? `/${encodeURIComponent(selected.accountId)}` : "/me",
+        flavor === "facebook-login" ? node(selected.accountId) : "/me",
         context,
         undefined,
         {
@@ -2178,11 +2164,11 @@ export function instagram(
     const id = optionalString(result["user_id"]) ?? optionalString(result["id"]);
 
     if (id !== selected.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "analytics.read",
-        message: "Instagram returned metrics for a different account.",
-      });
+      reject(
+        "analytics.read",
+        "Instagram returned metrics for a different account.",
+        "unauthorized",
+      );
 
     const metrics: readonly MetricValue[] = (["followers_count", "media_count"] as const).flatMap(
       (name) => {
@@ -2273,7 +2259,7 @@ export function instagram(
 
     try {
       result = writeObject(
-        await request(`/${encodeURIComponent(account.accountId)}/media_publish`, context, {
+        await request(node(account.accountId, "/media_publish"), context, {
           creation_id: containerId,
         }),
         "instagram.posts.publish",
@@ -2387,7 +2373,7 @@ export function instagram(
     await workflows.update(workflow.id, { stage: "unknown" });
 
     const parent = writeObject(
-      await request(`/${encodeURIComponent(account.accountId)}/media`, context, {
+      await request(node(account.accountId, "/media"), context, {
         media_type: "CAROUSEL",
         children: workflow.childIds.join(","),
         caption: workflow.caption,
@@ -2464,7 +2450,7 @@ export function instagram(
   const readAccount = async (context: AdapterOperationContext) => {
     const response = object(
       await request(
-        flavor === "facebook-login" ? `/${encodeURIComponent(options.auth.accountId)}` : "/me",
+        flavor === "facebook-login" ? node(options.auth.accountId) : "/me",
         context,
         undefined,
         {
@@ -2479,12 +2465,11 @@ export function instagram(
     const id = optionalString(response["user_id"]) ?? optionalString(response["id"]);
 
     if (id !== options.auth.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "accounts.read",
-        message:
-          "Instagram returned an account different from the configured professional account.",
-      });
+      reject(
+        "accounts.read",
+        "Instagram returned an account different from the configured professional account.",
+        "unauthorized",
+      );
 
     return {
       ref: {
@@ -2567,7 +2552,7 @@ export function instagram(
     };
 
     const result = validatedObject(
-      await request(`/${encodeURIComponent(account.accountId)}/tags`, context, undefined, query),
+      await request(node(account.accountId, "/tags"), context, undefined, query),
       "instagram.mentions.read",
     );
 
@@ -2614,7 +2599,7 @@ export function instagram(
     const limit = input.limit === undefined ? undefined : pageLimit(input.limit, 100);
 
     const result = validatedObject(
-      await request(`/${encodeURIComponent(account.accountId)}/conversations`, context, undefined, {
+      await request(node(account.accountId, "/conversations"), context, undefined, {
         platform: "instagram",
         fields: conversationFields.join(","),
         ...definedFields({ after: input.cursor, limit: limit?.toString() }),
@@ -2635,7 +2620,7 @@ export function instagram(
     const cursor = input.cursor === undefined ? undefined : expansionCursor(input.cursor);
 
     const result = validatedObject(
-      await request(`/${encodeURIComponent(conversation.conversationId)}`, context, undefined, {
+      await request(node(conversation.conversationId), context, undefined, {
         fields: `messages${limit === undefined ? "" : `.limit(${limit})`}${cursor === undefined ? "" : `.after(${cursor})`}{${messageFields.join(",")}}`,
       }),
       "instagram.messages.read",
@@ -2644,11 +2629,11 @@ export function instagram(
     const messages = result["messages"];
 
     if (messages === undefined)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "instagram.messages.read",
-        message: "Instagram returned no messages connection for the conversation.",
-      });
+      reject(
+        "instagram.messages.read",
+        "Instagram returned no messages connection for the conversation.",
+        "upstream_failure",
+      );
 
     return recordPage(object(messages), messageFields, normalizeMessage);
   };
@@ -2663,7 +2648,7 @@ export function instagram(
     context: AdapterOperationContext,
   ): Promise<string> => {
     const result = validatedObject(
-      await request(`/${encodeURIComponent(conversation.conversationId)}`, context, undefined, {
+      await request(node(conversation.conversationId), context, undefined, {
         fields: "participants",
       }),
       "instagram.messages.write",
@@ -2710,17 +2695,14 @@ export function instagram(
   };
 
   const messengerProfile = (account: ConnectedAccountRef) =>
-    `/${encodeURIComponent(account.accountId)}/messenger_profile`;
+    node(account.accountId, "/messenger_profile");
 
   const confirmProfileWrite = (result: JsonValue) => {
     if (!isJsonObject(result) || result["success"] !== true)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: messageOperation,
-        message:
-          "Instagram did not confirm the messaging profile change. Read it back before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(
+        messageOperation,
+        "Instagram did not confirm the messaging profile change. Read it back before retrying.",
+      );
   };
 
   /**
@@ -2732,13 +2714,10 @@ export function instagram(
     const recipient = isJsonObject(result) ? result["recipient_id"] : undefined;
 
     if (!isJsonObject(result) || (recipient !== undefined && recipient !== recipientId))
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: messageOperation,
-        message:
-          "Instagram did not confirm the sender action. Read the conversation before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      uncertain(
+        messageOperation,
+        "Instagram did not confirm the sender action. Read the conversation before retrying.",
+      );
   };
 
   const sendMessage = async ({
@@ -2755,21 +2734,16 @@ export function instagram(
     authorize(account, context);
 
     if (!text.trim())
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "instagram.messages.write",
-        message: "Instagram messages require non-empty text.",
-      });
+      reject("instagram.messages.write", "Instagram messages require non-empty text.");
 
     if (new TextEncoder().encode(text).byteLength > 1000)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "instagram.messages.write",
-        message: "Instagram message text must be 1,000 UTF-8 bytes or fewer.",
-      });
+      reject(
+        "instagram.messages.write",
+        "Instagram message text must be 1,000 UTF-8 bytes or fewer.",
+      );
 
     const result = writeObject(
-      await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+      await request(node(account.accountId, "/messages"), context, {
         recipient: { id: recipientId },
         message: { text },
       }),
@@ -3253,15 +3227,11 @@ export function instagram(
         try {
           for (const item of media) {
             if (item.source.kind !== "https-url")
-              throw new SocialError({
-                code: "invalid_input",
-                operation: "posts.publish",
-                message: "Public HTTPS media required.",
-              });
+              reject("posts.publish", "Public HTTPS media required.");
             await workflows.update(workflow.id, { stage: "unknown" });
 
             const created = writeObject(
-              await request(`/${encodeURIComponent(target.account.accountId)}/media`, context, {
+              await request(node(target.account.accountId, "/media"), context, {
                 ...(item.kind === "image"
                   ? {
                       image_url: item.source.url,
@@ -3330,7 +3300,7 @@ export function instagram(
         const fields = [...mediaReadFields, ...ownerCounterFields];
 
         return publicFields(
-          await request(`/${encodeURIComponent(ref.postId)}`, context, undefined, {
+          await request(node(ref.postId), context, undefined, {
             fields: fields.join(","),
           }),
           fields,
@@ -3345,11 +3315,11 @@ export function instagram(
 
         if (workflow) {
           if (workflow.backend !== ref.backend || workflow.accountId !== ref.accountId)
-            throw new SocialError({
-              code: "unauthorized",
-              operation: "instagram.posts.status",
-              message: "Instagram workflow handle is not authorized for this account.",
-            });
+            reject(
+              "instagram.posts.status",
+              "Instagram workflow handle is not authorized for this account.",
+              "unauthorized",
+            );
 
           const account = {
             kind: "connected-account" as const,
@@ -3429,7 +3399,7 @@ export function instagram(
         };
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(ref.postId)}/comments`, context, undefined, query),
+          await request(node(ref.postId, "/comments"), context, undefined, query),
           "instagram.comments.read",
         );
 
@@ -3443,7 +3413,7 @@ export function instagram(
         authorize(ref, context);
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(ref.commentId)}/replies`, context, {
+          await request(node(ref.commentId, "/replies"), context, {
             message: content.text,
           }),
           "instagram.comments.write",
@@ -3483,14 +3453,14 @@ export function instagram(
         authorize(ref, context);
 
         const media = validatedObject(
-          await request(`/${encodeURIComponent(ref.postId)}`, context, undefined, {
+          await request(node(ref.postId), context, undefined, {
             fields: "media_product_type",
           }),
           "instagram.analytics.read",
         );
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(ref.postId)}/insights`, context, undefined, {
+          await request(node(ref.postId, "/insights"), context, undefined, {
             metric:
               // `views` replaces the deprecated `impressions` metric (Graph v26.0).
               media["media_product_type"] === "STORY"
@@ -3532,7 +3502,7 @@ export function instagram(
 
         if (input.profileId === undefined && input.handle === undefined) {
           const own = validatedObject(
-            await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+            await request(node(account.accountId), context, undefined, {
               fields:
                 flavor === "facebook-login"
                   ? `id,${ownProfileFields}`
@@ -3547,7 +3517,7 @@ export function instagram(
           if (ownId !== undefined) profile = { ...profile, id: ownId };
         } else if (input.profileId !== undefined) {
           profile = publicFields(
-            await request(`/${encodeURIComponent(input.profileId)}`, context, undefined, {
+            await request(node(input.profileId), context, undefined, {
               fields:
                 "id,username,name,biography,profile_picture_url,followers_count,follows_count,media_count,website",
             }),
@@ -3558,22 +3528,16 @@ export function instagram(
           const username = input.handle;
 
           if (username === undefined)
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "profiles.read",
-              message: "An Instagram profile ID or handle is required.",
-            });
+            reject("profiles.read", "An Instagram profile ID or handle is required.");
 
           if (!/^[A-Za-z0-9._]{1,30}$/.test(username))
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "profiles.read",
-              message:
-                "Instagram profile handles must contain only letters, numbers, periods, or underscores.",
-            });
+            reject(
+              "profiles.read",
+              "Instagram profile handles must contain only letters, numbers, periods, or underscores.",
+            );
 
           const response = object(
-            await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+            await request(node(account.accountId), context, undefined, {
               fields: `business_discovery.username(${username}){id,username,biography,followers_count,media_count,website}`,
             }),
           );
@@ -3618,7 +3582,7 @@ export function instagram(
 
         confirmWrite(
           await request(
-            `/${encodeURIComponent(commentId)}`,
+            node(commentId),
             context,
             undefined,
             { hide: String(hidden) },
@@ -3632,7 +3596,7 @@ export function instagram(
         authorize(account, context);
 
         confirmWrite(
-          await request(`/${encodeURIComponent(commentId)}`, context, undefined, {}, "DELETE"),
+          await remove(node(commentId), context),
           "instagram.comments.delete",
           "Instagram did not confirm the comment deletion. Read the comment before retrying.",
         );
@@ -3642,7 +3606,7 @@ export function instagram(
 
         confirmWrite(
           await request(
-            `/${encodeURIComponent(mediaId)}`,
+            node(mediaId),
             context,
             undefined,
             { comment_enabled: String(enabled) },
@@ -3663,7 +3627,7 @@ export function instagram(
 
         return page(
           validatedObject(
-            await request(`/${encodeURIComponent(commentId)}/replies`, context, undefined, query),
+            await request(node(commentId, "/replies"), context, undefined, query),
             "instagram.comments.replies.read",
           ),
           ["id", "text", "timestamp", "username"],
@@ -3676,7 +3640,7 @@ export function instagram(
         requireFacebookLoginForMentionLookup("mentioned_media");
 
         return validatedObject(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: `mentioned_media.media_id(${encodeURIComponent(mediaId)}){id,caption,media_type,media_url,timestamp,username,comments_count,like_count}`,
           }),
           "instagram.mentions.read",
@@ -3687,7 +3651,7 @@ export function instagram(
         requireFacebookLoginForMentionLookup("mentioned_comment");
 
         return validatedObject(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: `mentioned_comment.comment_id(${encodeURIComponent(commentId)}){id,text,timestamp,like_count,media}`,
           }),
           "instagram.mentions.read",
@@ -3723,19 +3687,17 @@ export function instagram(
         requireFacebookLogin("instagram.profiles.businessDiscovery");
 
         if (!/^[A-Za-z0-9._]{1,30}$/.test(username))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "instagram.profiles.businessDiscovery",
-            message:
-              "Business discovery usernames must contain only letters, numbers, periods, or underscores.",
-          });
+          reject(
+            "instagram.profiles.businessDiscovery",
+            "Business discovery usernames must contain only letters, numbers, periods, or underscores.",
+          );
 
         const selectedFields =
           fields ??
           `business_discovery.username(${username}){id,username,biography,followers_count,media_count,website,media.limit(25){id,caption,media_type,permalink,timestamp}}`;
 
         return object(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: selectedFields,
           }),
         );
@@ -3805,7 +3767,7 @@ export function instagram(
 
         return publicFields(
           validatedObject(
-            await request(`/${encodeURIComponent(audioId)}`, context, undefined, {
+            await request(node(audioId), context, undefined, {
               user_id: account.accountId,
             }),
             "instagram.audio.search",
@@ -3822,7 +3784,7 @@ export function instagram(
           stage === "container" ? "copyright_check_status" : "copyright_check_information";
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(id)}`, context, undefined, { fields: field }),
+          await request(node(id), context, undefined, { fields: field }),
           "instagram.posts.copyrightCheck",
         );
 
@@ -3837,11 +3799,11 @@ export function instagram(
         const matches = summary["matches_found"];
 
         if (!isBoolean(matches))
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "instagram.posts.copyrightCheck",
-            message: "Instagram returned a copyright check without matches_found.",
-          });
+          reject(
+            "instagram.posts.copyrightCheck",
+            "Instagram returned a copyright check without matches_found.",
+            "upstream_failure",
+          );
 
         return { status: string(summary["status"]), matchesFound: matches, native };
       },
@@ -3869,7 +3831,7 @@ export function instagram(
 
         const created = writeObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/media`,
+            node(account.accountId, "/media"),
             context,
             {
               media_type: mediaType,
@@ -3972,13 +3934,10 @@ export function instagram(
           parsed = parseUploadResponse(await response.text());
         } catch {
           // The fetch error can carry the upload URL, so it is not kept as the cause.
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "instagram.media.upload",
-            message:
-              "The Instagram video upload did not return a readable response. Read getUploadStatus and resume from bytes_transferred.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(
+            "instagram.media.upload",
+            "The Instagram video upload did not return a readable response. Read getUploadStatus and resume from bytes_transferred.",
+          );
         } finally {
           clearTimeout(timer);
         }
@@ -4022,7 +3981,7 @@ export function instagram(
         requireFacebookLogin("instagram.media.upload");
 
         return validatedObject(
-          await request(`/${encodeURIComponent(containerId)}`, context, undefined, {
+          await request(node(containerId), context, undefined, {
             fields: "id,status,status_code,video_status",
           }),
           "instagram.media.upload",
@@ -4033,7 +3992,7 @@ export function instagram(
 
         return page(
           validatedObject(
-            await request(`/${encodeURIComponent(mediaId)}/children`, context, undefined, {
+            await request(node(mediaId, "/children"), context, undefined, {
               fields: childFields.join(","),
             }),
             "instagram.posts.read",
@@ -4091,7 +4050,7 @@ export function instagram(
         requireFacebookLogin("instagram.collaboration.read");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(mediaId)}/collaborators`, context, undefined, {
+          await request(node(mediaId, "/collaborators"), context, undefined, {
             fields: "id,username,invite_status",
           }),
           "instagram.collaboration.read",
@@ -4132,7 +4091,7 @@ export function instagram(
 
         const result = writeObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/collaboration_invites`,
+            node(account.accountId, "/collaboration_invites"),
             context,
             { media_id: mediaId, accept },
           ),
@@ -4140,12 +4099,10 @@ export function instagram(
         );
 
         if (result["success"] !== true)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "instagram.collaboration.write",
-            message: "Instagram did not confirm the collaboration invite response.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(
+            "instagram.collaboration.write",
+            "Instagram did not confirm the collaboration invite response.",
+          );
       },
       async findConversation({ account, userId, context }) {
         authorize(account, context);
@@ -4153,7 +4110,7 @@ export function instagram(
 
         const result = validatedObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/conversations`,
+            node(account.accountId, "/conversations"),
             context,
             undefined,
             {
@@ -4172,11 +4129,11 @@ export function instagram(
         const conversationId = string(object(first)["id"]);
 
         if (data.length > 1 || conversationId.length === 0)
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "instagram.messages.read",
-            message: "Instagram returned an unexpected conversation lookup result.",
-          });
+          reject(
+            "instagram.messages.read",
+            "Instagram returned an unexpected conversation lookup result.",
+            "upstream_failure",
+          );
 
         return {
           kind: "conversation",
@@ -4227,7 +4184,7 @@ export function instagram(
 
         const result = validatedObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/connected_threads_user`,
+            node(account.accountId, "/connected_threads_user"),
             context,
             undefined,
             { fields: "threads_user_id" },
@@ -4295,7 +4252,7 @@ export function instagram(
 
         const result = writeObject(
           await request(
-            `/${encodeURIComponent(account.accountId)}/upcoming_events`,
+            node(account.accountId, "/upcoming_events"),
             context,
             eventFields(event, "create"),
           ),
@@ -4316,19 +4273,17 @@ export function instagram(
           );
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(eventId)}`, context, fields),
+          await request(node(eventId), context, fields),
           "instagram.events.write",
         );
 
         // Meta answers an update with the event's ID; any other ID does not confirm this event.
         // https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/upcoming-events
         if (writeId(result, "id", "instagram.events.write") !== eventId)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "instagram.events.write",
-            message: "Instagram did not confirm the event update. Read the event before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(
+            "instagram.events.write",
+            "Instagram did not confirm the event update. Read the event before retrying.",
+          );
 
         return { id: eventId };
       },
@@ -4350,7 +4305,7 @@ export function instagram(
         const message = nonEmptyText(text, "instagram.comments.write", "Comment text");
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(mediaId)}/comments`, context, { message }),
+          await request(node(mediaId, "/comments"), context, { message }),
           "instagram.comments.write",
         );
 
@@ -4372,7 +4327,7 @@ export function instagram(
         ];
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(commentId)}`, context, undefined, {
+          await request(node(commentId), context, undefined, {
             fields: fields.join(","),
           }),
           "instagram.comments.read",
@@ -4393,7 +4348,7 @@ export function instagram(
         requireFacebookLogin("instagram.comments.read");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(mediaId)}/ordered_comments`, context, undefined, {
+          await request(node(mediaId, "/ordered_comments"), context, undefined, {
             fields: commentFields.join(","),
             limit: String(pageLimit(limit)),
             ...definedFields({ after: cursor }),
@@ -4408,7 +4363,7 @@ export function instagram(
         const message = nonEmptyText(text, "instagram.mentions.reply", "Mention reply text");
 
         const result = writeObject(
-          await request(`/${encodeURIComponent(account.accountId)}/mentions`, context, {
+          await request(node(account.accountId, "/mentions"), context, {
             media_id: nonEmptyText(mediaId, "instagram.mentions.reply", "mediaId"),
             message,
             ...definedFields({ comment_id: commentId }),
@@ -4423,7 +4378,7 @@ export function instagram(
         const message = outgoingMessageWire({ kind: "text", text });
 
         return sentMessage(
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { comment_id: nonEmptyText(commentId, messageOperation, "commentId") },
             message,
           }),
@@ -4441,7 +4396,7 @@ export function instagram(
         const body = outgoingMessageWire(message);
 
         return sentMessage(
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: nonEmptyText(recipientId, messageOperation, "recipientId") },
             message: body,
             ...definedFields({
@@ -4457,7 +4412,7 @@ export function instagram(
 
         senderActionAnswer(
           recipientId,
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: recipientId },
             sender_action: "react",
             payload: {
@@ -4472,7 +4427,7 @@ export function instagram(
 
         senderActionAnswer(
           recipientId,
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: recipientId },
             sender_action: "unreact",
             payload: { message_id: nonEmptyText(messageId, messageOperation, "messageId") },
@@ -4487,7 +4442,7 @@ export function instagram(
 
         senderActionAnswer(
           recipientId,
-          await request(`/${encodeURIComponent(account.accountId)}/messages`, context, {
+          await request(node(account.accountId, "/messages"), context, {
             recipient: { id: nonEmptyText(recipientId, messageOperation, "recipientId") },
             sender_action: action,
           }),
@@ -4611,7 +4566,7 @@ export function instagram(
         authorize(account, context);
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(recipientId)}`, context, undefined, {
+          await request(node(recipientId), context, undefined, {
             fields:
               "name,username,profile_pic,follower_count,is_user_follow_business,is_business_follow_user,is_verified_user",
           }),
@@ -4651,7 +4606,7 @@ export function instagram(
 
         return insightRows(
           validatedObject(
-            await request(`/${encodeURIComponent(mediaId)}/insights`, context, undefined, {
+            await request(node(mediaId, "/insights"), context, undefined, {
               metric: metrics.join(","),
               ...definedFields({ breakdown }),
             }),
@@ -4684,7 +4639,7 @@ export function instagram(
         return insightRows(
           validatedObject(
             await request(
-              `/${encodeURIComponent(account.accountId)}/insights`,
+              node(account.accountId, "/insights"),
               context,
               undefined,
               {
@@ -4722,7 +4677,7 @@ export function instagram(
         const [row] = insightRows(
           validatedObject(
             await request(
-              `/${encodeURIComponent(account.accountId)}/insights`,
+              node(account.accountId, "/insights"),
               context,
               undefined,
               {
@@ -4738,12 +4693,11 @@ export function instagram(
         );
 
         if (row === undefined)
-          throw new SocialError({
-            code: "upstream_failure",
+          reject(
             operation,
-            message:
-              "Instagram returned no demographics row. Meta omits demographics for accounts under 100 followers or engagements.",
-          });
+            "Instagram returned no demographics row. Meta omits demographics for accounts under 100 followers or engagements.",
+            "upstream_failure",
+          );
 
         return row;
       },
@@ -4763,7 +4717,7 @@ export function instagram(
           pageId === undefined ? account.accountId : numericId(pageId, operation, "pageId");
 
         const result = await request(
-          `/${encodeURIComponent(target)}/subscribed_apps`,
+          node(target, "/subscribed_apps"),
           context,
           undefined,
           { subscribed_fields: fields.join(",") },
@@ -4771,12 +4725,7 @@ export function instagram(
         );
 
         if (!isJsonObject(result) || result["success"] !== true)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation,
-            message: "Instagram did not confirm the webhook subscription.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(operation, "Instagram did not confirm the webhook subscription.");
       },
       async getClientBusinessId({ context }) {
         requireFacebookLogin("instagram.accounts.discover");
@@ -4819,7 +4768,7 @@ export function instagram(
           );
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(pageId)}`, context, undefined, {
+          await request(node(pageId), context, undefined, {
             fields: "instagram_business_account{id,username}",
           }),
           "instagram.accounts.discover",
@@ -4839,7 +4788,7 @@ export function instagram(
         requireFacebookLogin("instagram.product.tagging");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(account.accountId)}`, context, undefined, {
+          await request(node(account.accountId), context, undefined, {
             fields: "shopping_product_tag_eligibility",
           }),
           "instagram.product.tagging",
@@ -4895,7 +4844,7 @@ export function instagram(
         requireFacebookLogin("instagram.product.tagging");
 
         const result = validatedObject(
-          await request(`/${encodeURIComponent(mediaId)}/product_tags`, context),
+          await request(node(mediaId, "/product_tags"), context),
           "instagram.product.tagging",
         );
 
@@ -4934,7 +4883,7 @@ export function instagram(
           };
         });
 
-        const result = await request(`/${encodeURIComponent(mediaId)}/product_tags`, context, {
+        const result = await request(node(mediaId, "/product_tags"), context, {
           updated_tags,
         });
 
@@ -4943,12 +4892,10 @@ export function instagram(
         const confirmed = isJsonObject(result) && result["success"] === true;
 
         if (!confirmed)
-          throw new SocialError({
-            code: "ambiguous_outcome",
+          uncertain(
             operation,
-            message: "Instagram did not confirm the product tag update. Read the tags back.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+            "Instagram did not confirm the product tag update. Read the tags back.",
+          );
       },
       async resumePublication(
         account: ConnectedAccountRef,
@@ -4963,11 +4910,11 @@ export function instagram(
           workflow.backend !== context.backendInstance ||
           workflow.accountId !== account.accountId
         )
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "instagram.posts.resume",
-            message: "Instagram workflow handle is not authorized for this account.",
-          });
+          reject(
+            "instagram.posts.resume",
+            "Instagram workflow handle is not authorized for this account.",
+            "unauthorized",
+          );
 
         return resumeWorkflow(workflow, account, context);
       },
@@ -4995,7 +4942,7 @@ export function instagram(
         });
 
         const created = writeObject(
-          await request(`/${encodeURIComponent(account.accountId)}/media`, context, {
+          await request(node(account.accountId, "/media"), context, {
             media_type: "REELS",
             video_url: videoUrl,
             ...definedFields({ caption: caption === "" ? undefined : caption }),
@@ -5031,7 +4978,7 @@ export function instagram(
         });
 
         const created = writeObject(
-          await request(`/${encodeURIComponent(account.accountId)}/media`, context, {
+          await request(node(account.accountId, "/media"), context, {
             media_type: "STORIES",
             ...(videoUrl === undefined ? { image_url: mediaUrl } : { video_url: videoUrl }),
             ...fields,
@@ -5056,11 +5003,10 @@ export function instagram(
         const normalized = hashtag.replace(/^#/, "").trim();
 
         if (!normalized)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "instagram.hashtags.search",
-            message: "Instagram hashtag search requires a non-empty hashtag name.",
-          });
+          reject(
+            "instagram.hashtags.search",
+            "Instagram hashtag search requires a non-empty hashtag name.",
+          );
 
         const result = validatedObject(
           await request("/ig_hashtag_search", context, undefined, {
@@ -5083,7 +5029,7 @@ export function instagram(
 
         return object(
           await request(
-            `/${encodeURIComponent(account.accountId)}/content_publishing_limit`,
+            node(account.accountId, "/content_publishing_limit"),
             context,
             undefined,
             { fields: "config,quota_usage" },

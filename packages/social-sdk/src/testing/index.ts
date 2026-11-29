@@ -1,5 +1,5 @@
+import { fail } from "../core/client-support.js";
 import {
-  SocialError,
   connectedAccountRef,
   defineAdapter,
   platformPostRef,
@@ -227,14 +227,8 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
         record("accounts.get", context, ref);
         const found = accounts.find((account) => account.ref.accountId === ref.accountId);
 
-        if (found === undefined) {
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "accounts.get",
-            message: "Mock account was not found",
-            account: ref,
-          });
-        }
+        if (found === undefined)
+          fail("invalid_input", "accounts.get", "Mock account was not found", { account: ref });
 
         return found;
       },
@@ -329,25 +323,19 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
             },
           };
 
-          if (scenario === "accepted-response-lost") {
-            throw new SocialError({
-              code: "ambiguous_outcome",
-              operation: "posts.publish",
-              message: "The mock backend accepted the request but the response was lost",
-              account: target.account,
-              retryDisposition: { kind: "reconcile-first" },
-            });
-          }
+          if (scenario === "accepted-response-lost")
+            fail(
+              "ambiguous_outcome",
+              "posts.publish",
+              "The mock backend accepted the request but the response was lost",
+              { account: target.account, retryDisposition: { kind: "reconcile-first" } },
+            );
 
-          if (scenario === "reconnect-required") {
-            throw new SocialError({
-              code: "reconnect_required",
-              operation: "posts.publish",
-              message: "Reconnect the mock account",
+          if (scenario === "reconnect-required")
+            fail("reconnect_required", "posts.publish", "Reconnect the mock account", {
               account: target.account,
               retryDisposition: { kind: "after-reconnect" },
             });
-          }
 
           if (scenario === "mixed-success-failure" && target.targetIndex % 2 === 1) {
             return {
@@ -446,13 +434,8 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
           }),
         );
 
-        if (scenario === "cancelled-polling" && context.signal?.aborted) {
-          throw new SocialError({
-            code: "cancelled",
-            operation: "posts.getDelivery",
-            message: "Mock polling was cancelled",
-          });
-        }
+        if (scenario === "cancelled-polling" && context.signal?.aborted)
+          fail("cancelled", "posts.getDelivery", "Mock polling was cancelled");
 
         const saved = deliveries.get(ref.deliveryId);
 
@@ -462,11 +445,11 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
           saved.account.platform !== ref.platform ||
           saved.account.backend !== ref.backend
         )
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "posts.getDelivery",
-            message: "Mock delivery does not belong to this account.",
-          });
+          fail(
+            "unauthorized",
+            "posts.getDelivery",
+            "Mock delivery does not belong to this account.",
+          );
 
         if (saved.state !== "processing" || !processingAdvanced) return structuredClone(saved);
 
@@ -497,11 +480,7 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
               account.ref.accountId === post.accountId && account.ref.platform === post.platform,
           )
         )
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "comments.read",
-            message: "Mock account is not authorized",
-          });
+          fail("unauthorized", "comments.read", "Mock account is not authorized");
 
         return {
           items: [{ id: "comment-1", text: "Can you share more about this?", postId: post.postId }],
@@ -517,11 +496,11 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
               account.ref.platform === comment.platform,
           )
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.write",
-            message: "Select the returned mock comment and provide reply text",
-          });
+          fail(
+            "invalid_input",
+            "comments.write",
+            "Select the returned mock comment and provide reply text",
+          );
         record("comments.reply", context, connectedAccountRef(comment));
 
         return { ...comment, commentId: `mock-reply-${sequence}` };
@@ -677,13 +656,8 @@ export function mockBackend(options: MockBackendOptions = {}): MockSocialAdapter
         record("webhooks.decode", context);
         const parsed: unknown = JSON.parse(decoder.decode(input.body));
 
-        if (!isJsonValue(parsed) || !isJsonObject(parsed)) {
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "webhooks.decode",
-            message: "Invalid mock webhook body",
-          });
-        }
+        if (!isJsonValue(parsed) || !isJsonObject(parsed))
+          fail("invalid_input", "webhooks.decode", "Invalid mock webhook body");
 
         const entries: [string, JsonPrimitive][] = [];
 

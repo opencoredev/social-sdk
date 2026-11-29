@@ -1,5 +1,5 @@
 import { defineAdapter } from "../core/adapter.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode, type SocialErrorOptions } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
 import type {
   AccountRecord,
@@ -29,6 +29,12 @@ import {
   optionalString,
   type JsonField,
 } from "../transport/validation.js";
+
+const socialError = (
+  code: SocialErrorCode,
+  operation: string,
+  details: Omit<SocialErrorOptions, "code" | "operation">,
+) => new SocialError({ code, operation, ...details });
 
 /**
  * Pinterest API v5. Sources, checked 2026-11-25 against the OpenAPI description 5.32.0
@@ -199,9 +205,7 @@ function storeLimit(value: number | undefined, fallback: number, minimum: number
   if (value === undefined) return fallback;
 
   if (!Number.isSafeInteger(value) || value < minimum)
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
+    throw socialError("invalid_config", "createAdapter", {
       message: `Pinterest size and retention limits must be safe integers of at least ${String(minimum)}.`,
     });
 
@@ -377,9 +381,7 @@ export function pinterest(
   options: PinterestOptions,
 ): import("../core/adapter.js").SocialAdapter<PinterestNative> {
   if (!options.auth.accessToken.trim() || !numericId(options.auth.accountId))
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
+    throw socialError("invalid_config", "createAdapter", {
       message: "Configure a Pinterest access token and the numeric Pinterest user account ID.",
     });
 
@@ -407,9 +409,7 @@ export function pinterest(
       ref.platform !== "pinterest" ||
       ref.accountId !== options.auth.accountId
     )
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "pinterest",
+      throw socialError("unauthorized", "pinterest", {
         message: "Account reference does not belong to this Pinterest authorization.",
       });
   };
@@ -959,9 +959,7 @@ export function pinterest(
   /** Video workflows exist only in production, so a sandbox adapter never reads or continues one. */
   const rejectSandboxVideo = (operation: string) => {
     if (sandbox)
-      throw new SocialError({
-        code: "unsupported_capability",
-        operation,
+      throw socialError("unsupported_capability", operation, {
         message: "Pinterest's sandbox cannot create video Pins, so it has no video workflows.",
       });
   };
@@ -977,16 +975,12 @@ export function pinterest(
     const workflow = await workflows.get(ref.deliveryId);
 
     if (workflow === undefined)
-      throw new SocialError({
-        code: "not_found",
-        operation,
+      throw socialError("not_found", operation, {
         message: "The configured workflow store has no Pinterest video Pin with this delivery ID.",
       });
 
     if (workflow.backend !== ref.backend || workflow.accountId !== ref.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation,
+      throw socialError("unauthorized", operation, {
         message: "The Pinterest workflow belongs to a different account.",
       });
 
@@ -1015,9 +1009,7 @@ export function pinterest(
   ): Promise<DeliveryOutcome> => {
     if (!(await workflows.claim(id))) {
       if ((await workflows.get(id)) === undefined)
-        throw new SocialError({
-          code: "not_found",
-          operation: "pinterest.posts.status",
+        throw socialError("not_found", "pinterest.posts.status", {
           message: "The Pinterest video workflow is no longer in the store.",
         });
 
@@ -1037,9 +1029,7 @@ export function pinterest(
       const current = await workflows.get(id);
 
       if (current === undefined)
-        throw new SocialError({
-          code: "not_found",
-          operation: "pinterest.posts.status",
+        throw socialError("not_found", "pinterest.posts.status", {
           message: "The Pinterest video workflow disappeared from the store.",
         });
 
@@ -1066,9 +1056,7 @@ export function pinterest(
   };
 
   const unreadableMedia = () =>
-    new SocialError({
-      code: "upstream_failure",
-      operation: "pinterest.posts.status",
+    socialError("upstream_failure", "pinterest.posts.status", {
       message: "Pinterest returned an unreadable media status. No Pin was requested.",
     });
 
@@ -1189,9 +1177,7 @@ export function pinterest(
     } catch (error) {
       // The operation budget ran out or was cancelled before the upload started.
       if (error instanceof SocialError)
-        return new SocialError({
-          code: error.code === "cancelled" ? "cancelled" : "timeout",
-          operation: "media.upload",
+        return socialError(error.code === "cancelled" ? "cancelled" : "timeout", "media.upload", {
           message: "The operation ended before the video upload started. No file or Pin was sent.",
           details: { mediaId },
           retryDisposition: { kind: "never" },
@@ -1205,21 +1191,21 @@ export function pinterest(
         return "unconfirmed";
 
       if (error.kind === "cancelled")
-        return new SocialError({
-          code: "cancelled",
-          operation: "media.upload",
+        return socialError("cancelled", "media.upload", {
           message: "The video upload was cancelled before it was sent. No Pin was created.",
           details: { mediaId },
         });
 
       if (error.status === undefined)
-        return new SocialError({
-          code: error.kind === "timeout" ? "timeout" : "upstream_failure",
-          operation: "media.upload",
-          message: "The video upload could not be sent. No Pin was created.",
-          details: { mediaId },
-          retryDisposition: { kind: "never" },
-        });
+        return socialError(
+          error.kind === "timeout" ? "timeout" : "upstream_failure",
+          "media.upload",
+          {
+            message: "The video upload could not be sent. No Pin was created.",
+            details: { mediaId },
+            retryDisposition: { kind: "never" },
+          },
+        );
 
       return new SocialError({
         code: error.status === 429 ? "rate_limited" : "media_error",
@@ -1238,9 +1224,7 @@ export function pinterest(
     const account = object(await request("/user_account", context));
 
     if (account["id"] !== options.auth.accountId)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "pinterest.accounts.read",
+      throw socialError("unauthorized", "pinterest.accounts.read", {
         message: "The Pinterest token belongs to a different user account.",
       });
 
@@ -1433,9 +1417,7 @@ export function pinterest(
         const prepared = plan(target);
 
         if (prepared.issues.length > 0)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "pinterest.posts.publish",
+          throw socialError("invalid_input", "pinterest.posts.publish", {
             message: "The Pinterest target did not pass preparation.",
             issues: prepared.issues,
           });
@@ -1558,9 +1540,7 @@ export function pinterest(
         authorize(ref, context);
 
         if (!numericId(ref.postId))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "pinterest.posts.removeFromPlatform",
+          throw socialError("invalid_input", "pinterest.posts.removeFromPlatform", {
             message: "Pinterest Pin IDs are numeric.",
           });
 
@@ -1579,9 +1559,7 @@ export function pinterest(
           answer.status !== 204 &&
           !(answer.status === 200 && isJsonObject(body) && body["id"] === ref.postId)
         )
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "pinterest.posts.removeFromPlatform",
+          throw socialError("ambiguous_outcome", "pinterest.posts.removeFromPlatform", {
             message:
               "Pinterest returned an unreadable answer to the deletion. Reconcile before retrying.",
             retryDisposition: { kind: "reconcile-first" },
@@ -1603,9 +1581,7 @@ export function pinterest(
         const limit = input.limit ?? 25;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "pinterest.boards.read",
+          throw socialError("invalid_input", "pinterest.boards.read", {
             message: "Pinterest board pages hold 1 to 250 boards.",
           });
 
@@ -1614,9 +1590,7 @@ export function pinterest(
           input.privacy !== "PUBLIC" &&
           input.privacy !== "PROTECTED"
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "pinterest.boards.read",
+          throw socialError("invalid_input", "pinterest.boards.read", {
             message: "List PUBLIC or PROTECTED boards. Secret boards are not supported.",
           });
 
@@ -1643,9 +1617,7 @@ export function pinterest(
           .filter((board) => board["privacy"] === "PUBLIC" || board["privacy"] === "PROTECTED");
 
         if (items.some((board) => !numericId(board["id"])))
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "pinterest.boards.read",
+          throw socialError("upstream_failure", "pinterest.boards.read", {
             message: "Pinterest returned a board without a numeric ID.",
           });
 

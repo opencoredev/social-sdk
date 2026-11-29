@@ -65,6 +65,14 @@ import {
   type ManagedOptions,
   type PublishFormats,
 } from "./common.js";
+import {
+  httpsOrigin,
+  isPublicHttps,
+  planChecks,
+  postRecordId,
+  reject,
+  withoutKeys,
+} from "./shared.js";
 
 export interface PostizOptions extends ManagedOptions {
   /**
@@ -502,20 +510,6 @@ interface PostizPlan {
   readonly mainImage?: string;
 }
 
-function withoutKeys(config: JsonObject, keys: readonly string[]): JsonObject {
-  return Object.fromEntries(Object.entries(config).filter(([key]) => !keys.includes(key)));
-}
-
-function isPublicHttps(value: string): boolean {
-  try {
-    httpsUrl(value);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /** A link the target maps natively: a Facebook link preview or a Reddit link post. */
 function mappedLink(target: PreparedPublishTarget): string | undefined {
   const link = target.content.link;
@@ -528,36 +522,11 @@ function mappedLink(target: PreparedPublishTarget): string | undefined {
 
 /** Parse the Postiz-specific options of one target into issues and the request additions. */
 function postizPlan(target: PreparedPublishTarget, config: JsonObject) {
-  const issues: PreparationIssue[] = [];
+  const { issues, fail, flag, text, objectOption } = planChecks(target, config);
   const platform = target.account.platform;
   const media = target.content.media ?? [];
   const videos = media.filter((item) => item.kind === "video");
   const settings: Record<string, JsonValue> = {};
-
-  const fail = (code: string, message: string) =>
-    issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
-
-  const flag = (key: string): boolean | undefined => {
-    const value = config[key];
-
-    if (value === undefined || isBoolean(value)) return value;
-
-    fail("options.boolean", `${key} must be a boolean.`);
-
-    return undefined;
-  };
-
-  const text = (key: string, code: string): string | undefined => {
-    const value = config[key];
-
-    if (value === undefined) return undefined;
-
-    if (isString(value) && value.trim() !== "") return value;
-
-    fail(code, `${key} must be a non-empty string when set.`);
-
-    return undefined;
-  };
 
   const strings = (key: string, code: string): readonly string[] | undefined => {
     const value = config[key];
@@ -578,19 +547,6 @@ function postizPlan(target: PreparedPublishTarget, config: JsonObject) {
     }
 
     return items;
-  };
-
-  const objectOption = (key: string, code: string, fields: readonly string[]) => {
-    const value = config[key];
-
-    if (value === undefined) return undefined;
-
-    if (isJsonObject(value) && Object.keys(value).every((field) => fields.includes(field)))
-      return value;
-
-    fail(code, `${key} takes only ${fields.join(", ")}.`);
-
-    return undefined;
   };
 
   const draft = flag("saveToDraft") === true;
@@ -1315,27 +1271,12 @@ function channelCapabilities(): CapabilityDeclaration[] {
 
 const day = 24 * 60 * 60 * 1000;
 
-const reject = (operation: string, message: string): never => {
-  throw new SocialError({ code: "invalid_input", operation, message });
-};
-
 function baseUrl(value: string | undefined): string {
-  let url: URL | undefined;
-
-  try {
-    url = new URL(value ?? cloudBaseUrl);
-  } catch {
-    url = undefined;
-  }
-
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createAdapter",
-      message: "Configure the Postiz public API base URL as an HTTPS URL without credentials.",
-    });
-
-  return url.href.replace(/\/+$/, "");
+  return httpsOrigin(
+    value ?? cloudBaseUrl,
+    "createAdapter",
+    "Configure the Postiz public API base URL as an HTTPS URL without credentials.",
+  ).href.replace(/\/+$/, "");
 }
 
 /**
@@ -1432,22 +1373,6 @@ function analyticsMetrics(result: JsonValue, source: string, fetchedAt: string):
   }
 
   return values;
-}
-
-function postRecordId(ref: PostizPostRef): string {
-  switch (ref.kind) {
-    case "delivery":
-      return ref.deliveryId;
-    case "scheduled-job":
-      return ref.jobId;
-    case "backend-post":
-      return ref.recordId;
-    default: {
-      const exhaustive: never = ref;
-
-      return exhaustive;
-    }
-  }
 }
 
 function pageNumber(value: number | undefined, first: number, operation: string): string {
@@ -3516,24 +3441,12 @@ export async function exchangePostizCode(
   };
 }
 
-function originUrl(value: string, operation: string): URL {
-  let url: URL | undefined;
-
-  try {
-    url = new URL(value);
-  } catch {
-    url = undefined;
-  }
-
-  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
-    throw new SocialError({
-      code: "invalid_config",
-      operation,
-      message: "Configure the Postiz web app URL as an HTTPS URL without credentials.",
-    });
-
-  return url;
-}
+const originUrl = (value: string, operation: string) =>
+  httpsOrigin(
+    value,
+    operation,
+    "Configure the Postiz web app URL as an HTTPS URL without credentials.",
+  );
 
 function exchangeError(error: HttpError, operation: string): SocialError {
   // Postiz answers 401 for an unknown client or wrong secret and 400 for a code that is

@@ -1,6 +1,6 @@
 // Helpers shared by createSocial and its opt-in extensions. Not exported from the package.
 import type { InboxSource, PublishCallOptions, PublishRetryPolicy } from "./client.js";
-import { SocialError } from "./errors.js";
+import { SocialError, type SocialErrorCode, type SocialErrorOptions } from "./errors.js";
 import type {
   AdapterOperationContext,
   PublishRequest,
@@ -10,6 +10,16 @@ import type {
   PreparedPublishTarget,
   PublishTarget,
 } from "./types.js";
+
+/** Throws a SocialError; the optional fields join the code, operation, and message. */
+export function fail(
+  code: SocialErrorCode,
+  operation: string,
+  message: string,
+  fields?: Omit<SocialErrorOptions, "code" | "operation" | "message">,
+): never {
+  throw new SocialError({ code, operation, message, ...fields });
+}
 
 export function targetKey(account: ConnectedAccountRef): string {
   return JSON.stringify([account.backend, account.platform, account.accountId]);

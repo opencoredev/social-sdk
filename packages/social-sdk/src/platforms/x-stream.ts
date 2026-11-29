@@ -387,12 +387,7 @@ const volumeRoutes: Readonly<Record<XVolumeStream, StreamRoute>> = {
     window: true,
     fields: "like",
   },
-  likes_sample10: {
-    path: "/2/likes/sample10/stream",
-    partitions: 2,
-    window: true,
-    fields: "like",
-  },
+  likes_sample10: { path: "/2/likes/sample10/stream", partitions: 2, window: true, fields: "like" },
 };
 
 const complianceRoutes: Readonly<Record<XComplianceStream, StreamRoute>> = {

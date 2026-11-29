@@ -1,3 +1,4 @@
+import { fail } from "./client-support.js";
 import { remainingBudget } from "../transport/budget.js";
 import {
   abortable,
@@ -192,12 +193,7 @@ function isTextList(value: string | readonly string[]): value is readonly string
 }
 
 function invalid(message: string): never {
-  throw new SocialError({
-    code: "invalid_input",
-    operation,
-    message,
-    retryDisposition: { kind: "never" },
-  });
+  fail("invalid_input", operation, message, { retryDisposition: { kind: "never" } });
 }
 
 /** Resolves `path` below `base` and proves the result stayed on that base. */
@@ -500,15 +496,17 @@ export async function rawProviderRequest<THost extends string>(
         response.status !== 429 &&
         data?.code !== "oauth-token-invalid"
       )
-        throw new SocialError({
-          code: "ambiguous_outcome",
+        fail(
+          "ambiguous_outcome",
           operation,
-          backend: context.backendInstance,
-          correlationId: context.correlationId,
-          message: `Upstream returned HTTP ${response.status} for a write that reads the object back; the write may have been applied. Reconcile before retrying.`,
-          upstreamStatus: response.status,
-          retryDisposition: { kind: "reconcile-first" },
-        });
+          `Upstream returned HTTP ${response.status} for a write that reads the object back; the write may have been applied. Reconcile before retrying.`,
+          {
+            backend: context.backendInstance,
+            correlationId: context.correlationId,
+            upstreamStatus: response.status,
+            retryDisposition: { kind: "reconcile-first" },
+          },
+        );
 
       throw new HttpError(
         `Upstream request failed with HTTP ${response.status}.`,
