@@ -1666,11 +1666,10 @@ function createZernioClient(options: ManagedOptions) {
       });
 
     if (data.issues.length > 0)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.publish",
-        message: "Publish options failed preparation; call prepare to list the issues.",
-      });
+      invalid(
+        "posts.publish",
+        "Publish options failed preparation; call prepare to list the issues.",
+      );
 
     const wire = zernioWirePost(target, data, media);
 
@@ -1908,11 +1907,7 @@ export function zernio(options: ManagedOptions) {
           limit < 1 ||
           limit > 100
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "accounts.read",
-            message: "Use a returned cursor and page size from 1 to 100.",
-          });
+          invalid("accounts.read", "Use a returned cursor and page size from 1 to 100.");
 
         const result = object(
           await request("/v1/accounts", context, undefined, {
@@ -1979,11 +1974,10 @@ export function zernio(options: ManagedOptions) {
           limit < 1 ||
           limit > 500
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
-            message: "Zernio post page requires a returned page cursor and a size from 1 to 500.",
-          });
+          invalid(
+            "posts.read",
+            "Zernio post page requires a returned page cursor and a size from 1 to 500.",
+          );
 
         const result = object(
           await request("/v1/posts", context, undefined, {
@@ -2184,11 +2178,7 @@ export function zernio(options: ManagedOptions) {
         const limit = input.limit ?? 25;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
-            message: "Zernio comment page size must be between 1 and 100.",
-          });
+          invalid("comments.read", "Zernio comment page size must be between 1 and 100.");
 
         const result = object(
           await request(
@@ -2331,11 +2321,7 @@ export function zernio(options: ManagedOptions) {
         const limit = input.limit ?? 50;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "Zernio conversation page size must be between 1 and 100.",
-          });
+          invalid("messages.read", "Zernio conversation page size must be between 1 and 100.");
 
         const result = object(
           await request("/v1/inbox/conversations", context, undefined, {
@@ -2377,11 +2363,7 @@ export function zernio(options: ManagedOptions) {
         const limit = input.limit ?? 100;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "Zernio message page size must be between 1 and 100.",
-          });
+          invalid("messages.read", "Zernio message page size must be between 1 and 100.");
 
         const result = object(
           await request(
