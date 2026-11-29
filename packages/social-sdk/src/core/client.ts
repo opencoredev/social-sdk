@@ -723,6 +723,7 @@ export function createSocial(
 
   const clock = config.clock ?? (() => new Date());
   let correlationSequence = 0;
+  const nextCorrelationId = (): string => `social-${++correlationSequence}`;
 
   function prepare(request: PublishRequest): PublishPreparation {
     return prepareWith(request, false);
@@ -1552,7 +1553,7 @@ export function createSocial(
     request: PublishRequest,
     options?: PublishOptions,
   ): Promise<PublishResult> {
-    const correlationId = request.correlationId ?? `social-${++correlationSequence}`;
+    const correlationId = request.correlationId ?? nextCorrelationId();
     const executionOperation = executionOperationFor(request);
     const retry = publishRetryPolicy(options?.retry, executionOperation);
 
@@ -1716,8 +1717,6 @@ export function createSocial(
     return { ...result, warnings };
   }
 
-  const nextCorrelationId = (): string => `social-${++correlationSequence}`;
-
   /**
    * Authorizes `account`, selects the backend for `ref`, and requires `operation` and the
    * adapter surface `pick` returns. `call` builds the work that runs inside the backend limiter.
@@ -1803,7 +1802,7 @@ export function createSocial(
         readonly limit?: number;
       },
     ): Promise<Page<AccountRecord>> {
-      const correlationId = `social-${++correlationSequence}`;
+      const correlationId = nextCorrelationId();
 
       if (entries.length > 1 && callOptions?.backend === undefined)
         throw new SocialError({
@@ -2143,7 +2142,7 @@ export function createSocial(
         request,
         callOptions?.operation ?? executionOperationFor(request),
         callOptions,
-        request.correlationId ?? `social-${++correlationSequence}`,
+        request.correlationId ?? nextCorrelationId(),
       );
     },
     async publishSequence(
@@ -2220,7 +2219,7 @@ export function createSocial(
             "posts.publish",
             target.account,
             callOptions,
-            `social-${++correlationSequence}`,
+            nextCorrelationId(),
           );
         prepared.push(publishRequest);
       }
@@ -2397,7 +2396,7 @@ export function createSocial(
             "Search requires an account reference, a nonempty query, and a positive page limit.",
         });
 
-      const correlationId = `social-${++correlationSequence}`;
+      const correlationId = nextCorrelationId();
       await authorizeRef("search.posts", account, callOptions, correlationId);
       const adapter = selected(account, "search.posts");
       requireCapability(adapter, "search.posts", account.platform, account.backend);
