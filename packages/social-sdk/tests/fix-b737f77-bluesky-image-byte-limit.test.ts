@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSocial, connectedAccountRef } from "../src/index.js";
 import { bluesky } from "../src/platforms/bluesky.js";
-import { check, integer } from "./property.js";
+import { check, constantFrom, integer } from "./property.js";
 
 const account = connectedAccountRef({
   backend: "default",
@@ -19,7 +19,8 @@ test("Bluesky preparation rejects Blob images exactly when they exceed 2,000,000
   });
 
   await check(
-    integer(1_990_000, 2_400_000),
+    (random) =>
+      constantFrom(1_999_999, 2_000_000, 2_000_001, integer(1_990_000, 2_400_000)(random))(random),
     (size) => {
       const result = social.posts.prepare({
         targets: [{ account }],

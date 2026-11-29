@@ -1,12 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createSocial } from "../src/core/index.js";
+import { createSocial, type DeliveryRef, type Platform } from "../src/core/index.js";
 import { mockBackend } from "../src/testing/index.js";
 import { check, constantFrom, integer, map, string, type Random } from "./property.js";
 
-function untypedJson<Declared>(json: string): Declared {
-  return JSON.parse(json);
-}
+const platforms: readonly [Platform, ...Platform[]] = ["x", "bluesky", "linkedin"];
 
 const malformed = (random: Random) => {
   const wrongKind = constantFrom(true, false)(random);
@@ -19,7 +17,7 @@ const malformed = (random: Random) => {
       ? constantFrom(1, 2)(random)
       : constantFrom(0, 2, 3, -1, 1.5, integer(4, 99)(random))(random),
     backend: "default",
-    platform: constantFrom("x", "bluesky", "linkedin")(random),
+    platform: constantFrom(...platforms)(random),
     accountId: "mock-account-1",
     deliveryId: map(string("abcdef0123456789", 1, 16), (id) => "delivery-" + id)(random),
   };
@@ -42,9 +40,17 @@ describe("getDelivery reference validation", () => {
     });
 
     await check(malformed, async (fields) => {
-      const ref = untypedJson<Parameters<typeof social.posts.getDelivery>[0]>(
-        JSON.stringify(fields),
-      );
+      const ref: DeliveryRef = {
+        kind: "delivery",
+        version: 1,
+        backend: fields.backend,
+        platform: fields.platform,
+        accountId: fields.accountId,
+        deliveryId: fields.deliveryId,
+      };
+
+      Object.defineProperty(ref, "kind", { value: fields.kind });
+      Object.defineProperty(ref, "version", { value: fields.version });
 
       await assert.rejects(social.posts.getDelivery(ref), {
         code: "invalid_input",

@@ -15,7 +15,10 @@ test("Threads flags text.too_long exactly when the text has more than 500 graphe
   assert.ok(prepare);
 
   const input = map(
-    (random) => ({ count: integer(380, 520)(random), pool: array(grapheme, 1, 4)(random) }),
+    (random) => ({
+      count: constantFrom(500, 501, integer(380, 520)(random))(random),
+      pool: array(grapheme, 1, 4)(random),
+    }),
     ({ count, pool }) => ({
       count,
       text: Array.from(

@@ -42,14 +42,17 @@ it("an Instagram deletion without success: true is ambiguous for every response 
       fetch: async () => Response.json(body),
     });
 
+    const native = adapter.native;
+
+    assert.ok(native);
+    const removeFromPlatform = adapter.posts?.removeFromPlatform?.bind(adapter.posts);
+
+    assert.ok(removeFromPlatform);
+
     const remove =
       operation === "delete"
-        ? () => adapter.native!.deletePost({ account, postId, context })
-        : () =>
-            adapter.posts!.removeFromPlatform!(
-              { ...account, kind: "platform-post", postId },
-              context,
-            );
+        ? () => native.deletePost({ account, postId, context })
+        : () => removeFromPlatform({ ...account, kind: "platform-post", postId }, context);
 
     await assert.rejects(remove, {
       code: "ambiguous_outcome",

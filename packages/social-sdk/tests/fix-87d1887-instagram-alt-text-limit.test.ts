@@ -13,7 +13,12 @@ const account = connectedAccountRef({
 const altText = (random: Random) => {
   const alphabet = constantFrom("abc xyz", "0123456789", "-_.,!?")(random);
 
-  const length = constantFrom(integer(0, 1000), integer(1001, 1600), integer(990, 1010))(random);
+  const length = constantFrom(
+    integer(0, 1000),
+    integer(1001, 1600),
+    integer(990, 1010),
+    integer(1000, 1001),
+  )(random);
 
   const size = length(random);
 

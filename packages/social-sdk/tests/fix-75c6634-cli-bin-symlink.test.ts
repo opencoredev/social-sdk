@@ -13,12 +13,6 @@ const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 
-const manifest = parseJson(
-  readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
-);
-
-const version = isJsonObject(manifest) ? manifest["version"] : undefined;
-
 const segment = string("abcdefghijklmnopqrstuvwxyz0123456789-_", 1, 16);
 
 const directories = array(segment, 0, 3);
@@ -30,6 +24,12 @@ function installs(random: Random) {
 }
 
 it("the CLI runs under node when invoked through a bin symlink at any install path", async () => {
+  const manifest = parseJson(
+    readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
+  );
+
+  const version = isJsonObject(manifest) ? manifest["version"] : undefined;
+
   assert.ok(isString(version));
 
   const root = mkdtempSync(join(tmpdir(), "cli-bin-"));
