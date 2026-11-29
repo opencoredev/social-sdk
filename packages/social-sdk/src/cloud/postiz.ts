@@ -65,6 +65,7 @@ import {
   type ManagedOptions,
   type PublishFormats,
 } from "./common.js";
+import { planChecks } from "./plan-checks.js";
 
 export interface PostizOptions extends ManagedOptions {
   /**
@@ -528,36 +529,11 @@ function mappedLink(target: PreparedPublishTarget): string | undefined {
 
 /** Parse the Postiz-specific options of one target into issues and the request additions. */
 function postizPlan(target: PreparedPublishTarget, config: JsonObject) {
-  const issues: PreparationIssue[] = [];
+  const { issues, fail, flag, text, objectOption } = planChecks(target, config);
   const platform = target.account.platform;
   const media = target.content.media ?? [];
   const videos = media.filter((item) => item.kind === "video");
   const settings: Record<string, JsonValue> = {};
-
-  const fail = (code: string, message: string) =>
-    issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
-
-  const flag = (key: string): boolean | undefined => {
-    const value = config[key];
-
-    if (value === undefined || isBoolean(value)) return value;
-
-    fail("options.boolean", `${key} must be a boolean.`);
-
-    return undefined;
-  };
-
-  const text = (key: string, code: string): string | undefined => {
-    const value = config[key];
-
-    if (value === undefined) return undefined;
-
-    if (isString(value) && value.trim() !== "") return value;
-
-    fail(code, `${key} must be a non-empty string when set.`);
-
-    return undefined;
-  };
 
   const strings = (key: string, code: string): readonly string[] | undefined => {
     const value = config[key];
@@ -578,19 +554,6 @@ function postizPlan(target: PreparedPublishTarget, config: JsonObject) {
     }
 
     return items;
-  };
-
-  const objectOption = (key: string, code: string, fields: readonly string[]) => {
-    const value = config[key];
-
-    if (value === undefined) return undefined;
-
-    if (isJsonObject(value) && Object.keys(value).every((field) => fields.includes(field)))
-      return value;
-
-    fail(code, `${key} takes only ${fields.join(", ")}.`);
-
-    return undefined;
   };
 
   const draft = flag("saveToDraft") === true;

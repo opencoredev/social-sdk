@@ -54,6 +54,7 @@ import {
   type ManagedOptions,
   type PublishFormats,
 } from "./common.js";
+import { planChecks } from "./plan-checks.js";
 
 /** Buffer publishes document assets to LinkedIn only. */
 const bufferFormats: PublishFormats = (platform) =>
@@ -183,50 +184,12 @@ function cardLink(target: PreparedPublishTarget) {
 
 /** Parse the Buffer-specific options of one target into issues and the input additions. */
 function bufferPlan(target: PreparedPublishTarget, config: JsonObject) {
-  const issues: PreparationIssue[] = [];
+  const { issues, fail, flag, text, objectOption } = planChecks(target, config);
   const platform = target.account.platform;
   const media = target.content.media ?? [];
   const videos = media.filter((item) => item.kind === "video");
   const fields: Record<string, JsonValue> = {};
   const entries: [string, JsonObject][] = [];
-
-  const fail = (code: string, message: string) =>
-    issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
-
-  const flag = (key: string): boolean | undefined => {
-    const value = config[key];
-
-    if (value === undefined || isBoolean(value)) return value;
-
-    fail("options.boolean", `${key} must be a boolean.`);
-
-    return undefined;
-  };
-
-  const text = (key: string, code: string): string | undefined => {
-    const value = config[key];
-
-    if (value === undefined) return undefined;
-
-    if (isString(value) && value.trim() !== "") return value;
-
-    fail(code, `${key} must be a non-empty string when set.`);
-
-    return undefined;
-  };
-
-  const objectOption = (key: string, code: string, allowed: readonly string[]) => {
-    const value = config[key];
-
-    if (value === undefined) return undefined;
-
-    if (isJsonObject(value) && Object.keys(value).every((field) => allowed.includes(field)))
-      return value;
-
-    fail(code, `${key} takes only ${allowed.join(", ")}.`);
-
-    return undefined;
-  };
 
   const saveToDraft = flag("saveToDraft");
   const needsApproval = flag("needsApproval") === true;
@@ -1202,9 +1165,12 @@ function tokenError(error: HttpError, operation: string): SocialError {
       operation,
       message: rejection[1],
       upstreamStatus: error.status,
-      ...(error.status === 429 && error.retryAfterMs !== undefined
-        ? { retryDisposition: { kind: "after-delay", delayMs: error.retryAfterMs } }
-        : {}),
+      ...definedFields({
+        retryDisposition:
+          error.status === 429 && error.retryAfterMs !== undefined
+            ? { kind: "after-delay", delayMs: error.retryAfterMs }
+            : undefined,
+      }),
     });
 
   const ambiguous =
