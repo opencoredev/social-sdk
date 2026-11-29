@@ -274,7 +274,7 @@ const intentReplyControls: ReadonlySet<string> = new Set([
 const intentShortcode = /^[\w-]{1,64}$/u;
 
 function intentError(message: string): never {
-  throw new SocialError({ code: "invalid_input", operation: "threads.intent", message });
+  fail("threads.intent", message, "invalid_input");
 }
 
 /**
@@ -577,12 +577,7 @@ function fail(
  * uncertain: the caller reconciles before retrying instead of repeating the write.
  */
 function uncertain(operation: string, message: string): never {
-  throw new SocialError({
-    code: "ambiguous_outcome",
-    operation,
-    message: `${message} Reconcile before retrying.`,
-    retryDisposition: { kind: "reconcile-first" },
-  });
+  uncertain(operation, `${message} Reconcile before retrying.`);
 }
 
 /** The non-empty `id` a create or publish answered with; anything else confirms nothing. */
@@ -3126,12 +3121,10 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
         const replyId = writtenId(result);
 
         if (!replyId || replyId === comment.commentId)
-          throw new SocialError({
-            code: "ambiguous_outcome",
-            operation: "threads.comments.reply",
-            message: "Threads publish did not return a new reply ID; reconcile before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          });
+          uncertain(
+            "threads.comments.reply",
+            "Threads publish did not return a new reply ID; reconcile before retrying.",
+          );
 
         return { ...comment, commentId: replyId };
       },
