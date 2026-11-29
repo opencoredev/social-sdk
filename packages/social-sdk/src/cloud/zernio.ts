@@ -518,8 +518,7 @@ function subtitleTracks(value: JsonValue): JsonObject | undefined {
   const languages = new Set<string>();
 
   for (const entry of value) {
-    const url = isJsonObject(entry) ? entry["url"] : undefined;
-    const language = isJsonObject(entry) ? entry["language"] : undefined;
+    const { url, language } = isJsonObject(entry) ? entry : {};
 
     if (!isString(url) || !isString(language)) return undefined;
 
@@ -690,9 +689,11 @@ function discordData(
   let threadFromMessage: JsonObject | undefined;
 
   if (thread !== undefined) {
-    const name = isJsonObject(thread) ? thread["name"] : undefined;
-    const archive = isJsonObject(thread) ? thread["autoArchiveDuration"] : undefined;
-    const slowMode = isJsonObject(thread) ? thread["rateLimitPerUser"] : undefined;
+    const {
+      name,
+      autoArchiveDuration: archive,
+      rateLimitPerUser: slowMode,
+    } = isJsonObject(thread) ? thread : {};
 
     if (
       !isJsonObject(thread) ||
@@ -785,10 +786,12 @@ function discordPoll(reader: OptionReader): JsonObject | undefined {
 
   if (value === undefined) return undefined;
 
-  const question = isJsonObject(value) ? value["question"] : undefined;
-  const answers = isJsonObject(value) ? value["answers"] : undefined;
-  const hours = isJsonObject(value) ? value["durationHours"] : undefined;
-  const multiple = isJsonObject(value) ? value["allowMultiselect"] : undefined;
+  const {
+    question,
+    answers,
+    durationHours: hours,
+    allowMultiselect: multiple,
+  } = isJsonObject(value) ? value : {};
 
   const texts = isJsonArray(answers)
     ? answers.filter(
@@ -932,9 +935,7 @@ function linkedInPoll(reader: OptionReader): JsonObject | undefined {
 
   if (value === undefined) return undefined;
 
-  const question = isJsonObject(value) ? value["question"] : undefined;
-  const options = isJsonObject(value) ? value["options"] : undefined;
-  const duration = isJsonObject(value) ? value["duration"] : undefined;
+  const { question, options, duration } = isJsonObject(value) ? value : {};
 
   const choices = isJsonArray(options)
     ? options.filter(
