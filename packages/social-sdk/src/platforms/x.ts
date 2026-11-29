@@ -2840,6 +2840,50 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     return result;
   }
 
+  interface XToggle<Input> {
+    readonly field: string;
+    readonly on: boolean;
+    readonly token?: string;
+    readonly method?: "PUT";
+    readonly target: (input: Input) => readonly [path: string, body?: JsonObject];
+  }
+
+  type XAccountInput = {
+    readonly account: ConnectedAccountRef;
+    readonly context: AdapterOperationContext;
+  };
+
+  /** A write X confirms by echoing `data[field]`, such as a follow or a bookmark. */
+  function toggleWrite<Input extends XAccountInput>(
+    operation: string,
+    spec: XToggle<Input> & { readonly returns: true },
+  ): (input: Input) => Promise<JsonObject>;
+  function toggleWrite<Input extends XAccountInput>(
+    operation: string,
+    spec: XToggle<Input>,
+  ): (input: Input) => Promise<void>;
+  function toggleWrite<Input extends XAccountInput>(
+    operation: string,
+    spec: XToggle<Input> & { readonly returns?: true },
+  ): (input: Input) => Promise<JsonObject | void> {
+    return uncertainWrite(operation, async (input: Input) => {
+      authorize(input.account, input.context);
+
+      const send = requireUserToken(spec.token ?? operation);
+
+      const [path, body] = spec.target(input);
+
+      const result = confirmedWrite(
+        await send(path, input.context, body, {}, spec.method ?? (body ? "POST" : "DELETE")),
+        spec.field,
+        spec.on,
+        operation,
+      );
+
+      return spec.returns ? result : undefined;
+    });
+  }
+
   /** X received the write, but its answer does not confirm it. */
   function unconfirmed(operation: string): never {
     throw reconcile(
@@ -6043,21 +6087,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         return searchPosts(account, { ...search, scope: "all" }, context, search);
       },
       readPost,
-      repost: uncertainWrite("x.repost", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("x.repost")(
-            `/2/users/${encodeURIComponent(account.accountId)}/retweets`,
-            context,
-            {
-              tweet_id: postId,
-            },
-          ),
-          "retweeted",
-          true,
-          "x.repost",
-        );
+      repost: toggleWrite("x.repost", {
+        field: "retweeted",
+        on: true,
+        returns: true,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/retweets`,
+          { tweet_id: postId },
+        ],
       }),
       quote: uncertainWrite("x.quote", async ({ account, text, quotedPostId, context }) => {
         authorize(account, context);
@@ -6070,21 +6107,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "x.quote",
         );
       }),
-      deletePost: uncertainWrite("x.deletePost", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.deletePost")(
-            `/2/tweets/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "deleted",
-          true,
-          "x.deletePost",
-        );
+      deletePost: toggleWrite("x.deletePost", {
+        field: "deleted",
+        on: true,
+        target: ({ postId }) => [`/2/tweets/${encodeURIComponent(postId)}`],
       }),
       updatePost: uncertainWrite("x.updatePost", async ({ account, postId, text, context }) => {
         authorize(account, context);
@@ -6229,21 +6255,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           ),
         );
       },
-      bookmark: uncertainWrite("x.bookmark", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.bookmark")(
-            `/2/users/${encodeURIComponent(account.accountId)}/bookmarks`,
-            context,
-            {
-              tweet_id: postId,
-            },
-          ),
-          "bookmarked",
-          true,
-          "x.bookmark",
-        );
+      bookmark: toggleWrite("x.bookmark", {
+        field: "bookmarked",
+        on: true,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/bookmarks`,
+          { tweet_id: postId },
+        ],
       }),
       bookmarkPosts: uncertainWrite(
         "x.bookmarkPosts",
@@ -6768,53 +6786,28 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           )["data"],
         );
       },
-      removeBookmark: uncertainWrite("x.removeBookmark", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.removeBookmark")(
-            `/2/users/${encodeURIComponent(account.accountId)}/bookmarks/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "bookmarked",
-          false,
-          "x.removeBookmark",
-        );
+      removeBookmark: toggleWrite("x.removeBookmark", {
+        field: "bookmarked",
+        on: false,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/bookmarks/${encodeURIComponent(postId)}`,
+        ],
       }),
-      follow: uncertainWrite("x.follow", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("x.follow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "following",
-          true,
-          "x.follow",
-        );
+      follow: toggleWrite("x.follow", {
+        field: "following",
+        on: true,
+        returns: true,
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following`,
+          { target_user_id: userId },
+        ],
       }),
-      unfollow: uncertainWrite("x.unfollow", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.unfollow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "following",
-          false,
-          "x.unfollow",
-        );
+      unfollow: toggleWrite("x.unfollow", {
+        field: "following",
+        on: false,
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
+        ],
       }),
       async listDirectMessages({
         account,
@@ -7102,69 +7095,41 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           context,
         );
       },
-      followUser: uncertainWrite("x.followUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("graph.follow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "following",
-          true,
-          "x.followUser",
-        );
+      followUser: toggleWrite("x.followUser", {
+        field: "following",
+        on: true,
+        returns: true,
+        token: "graph.follow",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following`,
+          { target_user_id: userId },
+        ],
       }),
-      unfollowUser: uncertainWrite("x.unfollowUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("graph.unfollow")(
-            `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "following",
-          false,
-          "x.unfollowUser",
-        );
+      unfollowUser: toggleWrite("x.unfollowUser", {
+        field: "following",
+        on: false,
+        token: "graph.unfollow",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/following/${encodeURIComponent(userId)}`,
+        ],
       }),
-      muteUser: uncertainWrite("x.muteUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("graph.mute")(
-            `/2/users/${encodeURIComponent(account.accountId)}/muting`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "muting",
-          true,
-          "x.muteUser",
-        );
+      muteUser: toggleWrite("x.muteUser", {
+        field: "muting",
+        on: true,
+        returns: true,
+        token: "graph.mute",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/muting`,
+          { target_user_id: userId },
+        ],
       }),
-      unmuteUser: uncertainWrite("x.unmuteUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("graph.unmute")(
-            `/2/users/${encodeURIComponent(account.accountId)}/muting/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "muting",
-          false,
-          "x.unmuteUser",
-        );
+      unmuteUser: toggleWrite("x.unmuteUser", {
+        field: "muting",
+        on: false,
+        token: "graph.unmute",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/muting/${encodeURIComponent(userId)}`,
+        ],
       }),
       async mutedUsers({ account, cursor, limit, context }) {
         return pageRequest(
@@ -7174,37 +7139,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           context,
         );
       },
-      blockUser: uncertainWrite("x.blockUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("graph.block")(
-            `/2/users/${encodeURIComponent(account.accountId)}/blocking`,
-            context,
-            {
-              target_user_id: userId,
-            },
-          ),
-          "blocking",
-          true,
-          "x.blockUser",
-        );
+      blockUser: toggleWrite("x.blockUser", {
+        field: "blocking",
+        on: true,
+        returns: true,
+        token: "graph.block",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/blocking`,
+          { target_user_id: userId },
+        ],
       }),
-      unblockUser: uncertainWrite("x.unblockUser", async ({ account, userId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("graph.unblock")(
-            `/2/users/${encodeURIComponent(account.accountId)}/blocking/${encodeURIComponent(userId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "blocking",
-          false,
-          "x.unblockUser",
-        );
+      unblockUser: toggleWrite("x.unblockUser", {
+        field: "blocking",
+        on: false,
+        token: "graph.unblock",
+        target: ({ account, userId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/blocking/${encodeURIComponent(userId)}`,
+        ],
       }),
       async blockedUsers({ account, cursor, limit, context }) {
         return pageRequest(
@@ -7214,37 +7165,22 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           context,
         );
       },
-      like: uncertainWrite("x.like", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("likes.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/likes`,
-            context,
-            {
-              tweet_id: postId,
-            },
-          ),
-          "liked",
-          true,
-          "x.like",
-        );
+      like: toggleWrite("x.like", {
+        field: "liked",
+        on: true,
+        token: "likes.write",
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/likes`,
+          { tweet_id: postId },
+        ],
       }),
-      unlike: uncertainWrite("x.unlike", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("likes.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/likes/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "liked",
-          false,
-          "x.unlike",
-        );
+      unlike: toggleWrite("x.unlike", {
+        field: "liked",
+        on: false,
+        token: "likes.write",
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/likes/${encodeURIComponent(postId)}`,
+        ],
       }),
       async likedPosts({ account, userId, cursor, limit, context }) {
         return pageRequest(
@@ -7288,42 +7224,20 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           return result;
         },
       ),
-      updateList: uncertainWrite(
-        "x.updateList",
-        async ({ account, listId, name, description, isPrivate, context }) => {
-          authorize(account, context);
-
-          return confirmedWrite(
-            await requireUserToken("x.updateList")(
-              `/2/lists/${encodeURIComponent(listId)}`,
-              context,
-              {
-                ...definedFields({ name, description, private: isPrivate }),
-              },
-              {},
-              "PUT",
-            ),
-            "updated",
-            true,
-            "x.updateList",
-          );
-        },
-      ),
-      deleteList: uncertainWrite("x.deleteList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.deleteList")(
-            `/2/lists/${encodeURIComponent(listId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "deleted",
-          true,
-          "x.deleteList",
-        );
+      updateList: toggleWrite("x.updateList", {
+        field: "updated",
+        on: true,
+        returns: true,
+        method: "PUT",
+        target: ({ listId, name, description, isPrivate }) => [
+          `/2/lists/${encodeURIComponent(listId)}`,
+          { ...definedFields({ name, description, private: isPrivate }) },
+        ],
+      }),
+      deleteList: toggleWrite("x.deleteList", {
+        field: "deleted",
+        on: true,
+        target: ({ listId }) => [`/2/lists/${encodeURIComponent(listId)}`],
       }),
       async getList({ account, listId, context }) {
         authorize(account, context);
@@ -7342,73 +7256,37 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "id,name,username,description,created_at,public_metrics",
         );
       },
-      addListMember: uncertainWrite(
-        "x.addListMember",
-        async ({ account, listId, userId, context }) => {
-          authorize(account, context);
-
-          return confirmedWrite(
-            await requireUserToken("x.addListMember")(
-              `/2/lists/${encodeURIComponent(listId)}/members`,
-              context,
-              {
-                user_id: userId,
-              },
-            ),
-            "is_member",
-            true,
-            "x.addListMember",
-          );
-        },
-      ),
-      removeListMember: uncertainWrite(
-        "x.removeListMember",
-        async ({ account, listId, userId, context }) => {
-          authorize(account, context);
-
-          confirmedWrite(
-            await requireUserToken("x.removeListMember")(
-              `/2/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
-              context,
-              undefined,
-              {},
-              "DELETE",
-            ),
-            "is_member",
-            false,
-            "x.removeListMember",
-          );
-        },
-      ),
-      followList: uncertainWrite("x.followList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("x.followList")(
-            `/2/users/${encodeURIComponent(account.accountId)}/followed_lists`,
-            context,
-            { list_id: listId },
-          ),
-          "following",
-          true,
-          "x.followList",
-        );
+      addListMember: toggleWrite("x.addListMember", {
+        field: "is_member",
+        on: true,
+        returns: true,
+        target: ({ listId, userId }) => [
+          `/2/lists/${encodeURIComponent(listId)}/members`,
+          { user_id: userId },
+        ],
       }),
-      unfollowList: uncertainWrite("x.unfollowList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.unfollowList")(
-            `/2/users/${encodeURIComponent(account.accountId)}/followed_lists/${encodeURIComponent(listId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "following",
-          false,
-          "x.unfollowList",
-        );
+      removeListMember: toggleWrite("x.removeListMember", {
+        field: "is_member",
+        on: false,
+        target: ({ listId, userId }) => [
+          `/2/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
+        ],
+      }),
+      followList: toggleWrite("x.followList", {
+        field: "following",
+        on: true,
+        returns: true,
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/followed_lists`,
+          { list_id: listId },
+        ],
+      }),
+      unfollowList: toggleWrite("x.unfollowList", {
+        field: "following",
+        on: false,
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/followed_lists/${encodeURIComponent(listId)}`,
+        ],
       }),
       async ownedLists({ account, cursor, limit, context }) {
         return pageRequest(
@@ -7420,37 +7298,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "id,name,description,private,member_count,follower_count",
         );
       },
-      pinList: uncertainWrite("x.pinList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        return confirmedWrite(
-          await requireUserToken("lists.pinned.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists`,
-            context,
-            {
-              list_id: listId,
-            },
-          ),
-          "pinned",
-          true,
-          "x.pinList",
-        );
+      pinList: toggleWrite("x.pinList", {
+        field: "pinned",
+        on: true,
+        returns: true,
+        token: "lists.pinned.write",
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists`,
+          { list_id: listId },
+        ],
       }),
-      unpinList: uncertainWrite("x.unpinList", async ({ account, listId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("lists.pinned.write")(
-            `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists/${encodeURIComponent(listId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "pinned",
-          false,
-          "x.unpinList",
-        );
+      unpinList: toggleWrite("x.unpinList", {
+        field: "pinned",
+        on: false,
+        token: "lists.pinned.write",
+        target: ({ account, listId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/pinned_lists/${encodeURIComponent(listId)}`,
+        ],
       }),
       async pinnedLists({ account, cursor, limit, context }) {
         if (cursor !== undefined || limit !== undefined)
@@ -7515,21 +7379,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "tweets",
         );
       },
-      undoRepost: uncertainWrite("x.undoRepost", async ({ account, postId, context }) => {
-        authorize(account, context);
-
-        confirmedWrite(
-          await requireUserToken("x.undoRepost")(
-            `/2/users/${encodeURIComponent(account.accountId)}/retweets/${encodeURIComponent(postId)}`,
-            context,
-            undefined,
-            {},
-            "DELETE",
-          ),
-          "retweeted",
-          false,
-          "x.undoRepost",
-        );
+      undoRepost: toggleWrite("x.undoRepost", {
+        field: "retweeted",
+        on: false,
+        target: ({ account, postId }) => [
+          `/2/users/${encodeURIComponent(account.accountId)}/retweets/${encodeURIComponent(postId)}`,
+        ],
       }),
       async listStreamRules({ account, ids, cursor, limit, context }) {
         authorize(account, context);
