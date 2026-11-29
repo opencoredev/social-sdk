@@ -663,6 +663,54 @@ export function createSocial(
 
   const clock = config.clock ?? (() => new Date());
   let correlationSequence = 0;
+  const nextCorrelationId = (): string => `social-${++correlationSequence}`;
+
+  const accountOf = (ref: {
+    readonly backend: string;
+    readonly platform: ConnectedAccountRef["platform"];
+    readonly accountId: string;
+  }): ConnectedAccountRef => ({
+    kind: "connected-account",
+    version: 1,
+    backend: ref.backend,
+    platform: ref.platform,
+    accountId: ref.accountId,
+  });
+
+  const badLimit = (limit: number | undefined): boolean =>
+    limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1);
+
+  const pageScope = (
+    ref: { readonly backend: string; readonly platform: string; readonly accountId: string },
+    operation: string,
+    callOptions: PublishCallOptions | undefined,
+    ...parts: readonly (string | number | null)[]
+  ): string =>
+    JSON.stringify([
+      ref.backend,
+      operation,
+      callOptions?.authorization?.tenantId ?? null,
+      ref.platform,
+      ref.accountId,
+      ...parts,
+    ]);
+
+  /** Authorizes the account, selects the adapter for `ref`, and checks `operation`'s capability. */
+  async function begin(
+    operation: import("./types.js").OperationName,
+    account: ConnectedAccountRef,
+    ref: { readonly backend: string; readonly platform: string; readonly kind?: string; readonly version?: number },
+    callOptions: PublishCallOptions | undefined,
+    selectOperation: string = operation,
+    fallback?: import("./types.js").OperationName,
+    correlationId = nextCorrelationId(),
+  ) {
+    await authorizeRef(operation, account, callOptions, correlationId, fallback);
+    const adapter = selected(ref, selectOperation);
+    requireCapability(adapter, operation, ref.platform, ref.backend);
+
+    return { adapter, context: makeContext(ref.backend, correlationId, callOptions) };
+  }
 
   function prepare(request: PublishRequest): PublishPreparation {
     return prepareWith(request, false);
@@ -1643,8 +1691,6 @@ export function createSocial(
     return { ...result, warnings };
   }
 
-  const nextCorrelationId = (): string => `social-${++correlationSequence}`;
-
   const recovery = config.recovery?.({
     registry,
     idempotencyStore: config.idempotencyStore,
@@ -1758,17 +1804,13 @@ export function createSocial(
       );
     },
     async get(ref: ConnectedAccountRef, callOptions?: PublishCallOptions): Promise<AccountRecord> {
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("accounts.read", ref, callOptions, correlationId);
-      const adapter = selected(ref, "accounts.get");
-      requireCapability(adapter, "accounts.read", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin("accounts.read", ref, ref, callOptions, "accounts.get");
       const accounts = adapter.accounts;
 
       if (accounts === undefined) unsupported("accounts.read", ref.backend);
 
       return dispatch(ref.backend, callOptions?.signal, "accounts.read", () =>
-        accounts.get(ref, makeContext(ref.backend, correlationId, callOptions)),
+        accounts.get(ref, context),
       );
     },
   };
@@ -1791,17 +1833,13 @@ export function createSocial(
           "profiles.read",
           "Profile selector fields must be nonempty strings when provided",
         );
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("profiles.read", account, callOptions, correlationId);
-      const adapter = selected(account, "profiles.read");
-      requireCapability(adapter, "profiles.read", account.platform, account.backend);
-
+      const { adapter, context } = await begin("profiles.read", account, account, callOptions);
       const graph = adapter.graph;
 
       if (!implementsMethod(graph, "getProfile")) unsupported("profiles.read", account.backend);
 
       return dispatch(account.backend, callOptions?.signal, "profiles.read", () =>
-        graph.getProfile(account, input, makeContext(account.backend, correlationId, callOptions)),
+        graph.getProfile(account, input, context),
       );
     },
     async listRelationships(
@@ -1827,24 +1865,12 @@ export function createSocial(
             ? "Relationship kind must be following, followers, blocked, or muted"
             : "Relationship page limit must be a positive integer",
         );
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("graph.read", account, callOptions, correlationId);
-      const adapter = selected(account, "graph.read");
-      requireCapability(adapter, "graph.read", account.platform, account.backend);
-
+      const { adapter, context } = await begin("graph.read", account, account, callOptions);
       const graph = adapter.graph;
 
       if (!implementsMethod(graph, "listRelationships")) unsupported("graph.read", account.backend);
 
-      const scope = JSON.stringify([
-        account.backend,
-        "graph.read",
-        callOptions?.authorization?.tenantId ?? null,
-        account.platform,
-        account.accountId,
-        input.kind,
-        input.limit ?? null,
-      ]);
+      const scope = pageScope(account, "graph.read", callOptions, input.kind, input.limit ?? null);
 
       const page = await dispatch(account.backend, callOptions?.signal, "graph.read", () =>
         graph.listRelationships(
@@ -1855,7 +1881,7 @@ export function createSocial(
               cursor: input.cursor === undefined ? undefined : decodeCursor(scope, input.cursor),
             }),
           },
-          makeContext(account.backend, correlationId, callOptions),
+          context,
         ),
       );
 
@@ -1920,23 +1946,10 @@ export function createSocial(
     )
       fail("invalid_input", operation, "A valid profile reference is required");
 
-    const account: ConnectedAccountRef = {
-      kind: "connected-account",
-      version: 1,
-      backend: target.backend,
-      platform: target.platform,
-      accountId: target.accountId,
-    };
-
-    const correlationId = `social-${++correlationSequence}`;
-    await authorizeRef(operation, account, callOptions, correlationId);
-    const adapter = selected(target, operation);
-    requireCapability(adapter, operation, target.platform, target.backend);
-
-    if (adapter.graph === undefined) unsupported(operation, target.backend);
-    const context = makeContext(target.backend, correlationId, callOptions);
-
+    const { adapter, context } = await begin(operation, accountOf(target), target, callOptions);
     const graph = adapter.graph;
+
+    if (graph === undefined) unsupported(operation, target.backend);
 
     return dispatch(target.backend, callOptions?.signal, operation, () => mutate(graph, context));
   }
@@ -1953,23 +1966,8 @@ export function createSocial(
         operation,
         "Use the account-scoped reference returned for this resource kind.",
       );
-    const correlationId = `social-${++correlationSequence}`;
-    await authorizeRef(
-      operation,
-      {
-        kind: "connected-account",
-        version: 1,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      },
-      callOptions,
-      correlationId,
-    );
-    const adapter = selected(ref, operation);
-    requireCapability(adapter, operation, ref.platform, ref.backend);
 
-    return { adapter, context: makeContext(ref.backend, correlationId, callOptions) };
+    return begin(operation, accountOf(ref), ref, callOptions);
   }
 
   const postsFacade = {
@@ -1977,28 +1975,16 @@ export function createSocial(
       account: ConnectedAccountRef,
       callOptions?: PublishCallOptions & { readonly cursor?: string; readonly limit?: number },
     ): Promise<Page<JsonObject>> {
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("posts.list", account, callOptions, correlationId);
-      const adapter = selected(account, "posts.list");
-      requireCapability(adapter, "posts.list", account.platform, account.backend);
-
+      const { adapter, context } = await begin("posts.list", account, account, callOptions);
       const posts = adapter.posts;
 
       if (!implementsMethod(posts, "list")) unsupported("posts.list", account.backend);
 
-      const scope = JSON.stringify([
-        account.backend,
-        "posts.list",
-        callOptions?.authorization?.tenantId ?? null,
-        account.platform,
-        account.accountId,
-        callOptions?.limit ?? null,
-      ]);
-
+      const scope = pageScope(account, "posts.list", callOptions, callOptions?.limit ?? null);
       const input = decodePageOptions(scope, callOptions);
 
       const page = await dispatch(account.backend, callOptions?.signal, "posts.list", () =>
-        posts.list(account, input, makeContext(account.backend, correlationId, callOptions)),
+        posts.list(account, input, context),
       );
 
       return encodePage(scope, page);
@@ -2269,29 +2255,12 @@ export function createSocial(
       return { status, items: results, failures };
     },
     async get(ref: PlatformPostRef, callOptions?: PublishCallOptions): Promise<JsonObject> {
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef(
-        "posts.get",
-        {
-          kind: "connected-account",
-          version: 1,
-          backend: ref.backend,
-          platform: ref.platform,
-          accountId: ref.accountId,
-        },
-        callOptions,
-        correlationId,
-      );
-      const adapter = selected(ref, "posts.get");
-      requireCapability(adapter, "posts.get", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin("posts.get", accountOf(ref), ref, callOptions);
       const posts = adapter.posts;
 
       if (!implementsMethod(posts, "get")) unsupported("posts.get", ref.backend);
 
-      return dispatch(ref.backend, callOptions?.signal, "posts.get", () =>
-        posts.get(ref, makeContext(ref.backend, correlationId, callOptions)),
-      );
+      return dispatch(ref.backend, callOptions?.signal, "posts.get", () => posts.get(ref, context));
     },
     async getDelivery(
       ref: import("./types.js").DeliveryRef,
@@ -2303,26 +2272,13 @@ export function createSocial(
           "posts.getDelivery",
           "Use the version 1 delivery reference returned for this resource.",
         );
-      const correlationId = `social-${++correlationSequence}`;
-
-      const account = {
-        kind: "connected-account" as const,
-        version: 1 as const,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      };
-
-      await authorizeRef("posts.getDelivery", account, callOptions, correlationId);
-      const adapter = selected(ref, "posts.getDelivery");
-      requireCapability(adapter, "posts.getDelivery", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin("posts.getDelivery", accountOf(ref), ref, callOptions);
       const posts = adapter.posts;
 
       if (!implementsMethod(posts, "getDelivery")) unsupported("posts.getDelivery", ref.backend);
 
       return dispatch(ref.backend, callOptions?.signal, "posts.getDelivery", () =>
-        posts.getDelivery(ref, makeContext(ref.backend, correlationId, callOptions)),
+        posts.getDelivery(ref, context),
       );
     },
   };
@@ -2353,10 +2309,7 @@ export function createSocial(
           "Search requires an account reference, a nonempty query, and a positive page limit.",
         );
 
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("search.posts", account, callOptions, correlationId);
-      const adapter = selected(account, "search.posts");
-      requireCapability(adapter, "search.posts", account.platform, account.backend);
+      const { adapter, context } = await begin("search.posts", account, account, callOptions);
       const search = adapter.search;
 
       if (search === undefined) unsupported("search.posts", account.backend);
@@ -2376,16 +2329,11 @@ export function createSocial(
 
       const providerInput = { ...input };
 
-      if (input.cursor !== undefined) {
+      if (input.cursor !== undefined)
         Object.assign(providerInput, { cursor: decodeCursor(scope, input.cursor) });
-      }
 
       const page = await dispatch(account.backend, callOptions?.signal, "search.posts", () =>
-        search.posts(
-          account,
-          providerInput,
-          makeContext(account.backend, correlationId, callOptions),
-        ),
+        search.posts(account, providerInput, context),
       );
 
       return encodePage(scope, page);
@@ -2413,17 +2361,13 @@ export function createSocial(
       account: ConnectedAccountRef,
       callOptions?: PublishCallOptions,
     ): Promise<MediaRef> {
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("media.upload", account, callOptions, correlationId);
-      const adapter = selected(account, "media.upload");
-      requireCapability(adapter, "media.upload", account.platform, account.backend);
-
+      const { adapter, context } = await begin("media.upload", account, account, callOptions);
       const media = adapter.media;
 
       if (media === undefined) unsupported("media.upload", account.backend);
 
       return dispatch(account.backend, callOptions?.signal, "media.upload", () =>
-        media.upload(input, account, makeContext(account.backend, correlationId, callOptions)),
+        media.upload(input, account, context),
       );
     },
   };
@@ -2434,17 +2378,14 @@ export function createSocial(
       callOptions?: PublishCallOptions,
     ): Promise<readonly MetricValue[]> {
       validateAccountRef(ref, "analytics.account.read");
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef(
+      const { adapter, context } = await begin(
         "analytics.account.read",
         ref,
+        ref,
         callOptions,
-        correlationId,
+        "analytics.getAccountMetrics",
         "analytics.read",
       );
-      const adapter = selected(ref, "analytics.getAccountMetrics");
-      requireCapability(adapter, "analytics.account.read", ref.platform, ref.backend);
-
       const analytics = adapter.analytics;
 
       if (!implementsMethod(analytics, "getAccountMetrics"))
@@ -2452,7 +2393,7 @@ export function createSocial(
 
       return normalizeMetrics(
         await dispatch(ref.backend, callOptions?.signal, "analytics.account.read", () =>
-          analytics.getAccountMetrics(ref, makeContext(ref.backend, correlationId, callOptions)),
+          analytics.getAccountMetrics(ref, context),
         ),
       );
     },
@@ -2460,27 +2401,20 @@ export function createSocial(
       ref: PlatformPostRef,
       callOptions?: PublishCallOptions,
     ): Promise<readonly MetricValue[]> {
-      const correlationId = `social-${++correlationSequence}`;
-
-      const account = {
-        kind: "connected-account" as const,
-        version: 1 as const,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      };
-
-      await authorizeRef("analytics.read", account, callOptions, correlationId);
-      const adapter = selected(ref, "analytics.getPostMetrics");
-      requireCapability(adapter, "analytics.read", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin(
+        "analytics.read",
+        accountOf(ref),
+        ref,
+        callOptions,
+        "analytics.getPostMetrics",
+      );
       const analytics = adapter.analytics;
 
       if (analytics === undefined) unsupported("analytics.read", ref.backend);
 
       return normalizeMetrics(
         await dispatch(ref.backend, callOptions?.signal, "analytics.read", () =>
-          analytics.getPostMetrics(ref, makeContext(ref.backend, correlationId, callOptions)),
+          analytics.getPostMetrics(ref, context),
         ),
       );
     },
@@ -2509,18 +2443,20 @@ export function createSocial(
           "analytics.report.read",
           "Reports require an ordered YYYY-MM-DD range, at least one metric, and nonempty dimensions.",
         );
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("analytics.report.read", ref, callOptions, correlationId);
-      const adapter = selected(ref, "analytics.getReport");
-      requireCapability(adapter, "analytics.report.read", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin(
+        "analytics.report.read",
+        ref,
+        ref,
+        callOptions,
+        "analytics.getReport",
+      );
       const analytics = adapter.analytics;
 
       if (!implementsMethod(analytics, "getReport"))
         unsupported("analytics.report.read", ref.backend);
 
       return dispatch(ref.backend, callOptions?.signal, "analytics.report.read", () =>
-        analytics.getReport(ref, query, makeContext(ref.backend, correlationId, callOptions)),
+        analytics.getReport(ref, query, context),
       );
     },
   };
@@ -2530,26 +2466,20 @@ export function createSocial(
       ref: PlatformPostRef,
       callOptions?: PublishCallOptions & { readonly cursor?: string; readonly limit?: number },
     ): Promise<Page<CommentRecord>> {
-      const correlationId = `social-${++correlationSequence}`;
+      const correlationId = nextCorrelationId();
 
-      if (
-        callOptions?.limit !== undefined &&
-        (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
-      )
+      if (badLimit(callOptions?.limit))
         fail("invalid_input", "comments.read", "Comment page limit must be a positive integer");
 
-      const account = {
-        kind: "connected-account" as const,
-        version: 1 as const,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      };
-
-      await authorizeRef("comments.read", account, callOptions, correlationId);
-      const adapter = selected(ref, "comments.list");
-      requireCapability(adapter, "comments.read", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin(
+        "comments.read",
+        accountOf(ref),
+        ref,
+        callOptions,
+        "comments.list",
+        undefined,
+        correlationId,
+      );
       const comments = adapter.comments;
 
       if (comments === undefined) unsupported("comments.read", ref.backend);
@@ -2561,11 +2491,7 @@ export function createSocial(
       );
 
       const received = await dispatch(ref.backend, callOptions?.signal, "comments.read", () =>
-        comments.list(
-          ref,
-          decodePageOptions(cursorScope, callOptions),
-          makeContext(ref.backend, correlationId, callOptions),
-        ),
+        comments.list(ref, decodePageOptions(cursorScope, callOptions), context),
       );
 
       return mapItems(encodePage(cursorScope, received), normalizeComment);
@@ -2584,26 +2510,19 @@ export function createSocial(
       content: { readonly text: string },
       callOptions?: PublishCallOptions,
     ): Promise<CommentRef> {
-      const correlationId = `social-${++correlationSequence}`;
-
-      const account = {
-        kind: "connected-account" as const,
-        version: 1 as const,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      };
-
-      await authorizeRef("comments.write", account, callOptions, correlationId);
-      const adapter = selected(ref, "comments.reply");
-      requireCapability(adapter, "comments.write", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin(
+        "comments.write",
+        accountOf(ref),
+        ref,
+        callOptions,
+        "comments.reply",
+      );
       const comments = adapter.comments;
 
       if (comments === undefined) unsupported("comments.write", ref.backend);
 
       return dispatch(ref.backend, callOptions?.signal, "comments.write", () =>
-        comments.reply(ref, content, makeContext(ref.backend, correlationId, callOptions)),
+        comments.reply(ref, content, context),
       );
     },
   };
@@ -2613,17 +2532,20 @@ export function createSocial(
       account: ConnectedAccountRef,
       callOptions?: PublishCallOptions & { readonly cursor?: string; readonly limit?: number },
     ): Promise<Page<ConversationRecord>> {
-      const correlationId = `social-${++correlationSequence}`;
+      const correlationId = nextCorrelationId();
 
-      if (
-        callOptions?.limit !== undefined &&
-        (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
-      )
+      if (badLimit(callOptions?.limit))
         fail("invalid_input", "messages.read", "Message page limit must be a positive integer");
-      await authorizeRef("messages.read", account, callOptions, correlationId);
-      const adapter = selected(account, "messages.listConversations");
-      requireCapability(adapter, "messages.read", account.platform, account.backend);
 
+      const { adapter, context } = await begin(
+        "messages.read",
+        account,
+        account,
+        callOptions,
+        "messages.listConversations",
+        undefined,
+        correlationId,
+      );
       const messages = adapter.messages;
 
       if (messages === undefined) unsupported("messages.read", account.backend);
@@ -2635,11 +2557,7 @@ export function createSocial(
       );
 
       const received = await dispatch(account.backend, callOptions?.signal, "messages.read", () =>
-        messages.listConversations(
-          account,
-          decodePageOptions(cursorScope, callOptions),
-          makeContext(account.backend, correlationId, callOptions),
-        ),
+        messages.listConversations(account, decodePageOptions(cursorScope, callOptions), context),
       );
 
       return mapItems(encodePage(cursorScope, received), normalizeConversation);
@@ -2658,46 +2576,34 @@ export function createSocial(
       ref: ConversationRef,
       callOptions?: PublishCallOptions & { readonly cursor?: string; readonly limit?: number },
     ): Promise<Page<MessageRecord>> {
-      const correlationId = `social-${++correlationSequence}`;
+      const correlationId = nextCorrelationId();
 
-      if (
-        callOptions?.limit !== undefined &&
-        (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
-      )
+      if (badLimit(callOptions?.limit))
         fail("invalid_input", "messages.read", "Message page limit must be a positive integer");
 
-      const account = {
-        kind: "connected-account" as const,
-        version: 1 as const,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      };
-
-      await authorizeRef("messages.read", account, callOptions, correlationId);
-      const adapter = selected(ref, "messages.listMessages");
-      requireCapability(adapter, "messages.read", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin(
+        "messages.read",
+        accountOf(ref),
+        ref,
+        callOptions,
+        "messages.listMessages",
+        undefined,
+        correlationId,
+      );
       const messages = adapter.messages;
 
       if (messages === undefined) unsupported("messages.read", ref.backend);
 
-      const cursorScope = JSON.stringify([
-        ref.backend,
+      const cursorScope = pageScope(
+        ref,
         "messages.read",
-        callOptions?.authorization?.tenantId ?? null,
-        ref.platform,
-        ref.accountId,
+        callOptions,
         ref.conversationId,
         callOptions?.limit ?? null,
-      ]);
+      );
 
       const received = await dispatch(ref.backend, callOptions?.signal, "messages.read", () =>
-        messages.listMessages(
-          ref,
-          decodePageOptions(cursorScope, callOptions),
-          makeContext(ref.backend, correlationId, callOptions),
-        ),
+        messages.listMessages(ref, decodePageOptions(cursorScope, callOptions), context),
       );
 
       return mapItems(encodePage(cursorScope, received), normalizeMessage);
@@ -2716,26 +2622,19 @@ export function createSocial(
       content: { readonly text: string },
       callOptions?: PublishCallOptions,
     ): Promise<JsonObject> {
-      const correlationId = `social-${++correlationSequence}`;
-
-      const account = {
-        kind: "connected-account" as const,
-        version: 1 as const,
-        backend: ref.backend,
-        platform: ref.platform,
-        accountId: ref.accountId,
-      };
-
-      await authorizeRef("messages.write", account, callOptions, correlationId);
-      const adapter = selected(ref, "messages.send");
-      requireCapability(adapter, "messages.write", ref.platform, ref.backend);
-
+      const { adapter, context } = await begin(
+        "messages.write",
+        accountOf(ref),
+        ref,
+        callOptions,
+        "messages.send",
+      );
       const messages = adapter.messages;
 
       if (messages === undefined) unsupported("messages.write", ref.backend);
 
       return dispatch(ref.backend, callOptions?.signal, "messages.write", () =>
-        messages.send(ref, content, makeContext(ref.backend, correlationId, callOptions)),
+        messages.send(ref, content, context),
       );
     },
   };
@@ -2762,43 +2661,33 @@ export function createSocial(
     ): Promise<Page<JsonObject>> {
       validateAccountRef(account, "notifications.read");
 
-      if (
-        callOptions?.limit !== undefined &&
-        (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
-      )
+      if (badLimit(callOptions?.limit))
         fail(
           "invalid_input",
           "notifications.read",
           "Notification page limit must be a positive integer",
         );
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("notifications.read", account, callOptions, correlationId);
-      const adapter = selected(account, "notifications.list");
-      requireCapability(adapter, "notifications.read", account.platform, account.backend);
 
+      const { adapter, context } = await begin(
+        "notifications.read",
+        account,
+        account,
+        callOptions,
+        "notifications.list",
+      );
       const notifications = adapter.notifications;
 
       if (notifications === undefined) unsupported("notifications.read", account.backend);
 
-      const cursorScope = JSON.stringify([
-        account.backend,
+      const cursorScope = pageScope(
+        account,
         "notifications.read",
-        callOptions?.authorization?.tenantId ?? null,
-        account.platform,
-        account.accountId,
+        callOptions,
         callOptions?.limit ?? null,
-      ]);
+      );
 
-      const received = await dispatch(
-        account.backend,
-        callOptions?.signal,
-        "notifications.read",
-        () =>
-          notifications.list(
-            account,
-            decodePageOptions(cursorScope, callOptions),
-            makeContext(account.backend, correlationId, callOptions),
-          ),
+      const received = await dispatch(account.backend, callOptions?.signal, "notifications.read", () =>
+        notifications.list(account, decodePageOptions(cursorScope, callOptions), context),
       );
 
       return encodePage(cursorScope, received);
@@ -2821,21 +2710,19 @@ export function createSocial(
 
       if (!isObjectInput(input) || (input.seenAt !== undefined && !validTimestamp(input.seenAt)))
         fail("invalid_input", "notifications.seen", "seenAt must be a valid timestamp");
-      const correlationId = `social-${++correlationSequence}`;
-      await authorizeRef("notifications.seen", account, callOptions, correlationId);
-      const adapter = selected(account, "notifications.markSeen");
-      requireCapability(adapter, "notifications.seen", account.platform, account.backend);
-
+      const { adapter, context } = await begin(
+        "notifications.seen",
+        account,
+        account,
+        callOptions,
+        "notifications.markSeen",
+      );
       const notifications = adapter.notifications;
 
       if (notifications === undefined) unsupported("notifications.seen", account.backend);
 
       return dispatch(account.backend, callOptions?.signal, "notifications.seen", () =>
-        notifications.markSeen(
-          account,
-          input,
-          makeContext(account.backend, correlationId, callOptions),
-        ),
+        notifications.markSeen(account, input, context),
       );
     },
   };
