@@ -1409,6 +1409,23 @@ interface ZernioWirePost {
   readonly native: JsonObject;
 }
 
+/** String options, and boolean ones marked `true`, copied as-is into `platformSpecificData`. */
+const wireOptions: readonly (readonly [platform: Platform, key: string, flag?: boolean])[] = [
+  ["youtube", "title"],
+  ["youtube", "visibility"],
+  ["youtube", "madeForKids", true],
+  ["instagram", "shareToFeed", true],
+  ["pinterest", "boardId"],
+  ["pinterest", "title"],
+  ["pinterest", "link"],
+  ["reddit", "title"],
+  ["reddit", "flairId"],
+  ["reddit", "nsfw", true],
+  ["discord", "channelId"],
+  ["google-business", "locationId"],
+  ["snapchat", "contentType"],
+];
+
 /**
  * The text and `platformSpecificData` Zernio receives for one target, shared by publishing
  * and the dry-run validators so both see the same post. `media` holds the wire media items.
@@ -1441,24 +1458,6 @@ function zernioWirePost(
         }),
       })),
     ];
-
-  if (target.account.platform === "youtube") {
-    // Preparation requires these before a publish; a validator sends what it was given.
-    for (const key of ["title", "visibility"] as const) {
-      const value = optionalString(config[key]);
-
-      if (value !== undefined) native[key] = value;
-    }
-
-    const madeForKids = config["madeForKids"];
-
-    if (isBoolean(madeForKids)) native["madeForKids"] = madeForKids;
-  }
-
-  const shareToFeed = config["shareToFeed"];
-
-  if (target.account.platform === "instagram" && isBoolean(shareToFeed))
-    native["shareToFeed"] = shareToFeed;
 
   if (
     target.account.platform === "x" &&
@@ -1520,42 +1519,17 @@ function zernioWirePost(
     if (photo && mediaType === "photo") native["mediaType"] = "photo";
   }
 
-  if (target.account.platform === "pinterest")
-    for (const key of ["boardId", "title", "link"] as const) {
-      const value = optionalString(config[key]);
+  const subreddit = optionalString(config["subreddit"]);
 
-      if (value !== undefined) native[key] = value;
-    }
+  if (target.account.platform === "reddit" && subreddit !== undefined)
+    native["subreddit"] = subredditName(subreddit);
 
-  if (target.account.platform === "reddit") {
-    const subreddit = optionalString(config["subreddit"]);
+  // Preparation requires some of these before a publish; a validator sends what it was given.
+  for (const [name, key, flag] of wireOptions) {
+    const value = config[key];
 
-    if (subreddit !== undefined) native["subreddit"] = subredditName(subreddit);
-
-    for (const key of ["title", "flairId"] as const) {
-      const value = optionalString(config[key]);
-
-      if (value !== undefined) native[key] = value;
-    }
-
-    if (isBoolean(config["nsfw"])) native["nsfw"] = config["nsfw"];
-  }
-
-  const channelId = optionalString(config["channelId"]);
-
-  if (target.account.platform === "discord" && channelId !== undefined)
-    native["channelId"] = channelId;
-
-  if (target.account.platform === "google-business") {
-    const locationId = optionalString(config["locationId"]);
-
-    if (locationId !== undefined) native["locationId"] = locationId;
-  }
-
-  if (target.account.platform === "snapchat") {
-    const contentType = optionalString(config["contentType"]);
-
-    if (contentType !== undefined) native["contentType"] = contentType;
+    if (name === target.account.platform && (flag ? isBoolean : isString)(value))
+      native[key] = value;
   }
 
   const tiktokPhoto =
