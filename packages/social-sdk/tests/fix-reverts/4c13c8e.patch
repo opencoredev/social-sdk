@@ -1,0 +1,13 @@
+diff --git a/packages/social-sdk/src/platforms/threads.ts b/packages/social-sdk/src/platforms/threads.ts
+index d1a08f6..c33dc63 100644
+--- a/packages/social-sdk/src/platforms/threads.ts
++++ b/packages/social-sdk/src/platforms/threads.ts
+@@ -2891,7 +2891,7 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
+         if (threadsTextExceeds(target.content.text ?? "", 500))
+           add("text.too_long", "Threads text is limited to 500 characters, counted as graphemes.");
+ 
+-        if (media.length > 20)
++        if (media.length > 10)
+           add("media.too_many", "Threads carousels support at most twenty items.");
+ 
+         if (!media.length && !target.content.text)

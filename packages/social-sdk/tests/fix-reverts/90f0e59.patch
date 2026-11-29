@@ -1,0 +1,33 @@
+diff --git a/packages/social-sdk/src/transport/http.ts b/packages/social-sdk/src/transport/http.ts
+--- a/packages/social-sdk/src/transport/http.ts
++++ b/packages/social-sdk/src/transport/http.ts
+@@ -1,5 +1,4 @@
+ import { parseJson, type JsonValue } from "./json.js";
+-import { fetchWithoutRedirects } from "./redirect.js";
+ 
+ /** Portable, bounded HTTP transport. Construction performs no I/O. */
+ export interface HttpOptions {
+@@ -312,17 +311,16 @@
+         try {
+           dispatched = true;
+ 
+-          const requestInit: RequestInit = { method, signal: controller.signal };
++          const requestInit: RequestInit = {
++            method,
++            signal: controller.signal,
++            redirect: "error",
++          };
+ 
+           if (input.headers) requestInit.headers = input.headers;
+ 
+           if (input.body !== undefined) requestInit.body = input.body;
+-
+-          const pendingResponse = fetchWithoutRedirects(
+-            options.fetch ?? globalThis.fetch,
+-            input.url,
+-            requestInit,
+-          );
++          const pendingResponse = (options.fetch ?? globalThis.fetch)(input.url, requestInit);
+ 
+           void pendingResponse.then(
+             (response) => {

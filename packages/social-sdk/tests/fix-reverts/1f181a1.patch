@@ -1,0 +1,15 @@
+diff --git a/packages/social-sdk/src/platforms/linkedin.ts b/packages/social-sdk/src/platforms/linkedin.ts
+index 0bb182a..d2df2db 100644
+--- a/packages/social-sdk/src/platforms/linkedin.ts
++++ b/packages/social-sdk/src/platforms/linkedin.ts
+@@ -4429,8 +4429,8 @@ export function linkedin(
+           );
+ 
+         for (const item of media) {
+-          if (item.kind === "image" && (item.altText?.length ?? 0) > 4086)
+-            fail("linkedin.alt_text", "LinkedIn image alt text exceeds 4,086 characters.");
++          if (media.length > 1 && (item.altText?.length ?? 0) > 4086)
++            fail("linkedin.alt_text", "LinkedIn multi-image alt text exceeds 4,086 characters.");
+ 
+           if (item.kind === "document") continue;
+ 
