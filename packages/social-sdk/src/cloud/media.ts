@@ -11,7 +11,7 @@ import { definedFields } from "../core/fields.js";
 import { remainingBudget } from "../transport/budget.js";
 import { httpsUrl, upload } from "../transport/upload.js";
 import { object, string } from "../transport/validation.js";
-import { accountMatches, type ManagedOptions } from "./common.js";
+import { accountMatches, sameAccount, type ManagedOptions } from "./common.js";
 
 /** Keep this record server-side. A provider storage URL may grant access to the asset. */
 export interface ManagedMediaRecord {
@@ -75,11 +75,7 @@ export async function storedMedia(
   store: ManagedMediaStore,
   options: Pick<ManagedOptions, "clock">,
 ): Promise<ManagedMediaRecord> {
-  if (
-    ref.backend !== account.backend ||
-    ref.accountId !== account.accountId ||
-    ref.platform !== account.platform
-  )
+  if (!sameAccount(ref, account))
     throw new SocialError({
       code: "unauthorized",
       operation: "media.resolve",
@@ -87,12 +83,7 @@ export async function storedMedia(
     });
   const record = await store.get(ref.mediaId);
 
-  if (
-    !record ||
-    record.ref.backend !== ref.backend ||
-    record.ref.accountId !== ref.accountId ||
-    record.ref.platform !== ref.platform
-  )
+  if (!record || !sameAccount(record.ref, ref))
     throw new SocialError({
       code: "media_error",
       operation: "media.resolve",

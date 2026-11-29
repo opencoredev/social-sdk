@@ -742,11 +742,7 @@ export function managedPreparation(
     } else if (item.source.kind === "media-ref") {
       const ref = item.source.ref;
 
-      if (
-        ref.backend !== target.account.backend ||
-        ref.accountId !== target.account.accountId ||
-        ref.platform !== target.account.platform
-      )
+      if (!sameAccount(ref, target.account))
         fail("media.handle_scope", "Media reference belongs to another account or backend.");
     } else if (!item.filename) fail("media.filename", "Uploadable bytes require a filename.");
   }
@@ -788,6 +784,13 @@ export function managedPreparation(
   }
 
   return issues;
+}
+
+type AccountScope = Pick<ConnectedAccountRef, "backend" | "platform" | "accountId">;
+
+/** True when both references name the same backend, account and platform. */
+export function sameAccount(a: AccountScope, b: AccountScope): boolean {
+  return a.backend === b.backend && a.accountId === b.accountId && a.platform === b.platform;
 }
 
 export function accountMatches(
