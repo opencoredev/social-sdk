@@ -1161,6 +1161,10 @@ function available(operation: string, scopes: readonly string[], notes?: string)
   };
 }
 
+const methods = { list: "GET", insert: "POST", update: "PUT", delete: "DELETE" } as const;
+
+const methods = { list: "GET", insert: "POST", update: "PUT", delete: "DELETE" } as const;
+
 /** Default cap on bytes buffered by a native download. */
 const DEFAULT_DOWNLOAD_MAX_BYTES = 1024 ** 3;
 
@@ -1399,6 +1403,41 @@ export function youtube(
       context,
     );
 
+  /** Read one of the configured channel's videos by ID through the ownership-checked `get`. */
+  const ownVideo = (
+    videoId: string,
+    context: AdapterOperationContext,
+    extraParts?: readonly ("recordingDetails" | "localizations")[],
+  ) =>
+    get(
+      {
+        kind: "platform-post",
+        version: 1,
+        backend: context.backendInstance,
+        platform: "youtube",
+        accountId: options.auth.channelId,
+        postId: videoId,
+      },
+      context,
+      extraParts,
+    );
+
+  const ownSession = (session: YouTubeUploadSession) => {
+    if (session.channelId !== options.auth.channelId)
+      throw socialError(
+        "unauthorized",
+        "youtube.upload",
+        "Upload session belongs to another channel.",
+      );
+  };
+
+  const uploadConfig = (timeoutMs: number, context: AdapterOperationContext) => ({
+    timeoutMs,
+    accessToken: options.auth.accessToken,
+    now: nowMs,
+    ...definedFields({ fetch: options.fetch, signal: context.signal }),
+  });
+
   const mediaBlob = (media: MediaAttachment | undefined): Blob => {
     if (!media || media.source.kind !== "blob")
       throw invalidInput("native", "This YouTube operation requires a Blob media source.");
@@ -1538,11 +1577,12 @@ export function youtube(
   };
 
   /** DELETE a Data API resource, whose documented success is 204 No Content. */
-  const remove = async (
+  const write204 = async (
     path: string,
     query: Record<string, string>,
     context: AdapterOperationContext,
-  ) => noContent(await exchange(path, context, undefined, query, "DELETE"), path);
+    method: "POST" | "DELETE" = "DELETE",
+  ) => noContent(await exchange(path, context, undefined, query, method), path);
 
   /**
    * Confirm a write whose documented success is an empty body: Google's empty message `{}`, or
@@ -2201,12 +2241,9 @@ export function youtube(
         const config = optionsObject(target);
 
         // Begin and send (or query and send) share one deadline.
-        const uploadOptions = withYouTubeUploadDeadline({
-          timeoutMs: Math.max(remainingBudget(context), 15 * 60_000),
-          accessToken: options.auth.accessToken,
-          now: nowMs,
-          ...definedFields({ fetch: options.fetch, signal: context.signal }),
-        });
+        const uploadOptions = withYouTubeUploadDeadline(
+          uploadConfig(Math.max(remainingBudget(context), 15 * 60_000), context),
+        );
 
         const size = media.byteSize ?? (media.source.kind === "blob" ? media.source.blob.size : 0);
 
@@ -2429,7 +2466,7 @@ export function youtube(
 
         await get(ref, context);
 
-        await remove("/youtube/v3/videos", { id: ref.postId }, context);
+        await write204("/youtube/v3/videos", { id: ref.postId }, context);
       },
     },
     search: {
@@ -2754,20 +2791,12 @@ export function youtube(
         media: MediaAttachment,
         context: AdapterOperationContext,
       ) {
-        if (session.channelId !== options.auth.channelId)
-          throw socialError(
-            "unauthorized",
-            "youtube.upload",
-            "Upload session belongs to another channel.",
-          );
+        ownSession(session);
 
         // Begin and send (or query and send) share one deadline.
-        const uploadOptions = withYouTubeUploadDeadline({
-          timeoutMs: Math.max(remainingBudget(context), 15 * 60_000),
-          accessToken: options.auth.accessToken,
-          now: nowMs,
-          ...definedFields({ fetch: options.fetch, signal: context.signal }),
-        });
+        const uploadOptions = withYouTubeUploadDeadline(
+          uploadConfig(Math.max(remainingBudget(context), 15 * 60_000), context),
+        );
 
         const confirmed = await queryYouTubeUpload(session, uploadOptions);
 
@@ -2776,19 +2805,9 @@ export function youtube(
         return sendYouTubeUpload(session, media, uploadOptions, confirmed.nextByte);
       },
       async queryUpload(session: YouTubeUploadSession, context: AdapterOperationContext) {
-        if (session.channelId !== options.auth.channelId)
-          throw socialError(
-            "unauthorized",
-            "youtube.upload",
-            "Upload session belongs to another channel.",
-          );
+        ownSession(session);
 
-        return queryYouTubeUpload(session, {
-          timeoutMs: remainingBudget(context),
-          accessToken: options.auth.accessToken,
-          now: nowMs,
-          ...definedFields({ fetch: options.fetch, signal: context.signal }),
-        });
+        return queryYouTubeUpload(session, uploadConfig(remainingBudget(context), context));
       },
       async setThumbnail({ videoId, thumbnail, context }) {
         nativeAuthorize(context);
@@ -2944,7 +2963,7 @@ export function youtube(
         if (action === "delete") {
           if (!captionId) throw invalidInput("captions.delete", "captionId is required.");
 
-          await remove("/youtube/v3/captions", { id: captionId ?? "" }, context);
+          await write204("/youtube/v3/captions", { id: captionId ?? "" }, context);
 
           return {};
         }
@@ -2967,20 +2986,13 @@ export function youtube(
         if (action === "insert" || action === "update")
           checkPlaylistLocalizations(body, `playlists.${action}`);
 
-        const method =
-          action === "list"
-            ? "GET"
-            : action === "delete"
-              ? "DELETE"
-              : action === "update"
-                ? "PUT"
-                : "POST";
+        const method = methods[action];
 
         if ((action === "delete" || action === "update") && !playlistId)
           throw invalidInput(`playlists.${action}`, "playlistId is required.");
 
         if (action === "delete") {
-          await remove("/youtube/v3/playlists", { id: playlistId ?? "" }, context);
+          await write204("/youtube/v3/playlists", { id: playlistId ?? "" }, context);
 
           return {};
         }
@@ -3029,20 +3041,13 @@ export function youtube(
         if (action === "update" && !playlistItemId)
           throw invalidInput("playlistItems.update", "playlistItemId is required.");
 
-        const method =
-          action === "list"
-            ? "GET"
-            : action === "delete"
-              ? "DELETE"
-              : action === "update"
-                ? "PUT"
-                : "POST";
+        const method = methods[action];
 
         if (action === "delete") {
           if (!playlistItemId)
             throw invalidInput("playlistItems.delete", "playlistItemId is required.");
 
-          await remove("/youtube/v3/playlistItems", { id: playlistItemId }, context);
+          await write204("/youtube/v3/playlistItems", { id: playlistItemId }, context);
 
           return {};
         }
@@ -3102,18 +3107,7 @@ export function youtube(
           (part) => body[part] !== undefined,
         );
 
-        const existing = await get(
-          {
-            kind: "platform-post",
-            version: 1,
-            backend: context.backendInstance,
-            platform: "youtube",
-            accountId: options.auth.channelId,
-            postId: videoId,
-          },
-          context,
-          extraParts,
-        );
+        const existing = await ownVideo(videoId, context, extraParts);
 
         const writablePart = (part: string, keys: readonly string[]): JsonObject => {
           const patch = object(body[part] ?? {});
@@ -3326,32 +3320,13 @@ export function youtube(
 
         if (!videoId) throw invalidInput("videos.delete", "videoId is required.");
 
-        await get(
-          {
-            kind: "platform-post",
-            version: 1,
-            backend: context.backendInstance,
-            platform: "youtube",
-            accountId: options.auth.channelId,
-            postId: videoId,
-          },
-          context,
-        );
-        await remove("/youtube/v3/videos", { id: videoId }, context);
+        await ownVideo(videoId, context);
+        await write204("/youtube/v3/videos", { id: videoId }, context);
       },
       async rateVideo({ videoId, rating, context }) {
         nativeAuthorize(context);
 
-        noContent(
-          await exchange(
-            "/youtube/v3/videos/rate",
-            context,
-            undefined,
-            { id: videoId, rating },
-            "POST",
-          ),
-          "/youtube/v3/videos/rate",
-        );
+        await write204("/youtube/v3/videos/rate", { id: videoId, rating }, context, "POST");
       },
       async getRating({ videoIds, context }) {
         nativeAuthorize(context);
@@ -3414,7 +3389,7 @@ export function youtube(
             : undefined;
 
         if (action === "delete") {
-          await remove("/youtube/v3/subscriptions", { id: subscriptionId ?? "" }, context);
+          await write204("/youtube/v3/subscriptions", { id: subscriptionId ?? "" }, context);
 
           return {};
         }
@@ -3621,30 +3596,26 @@ export function youtube(
         if (!commentId) throw invalidInput("comments.moderate", "commentId is required.");
 
         if (action === "setModerationStatus") {
-          noContent(
-            await exchange(
-              "/youtube/v3/comments/setModerationStatus",
-              context,
-              undefined,
-              {
-                id: commentId,
-                moderationStatus:
-                  moderationStatus ??
-                  (() => {
-                    throw invalidInput("comments.moderate", "moderationStatus is required.");
-                  })(),
-                ...definedFields({ banAuthor: banAuthor ? "true" : undefined }),
-              },
-              "POST",
-            ),
+          await write204(
             "/youtube/v3/comments/setModerationStatus",
+            {
+              id: commentId,
+              moderationStatus:
+                moderationStatus ??
+                (() => {
+                  throw invalidInput("comments.moderate", "moderationStatus is required.");
+                })(),
+              ...definedFields({ banAuthor: banAuthor ? "true" : undefined }),
+            },
+            context,
+            "POST",
           );
 
           return;
         }
 
         if (action === "delete") {
-          await remove("/youtube/v3/comments", { id: commentId }, context);
+          await write204("/youtube/v3/comments", { id: commentId }, context);
 
           return;
         }
@@ -3670,7 +3641,7 @@ export function youtube(
 
         if (!commentId.trim()) throw invalidInput("comments.delete", "commentId is required.");
 
-        await remove("/youtube/v3/comments", { id: commentId }, context);
+        await write204("/youtube/v3/comments", { id: commentId }, context);
       },
       async heldComments({ moderationStatus, pageToken, maxResults, context }) {
         nativeAuthorize(context);
@@ -3723,7 +3694,7 @@ export function youtube(
         if (action === "delete") {
           if (!id?.trim()) throw invalidInput(operation, "id is required for delete.");
 
-          await remove("/youtube/v3/liveBroadcasts", { id }, context);
+          await write204("/youtube/v3/liveBroadcasts", { id }, context);
 
           return {};
         }
@@ -3958,7 +3929,7 @@ export function youtube(
           requireLiveChatId(liveChatId, "live.chat.messages");
 
           if (!id) throw invalidInput("live.chat.messages", "messageId is required.");
-          await remove("/youtube/v3/liveChat/messages", { id }, context);
+          await write204("/youtube/v3/liveChat/messages", { id }, context);
 
           return;
         }
@@ -4049,7 +4020,7 @@ export function youtube(
 
           if (!id) throw invalidInput("live.chat.moderators", "moderatorId is required.");
           await assertLiveChatModerator(chatId, id, context, "live.chat.moderators");
-          await remove("/youtube/v3/liveChat/moderators", { id }, context);
+          await write204("/youtube/v3/liveChat/moderators", { id }, context);
 
           return;
         }
@@ -4078,7 +4049,7 @@ export function youtube(
 
         if (action === "delete") {
           if (!id) throw invalidInput("live.chat.bans", "banId is required.");
-          await remove("/youtube/v3/liveChat/bans", { id }, context);
+          await write204("/youtube/v3/liveChat/bans", { id }, context);
 
           return;
         }
@@ -4138,7 +4109,7 @@ export function youtube(
         if (action === "delete") {
           if (!id) throw invalidInput("channel.sections.write", "channelSectionId is required.");
           await assertChannelSection(id, context);
-          await remove("/youtube/v3/channelSections", { id }, context);
+          await write204("/youtube/v3/channelSections", { id }, context);
 
           return;
         }
@@ -4207,15 +4178,11 @@ export function youtube(
         const operation = `watermarks.${input.action}`;
 
         if (input.action === "unset") {
-          noContent(
-            await exchange(
-              "/youtube/v3/watermarks/unset",
-              input.context,
-              undefined,
-              { channelId: options.auth.channelId },
-              "POST",
-            ),
+          await write204(
             "/youtube/v3/watermarks/unset",
+            { channelId: options.auth.channelId },
+            input.context,
+            "POST",
           );
 
           return;
@@ -4286,7 +4253,7 @@ export function youtube(
 
           if (!id) throw invalidInput(operation, "playlistImageId is required.");
 
-          await remove("/youtube/v3/playlistImages", { id }, input.context);
+          await write204("/youtube/v3/playlistImages", { id }, input.context);
 
           return {};
         }
@@ -4592,7 +4559,7 @@ export function youtube(
         if (action === "delete") {
           if (!id) throw invalidInput(operation, "streamId is required for delete.");
 
-          await remove("/youtube/v3/liveStreams", { id }, context);
+          await write204("/youtube/v3/liveStreams", { id }, context);
 
           return {};
         }
