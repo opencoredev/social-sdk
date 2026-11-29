@@ -164,23 +164,25 @@ export function managedLifecycle(
       }
 
       // A missing/null scheduled_at means publish immediately. Keep the timestamp.
-      const copied = [
+      const copied: Record<string, JsonValue> = {};
+
+      for (const key of [
         "media",
         "platform_configurations",
         "account_configurations",
         "external_id",
-      ].flatMap((key) => {
+      ]) {
         const value = record[key];
 
-        return value === undefined || value === null ? [] : [[key, value] as const];
-      });
+        if (value !== undefined && value !== null) copied[key] = value;
+      }
 
       const body = {
         caption: string(record["caption"]),
         social_accounts: [ref.accountId],
         scheduled_at: string(scheduledAt),
         isDraft: true,
-        ...Object.fromEntries(copied),
+        ...copied,
       };
 
       await confirmWrite(
@@ -200,9 +202,7 @@ export function managedLifecycle(
 
       if (!deletable.includes(String(record["status"])))
         reject(
-          provider === "zernio"
-            ? "Delete only a draft, failed or cancelled backend record. Cancel a future schedule explicitly; never infer native deletion."
-            : "Delete only a draft backend record. Cancel a future schedule explicitly; never infer native deletion.",
+          `Delete only a ${provider === "zernio" ? "draft, failed or cancelled" : "draft"} backend record. Cancel a future schedule explicitly; never infer native deletion.`,
         );
       await deleteRecord(ref.recordId, context);
     },

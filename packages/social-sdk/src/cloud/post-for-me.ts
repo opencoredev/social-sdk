@@ -1,7 +1,7 @@
 import { normalizeMetrics } from "../core/projections.js";
 import { managedRawRequest, rawRequestCapability } from "../core/raw-request.js";
 import { managedLifecycle } from "./lifecycle.js";
-import { managedMedia } from "./media.js";
+import { postForMeMedia } from "./media.js";
 
 export {
   MemoryManagedMediaStore,
@@ -654,7 +654,7 @@ const unconfirmed = (operation: string): never => {
 export function postForMe(options: ManagedOptions) {
   const request = managedHttp("https://api.postforme.dev", options);
 
-  const mediaPipeline = managedMedia("post-for-me", options, (body, context) =>
+  const mediaPipeline = postForMeMedia(options, (body, context) =>
     request("/v1/media/create-upload-url", context, body),
   );
 

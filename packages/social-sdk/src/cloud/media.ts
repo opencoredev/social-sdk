@@ -7,7 +7,11 @@ import type {
   MediaAttachment,
   MediaRef,
 } from "../core/types.js";
-import { accountMatches, uploadManagedMedia, type ManagedOptions } from "./common.js";
+import { definedFields } from "../core/fields.js";
+import { remainingBudget } from "../transport/budget.js";
+import { httpsUrl, upload } from "../transport/upload.js";
+import { object, string } from "../transport/validation.js";
+import { accountMatches, sameAccount, type ManagedOptions } from "./common.js";
 
 /** Keep this record server-side. A provider storage URL may grant access to the asset. */
 export interface ManagedMediaRecord {
@@ -71,11 +75,7 @@ export async function storedMedia(
   store: ManagedMediaStore,
   options: Pick<ManagedOptions, "clock">,
 ): Promise<ManagedMediaRecord> {
-  if (
-    ref.backend !== account.backend ||
-    ref.accountId !== account.accountId ||
-    ref.platform !== account.platform
-  )
+  if (!sameAccount(ref, account))
     throw new SocialError({
       code: "unauthorized",
       operation: "media.resolve",
@@ -83,12 +83,7 @@ export async function storedMedia(
     });
   const record = await store.get(ref.mediaId);
 
-  if (
-    !record ||
-    record.ref.backend !== ref.backend ||
-    record.ref.accountId !== ref.accountId ||
-    record.ref.platform !== ref.platform
-  )
+  if (!record || !sameAccount(record.ref, ref))
     throw new SocialError({
       code: "media_error",
       operation: "media.resolve",
@@ -119,8 +114,67 @@ export async function storedMedia(
   return record;
 }
 
-export function managedMedia(
-  provider: "zernio" | "post-for-me",
+/** What differs between the backends that presign uploads for this pipeline. */
+interface UploadSpec {
+  /** Presign request body for uploadable bytes. */
+  readonly presignBody: (file: {
+    readonly filename: string;
+    readonly mimeType: string;
+    readonly size: number | undefined;
+  }) => JsonObject;
+  /** Response fields naming the upload target and the resulting public URL. */
+  readonly uploadUrlField: string;
+  readonly publicUrlField: string;
+  /** Default allowed upload host suffix when `uploadHostAllowed` is not configured. */
+  readonly hostSuffix: string;
+  /** Days an uploaded asset stays usable. */
+  readonly retentionDays: number;
+  readonly singleUse: boolean;
+}
+
+async function uploadMedia(
+  item: MediaAttachment,
+  presign: (body: JsonObject) => Promise<JsonValue>,
+  spec: UploadSpec,
+  options: ManagedOptions,
+  context: AdapterOperationContext,
+): Promise<string> {
+  if (item.source.kind === "https-url") return httpsUrl(item.source.url).href;
+
+  if (item.source.kind === "media-ref")
+    throw new SocialError({
+      code: "media_error",
+      operation: "media.upload",
+      message: "Unvalidated media references cannot cross account/backend boundaries.",
+    });
+  const mimeType = string(item.mimeType);
+  const filename = string(item.filename);
+  const source = item.source;
+  const size = item.byteSize ?? (source.kind === "blob" ? source.blob.size : undefined);
+
+  const data = object(await presign(spec.presignBody({ filename, mimeType, size })));
+
+  const uploadUrl = string(data[spec.uploadUrlField]);
+  const publicUrl = string(data[spec.publicUrlField]);
+
+  await upload({
+    url: uploadUrl,
+    source: {
+      mimeType,
+      ...definedFields({ size, body: source.kind === "blob" ? source.blob : undefined }),
+      open: source.kind === "blob" ? () => source.blob.stream() : source.open,
+    },
+    allowHost: options.uploadHostAllowed ?? ((host) => host.endsWith(spec.hostSuffix)),
+    maxBytes: 5 * 1024 * 1024 * 1024,
+    timeoutMs: remainingBudget(context),
+    ...definedFields({ fetch: options.fetch, signal: context.signal }),
+  });
+
+  return httpsUrl(publicUrl).href;
+}
+
+function mediaPipeline(
+  spec: UploadSpec,
   options: ManagedOptions,
   presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
 ) {
@@ -146,57 +200,14 @@ export function managedMedia(
       });
 
     if (item.source.kind !== "media-ref")
-      return uploadManagedMedia(item, (body) => presign(body, context), {
-        options,
-        context,
-        provider,
-      });
+      return uploadMedia(item, (body) => presign(body, context), spec, options, context);
 
     return (await storedMedia(item, item.source.ref, account, store, options)).publicUrl;
   }
 
   return {
+    store,
     resolve,
-    async consume(items: readonly MediaAttachment[]) {
-      if (provider !== "post-for-me") return;
-
-      const claimedIds = new Set<string>();
-
-      for (const item of items) {
-        if (item.source.kind !== "media-ref" || claimedIds.has(item.source.ref.mediaId)) continue;
-        const record = await store.get(item.source.ref.mediaId);
-
-        if (!record)
-          throw new SocialError({
-            code: "media_error",
-            operation: "media.consume",
-            message: "Media reference is unknown to this server-side store.",
-          });
-
-        if (!record.singleUse) continue;
-
-        if (!store.claimSingleUse)
-          throw new SocialError({
-            code: "media_error",
-            operation: "media.consume",
-            message:
-              "This media store cannot atomically claim single-use uploads. Implement claimSingleUse or use a caller-owned HTTPS URL.",
-          });
-
-        if (
-          !(await store.claimSingleUse(
-            item.source.ref.mediaId,
-            (options.clock?.() ?? new Date()).toISOString(),
-          ))
-        )
-          throw new SocialError({
-            code: "media_error",
-            operation: "media.consume",
-            message: "Stored media is expired or already claimed. Upload a new asset explicitly.",
-          });
-        claimedIds.add(item.source.ref.mediaId);
-      }
-    },
     async upload(
       item: MediaAttachment,
       account: ConnectedAccountRef,
@@ -234,8 +245,6 @@ export function managedMedia(
         mediaId: crypto.randomUUID(),
       };
 
-      const uploaded = item.source.kind !== "https-url";
-
       const record: ManagedMediaRecord = {
         ref,
         publicUrl,
@@ -243,17 +252,107 @@ export function managedMedia(
         mimeType: item.mimeType,
       };
 
-      if (uploaded) {
-        const expiresAt = new Date(
-          (options.clock?.() ?? new Date()).getTime() + (provider === "zernio" ? 7 : 1) * 86400_000,
-        ).toISOString();
-
-        await store.put({ ...record, expiresAt, singleUse: provider === "post-for-me" });
-      } else {
-        await store.put(record);
-      }
+      await store.put(
+        item.source.kind === "https-url"
+          ? record
+          : {
+              ...record,
+              expiresAt: new Date(
+                (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
+              ).toISOString(),
+              singleUse: spec.singleUse,
+            },
+      );
 
       return ref;
+    },
+  };
+}
+
+/** Zernio's media pipeline: presigned R2 uploads that stay usable for seven days. */
+export function managedMedia(
+  _provider: "zernio",
+  options: ManagedOptions,
+  presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
+) {
+  const { resolve, upload } = mediaPipeline(
+    {
+      presignBody: ({ filename, mimeType, size }) => ({
+        filename,
+        contentType: mimeType,
+        ...definedFields({ size }),
+      }),
+      uploadUrlField: "uploadUrl",
+      publicUrlField: "publicUrl",
+      hostSuffix: ".r2.cloudflarestorage.com",
+      retentionDays: 7,
+      singleUse: false,
+    },
+    options,
+    presign,
+  );
+
+  return { resolve, upload };
+}
+
+/** Post for Me's media pipeline: single-use Supabase uploads, claimed once on submission. */
+export function postForMeMedia(
+  options: ManagedOptions,
+  presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
+) {
+  const { store, resolve, upload } = mediaPipeline(
+    {
+      presignBody: () => ({}),
+      uploadUrlField: "upload_url",
+      publicUrlField: "media_url",
+      hostSuffix: ".supabase.co",
+      retentionDays: 1,
+      singleUse: true,
+    },
+    options,
+    presign,
+  );
+
+  return {
+    resolve,
+    upload,
+    async consume(items: readonly MediaAttachment[]) {
+      const claimedIds = new Set<string>();
+
+      for (const item of items) {
+        if (item.source.kind !== "media-ref" || claimedIds.has(item.source.ref.mediaId)) continue;
+        const record = await store.get(item.source.ref.mediaId);
+
+        if (!record)
+          throw new SocialError({
+            code: "media_error",
+            operation: "media.consume",
+            message: "Media reference is unknown to this server-side store.",
+          });
+
+        if (!record.singleUse) continue;
+
+        if (!store.claimSingleUse)
+          throw new SocialError({
+            code: "media_error",
+            operation: "media.consume",
+            message:
+              "This media store cannot atomically claim single-use uploads. Implement claimSingleUse or use a caller-owned HTTPS URL.",
+          });
+
+        if (
+          !(await store.claimSingleUse(
+            item.source.ref.mediaId,
+            (options.clock?.() ?? new Date()).toISOString(),
+          ))
+        )
+          throw new SocialError({
+            code: "media_error",
+            operation: "media.consume",
+            message: "Stored media is expired or already claimed. Upload a new asset explicitly.",
+          });
+        claimedIds.add(item.source.ref.mediaId);
+      }
     },
   };
 }

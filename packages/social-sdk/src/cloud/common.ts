@@ -1,4 +1,4 @@
-import { remainingBudget, requestBudget } from "../transport/budget.js";
+import { requestBudget } from "../transport/budget.js";
 import type { ManagedMediaStore } from "./media.js";
 import { SocialError } from "../core/errors.js";
 import type {
@@ -11,7 +11,6 @@ import type {
   JsonObject,
   JsonValue,
   KnownPlatform,
-  MediaAttachment,
   Platform,
   PreparationIssue,
   PreparedPublishTarget,
@@ -19,7 +18,7 @@ import type {
 import { createHttp, HttpError, type HttpExchange, type HttpOptions } from "../transport/http.js";
 import { httpSocialError, providerErrorDecoder } from "../transport/provider-errors.js";
 import { isJsonValue } from "../transport/json.js";
-import { httpsUrl, upload } from "../transport/upload.js";
+import { httpsUrl } from "../transport/upload.js";
 import { definedFields } from "../core/fields.js";
 import {
   isBoolean,
@@ -27,7 +26,6 @@ import {
   isJsonObject,
   isString,
   object,
-  string,
   type JsonField,
 } from "../transport/validation.js";
 
@@ -117,7 +115,9 @@ export const providerPlatforms: Readonly<Record<ManagedProvider, readonly KnownP
 };
 
 export function isKnownPlatform(value: string): value is KnownPlatform {
-  return knownPlatformList.some((item) => item === value);
+  const known: readonly string[] = knownPlatformList;
+
+  return known.includes(value);
 }
 
 const platformAliases = new Map<string, KnownPlatform>([
@@ -340,19 +340,16 @@ export function managedConstraints(
   operation: string,
   mediaSources?: readonly CapabilityMediaSource[],
 ): CapabilityConstraints {
-  const eligibility =
-    operation === "accounts.read" || operation === "webhooks.verify"
-      ? undefined
-      : managedEligibility;
-
-  if (mediaSources !== undefined && eligibility !== undefined)
-    return { approval: managedApproval, eligibility, mediaSources };
-
-  if (mediaSources !== undefined) return { approval: managedApproval, mediaSources };
-
-  if (eligibility !== undefined) return { approval: managedApproval, eligibility };
-
-  return { approval: managedApproval };
+  return {
+    approval: managedApproval,
+    ...definedFields({
+      eligibility:
+        operation === "accounts.read" || operation === "webhooks.verify"
+          ? undefined
+          : managedEligibility,
+      mediaSources,
+    }),
+  };
 }
 
 export type CapabilityConstraintsFor = (
@@ -614,10 +611,7 @@ export function managedOptionIssues(
     const media = target.content.media ?? [];
     const video = media.length === 1 && media[0]?.kind === "video";
 
-    if (
-      media.some((item) => item.kind === "video") &&
-      (media.length !== 1 || media[0]?.kind !== "video")
-    )
+    if (!video && media.some((item) => item.kind === "video"))
       fail("tiktok.media_mix", "Select one video or an image-only photo post.");
 
     if (media.length > 35)
@@ -661,7 +655,7 @@ export function managedOptionIssues(
 
       if (
         photoTitle !== undefined &&
-        (!isString(photoTitle) || String(photoTitle).length === 0 || String(photoTitle).length > 90)
+        (!isString(photoTitle) || photoTitle.length === 0 || photoTitle.length > 90)
       )
         fail("tiktok.title", "Photo titles are limited to 90 characters.");
 
@@ -669,7 +663,7 @@ export function managedOptionIssues(
 
       if (
         photoDescription !== undefined &&
-        (!isString(photoDescription) || String(photoDescription).length > 4000)
+        (!isString(photoDescription) || photoDescription.length > 4000)
       )
         fail("tiktok.description", "Photo descriptions are limited to 4000 characters.");
 
@@ -702,7 +696,9 @@ export function managedPreparation(
   const fail = (code: string, message: string) =>
     issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
 
-  if (!providerPlatforms[provider].some((value) => value === target.account.platform))
+  const supported: readonly string[] = providerPlatforms[provider];
+
+  if (!supported.includes(target.account.platform))
     fail("platform.unsupported", "This platform is outside the selected adapter coverage.");
 
   if (target.replyTo?.kind === "comment")
@@ -750,11 +746,7 @@ export function managedPreparation(
     } else if (item.source.kind === "media-ref") {
       const ref = item.source.ref;
 
-      if (
-        ref.backend !== target.account.backend ||
-        ref.accountId !== target.account.accountId ||
-        ref.platform !== target.account.platform
-      )
+      if (!sameAccount(ref, target.account))
         fail("media.handle_scope", "Media reference belongs to another account or backend.");
     } else if (!item.filename) fail("media.filename", "Uploadable bytes require a filename.");
   }
@@ -798,59 +790,11 @@ export function managedPreparation(
   return issues;
 }
 
-export async function uploadManagedMedia(
-  item: MediaAttachment,
-  presign: (body: JsonObject) => Promise<JsonValue>,
-  config: {
-    options: ManagedOptions;
-    provider: "zernio" | "post-for-me";
-    context: AdapterOperationContext;
-  },
-): Promise<string> {
-  if (item.source.kind === "https-url") return httpsUrl(item.source.url).href;
+type AccountScope = Pick<ConnectedAccountRef, "backend" | "platform" | "accountId">;
 
-  if (item.source.kind === "media-ref")
-    throw new SocialError({
-      code: "media_error",
-      operation: "media.upload",
-      message: "Unvalidated media references cannot cross account/backend boundaries.",
-    });
-  const mimeType = string(item.mimeType);
-  const filename = string(item.filename);
-  const source = item.source;
-  const size = item.byteSize ?? (source.kind === "blob" ? source.blob.size : undefined);
-
-  const data = object(
-    await presign(
-      config.provider === "zernio"
-        ? { filename, contentType: mimeType, ...definedFields({ size }) }
-        : {},
-    ),
-  );
-
-  const uploadUrl = string(data[config.provider === "zernio" ? "uploadUrl" : "upload_url"]);
-  const publicUrl = string(data[config.provider === "zernio" ? "publicUrl" : "media_url"]);
-
-  const allowHost =
-    config.options.uploadHostAllowed ??
-    (config.provider === "zernio"
-      ? (host: string) => host.endsWith(".r2.cloudflarestorage.com")
-      : (host: string) => host.endsWith(".supabase.co"));
-
-  await upload({
-    url: uploadUrl,
-    source: {
-      mimeType,
-      ...definedFields({ size, body: source.kind === "blob" ? source.blob : undefined }),
-      open: source.kind === "blob" ? () => source.blob.stream() : source.open,
-    },
-    allowHost,
-    maxBytes: 5 * 1024 * 1024 * 1024,
-    timeoutMs: remainingBudget(config.context),
-    ...definedFields({ fetch: config.options.fetch, signal: config.context.signal }),
-  });
-
-  return httpsUrl(publicUrl).href;
+/** True when both references name the same backend, account and platform. */
+export function sameAccount(a: AccountScope, b: AccountScope): boolean {
+  return a.backend === b.backend && a.accountId === b.accountId && a.platform === b.platform;
 }
 
 export function accountMatches(
