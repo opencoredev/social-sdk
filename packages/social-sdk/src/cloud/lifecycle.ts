@@ -200,9 +200,7 @@ export function managedLifecycle(
 
       if (!deletable.includes(String(record["status"])))
         reject(
-          provider === "zernio"
-            ? "Delete only a draft, failed or cancelled backend record. Cancel a future schedule explicitly; never infer native deletion."
-            : "Delete only a draft backend record. Cancel a future schedule explicitly; never infer native deletion.",
+          `Delete only a ${provider === "zernio" ? "draft, failed or cancelled" : "draft"} backend record. Cancel a future schedule explicitly; never infer native deletion.`,
         );
       await deleteRecord(ref.recordId, context);
     },
