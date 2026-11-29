@@ -1076,83 +1076,18 @@ const nativePlatforms = new Map<string, Platform>([
 ]);
 
 const postSelection = `
-  id
-  text
-  channelId
-  channelService
-  dueAt
-  sentAt
-  status
-  shareMode
-  schedulingType
-  externalLink
-  createdAt
-  ideaId
-  via
-  notificationStatus
-  allowedActions
-  error {
-    message
-    rawError
-    supportUrl
-  }
-  tags {
-    id
-    name
-    color
-  }
-  assets {
-    type
-    source
-    thumbnail
-    mimeType
-    ... on ImageAsset {
-      image {
-        altText
-        animatedThumbnail
-      }
-    }
-  }
-  author {
-    id
-    name
-  }
-  metadata {
-    ... on CommonPostMetadata {
-      type
-    }
-  }
+  id text channelId channelService dueAt sentAt status shareMode schedulingType
+  externalLink createdAt ideaId via notificationStatus allowedActions error { message rawError
+  supportUrl } tags { id name color } assets { type source thumbnail mimeType ... on ImageAsset {
+  image { altText animatedThumbnail } } } author { id name } metadata { ... on CommonPostMetadata
+  { type } }
 `;
 
 const contentSelection = `
-  configurationContentTypes
-  supportedProperties
-  rules {
-    __typename
-    property
-    ... on CountRule {
-      min
-      max
-    }
-    ... on LengthRule {
-      maxLength
-    }
-    ... on ExclusiveRule {
-      conflictsWith
-    }
-    ... on RequiresRule {
-      requires
-    }
-    ... on FileSizeRule {
-      maxMegabytes
-    }
-    ... on DurationRule {
-      maxDurationSeconds
-    }
-    ... on FormatRule {
-      allowedFormats
-    }
-  }
+  configurationContentTypes supportedProperties rules { __typename property
+  ... on CountRule { min max } ... on LengthRule { maxLength } ... on ExclusiveRule {
+  conflictsWith } ... on RequiresRule { requires } ... on FileSizeRule { maxMegabytes } ... on
+  DurationRule { maxDurationSeconds } ... on FormatRule { allowedFormats } }
 `;
 
 /** Read a content configuration entry of Buffer's `configuration` query. */
@@ -1184,15 +1119,7 @@ function contentConfiguration(value: JsonValue): BufferContentConfiguration {
   };
 }
 
-const metricsSelection = `
-  metrics {
-    type
-    value
-    unit
-    name
-  }
-  metricsUpdatedAt
-`;
+const metricsSelection = ` metrics { type value unit name } metricsUpdatedAt `;
 
 const reject = (operation: string, message: string): never => {
   throw new SocialError({ code: "invalid_input", operation, message });
@@ -1938,12 +1865,9 @@ export function buffer(options: BufferOptions) {
 
     const data = await graphql(
       operation,
-      `query Post($input: PostInput!) {
-        post(input: $input) {
-          ${postSelection}
-          ${includeMetrics ? metricsSelection : ""}
-        }
-      }`,
+      `query Post($input: PostInput!) { post(input: $input) { ${postSelection} ${
+        includeMetrics ? metricsSelection : ""
+      } } }`,
       { input: { id: postId } },
       context,
     );
@@ -2157,17 +2081,8 @@ export function buffer(options: BufferOptions) {
     return mutate(
       operation,
       `
-        mutation DeletePost($input: DeletePostInput!) {
-          deletePost(input: $input) {
-            ... on DeletePostSuccess {
-              id
-            }
-            ... on MutationError {
-              __typename
-              message
-            }
-          }
-        }
+        mutation DeletePost($input: DeletePostInput!) { deletePost(input: $input) { ... on
+        DeletePostSuccess { id } ... on MutationError { __typename message } } }
       `,
       { input: { id } },
       context,
@@ -2571,19 +2486,9 @@ export function buffer(options: BufferOptions) {
 
         return mutate(
           "posts.publish",
-          `mutation CreatePost($input: CreatePostInput!) {
-            createPost(input: $input) {
-              ... on PostActionSuccess {
-                post {
-                  ${postSelection}
-                }
-              }
-              ... on MutationError {
-                __typename
-                message
-              }
-            }
-          }`,
+          `mutation CreatePost($input: CreatePostInput!) { createPost(input: $input) { ... on
+            PostActionSuccess { post { ${postSelection} } } ... on MutationError { __typename
+            message } } }`,
           { input },
           context,
           (data) => {
@@ -2628,20 +2533,9 @@ export function buffer(options: BufferOptions) {
 
         const data = await graphql(
           "posts.list",
-          `query Posts($first: Int, $after: String, $input: PostsInput!) {
-            posts(first: $first, after: $after, input: $input) {
-              edges {
-                cursor
-                node {
-                  ${postSelection}
-                }
-              }
-              pageInfo {
-                hasNextPage
-                endCursor
-              }
-            }
-          }`,
+          `query Posts($first: Int, $after: String, $input: PostsInput!) { posts(first: $first,
+            after: $after, input: $input) { edges { cursor node { ${postSelection} } } pageInfo {
+            hasNextPage endCursor } } }`,
           {
             first: limit,
             input: {
@@ -2760,10 +2654,7 @@ export function buffer(options: BufferOptions) {
         const data = await graphql(
           "analytics.report.read",
           `query AggregatedPostMetrics($input: AggregatedPostMetricsInput!) {
-            aggregatedPostMetrics(input: $input) {
-              ${metricsSelection}
-            }
-          }`,
+            aggregatedPostMetrics(input: $input) { ${metricsSelection} } }`,
           {
             input: {
               organizationId: owned.organizationId,
@@ -2859,19 +2750,9 @@ export function buffer(options: BufferOptions) {
 
         return mutate(
           "posts.update",
-          `mutation EditPost($input: EditPostInput!) {
-            editPost(input: $input) {
-              ... on PostActionSuccess {
-                post {
-                  ${postSelection}
-                }
-              }
-              ... on MutationError {
-                __typename
-                message
-              }
-            }
-          }`,
+          `mutation EditPost($input: EditPostInput!) { editPost(input: $input) { ... on
+            PostActionSuccess { post { ${postSelection} } } ... on MutationError { __typename
+            message } } }`,
           { input },
           context,
           (data) => actionOutcome(object(data["editPost"]), ref, input.id, "posts.update", context),
@@ -2980,19 +2861,9 @@ export function buffer(options: BufferOptions) {
 
         const data = await graphql(
           operation,
-          `query Posts($first: Int, $after: String, $input: PostsInput!) {
-            posts(first: $first, after: $after, input: $input) {
-              edges {
-                node {
-                  ${postSelection}
-                }
-              }
-              pageInfo {
-                hasNextPage
-                endCursor
-              }
-            }
-          }`,
+          `query Posts($first: Int, $after: String, $input: PostsInput!) { posts(first: $first,
+            after: $after, input: $input) { edges { node { ${postSelection} } } pageInfo {
+            hasNextPage endCursor } } }`,
           {
             first: limit,
             input: {
@@ -3048,19 +2919,9 @@ export function buffer(options: BufferOptions) {
 
         return mutate(
           "posts.schedule",
-          `mutation MovePostInQueue($input: MovePostInQueueInput!) {
-            movePostInQueue(input: $input) {
-              ... on PostActionSuccess {
-                post {
-                  ${postSelection}
-                }
-              }
-              ... on MutationError {
-                __typename
-                message
-              }
-            }
-          }`,
+          `mutation MovePostInQueue($input: MovePostInQueueInput!) { movePostInQueue(input: $input)
+            { ... on PostActionSuccess { post { ${postSelection} } } ... on MutationError {
+            __typename message } } }`,
           { input: { id: string(row["id"]), position } },
           context,
           (data) =>
@@ -3214,31 +3075,10 @@ export function buffer(options: BufferOptions) {
         return mutate(
           operation,
           `
-            mutation CreateIdea($input: CreateIdeaInput!) {
-              createIdea(input: $input) {
-                ... on IdeaResponse {
-                  idea {
-                    id
-                  }
-                }
-                ... on InvalidInputError {
-                  __typename
-                  message
-                }
-                ... on UnauthorizedError {
-                  __typename
-                  message
-                }
-                ... on LimitReachedError {
-                  __typename
-                  message
-                }
-                ... on UnexpectedError {
-                  __typename
-                  message
-                }
-              }
-            }
+            mutation CreateIdea($input: CreateIdeaInput!) { createIdea(input: $input) { ... on
+            IdeaResponse { idea { id } } ... on InvalidInputError { __typename message } ... on
+            UnauthorizedError { __typename message } ... on LimitReachedError { __typename message
+            } ... on UnexpectedError { __typename message } } }
           `,
           {
             input: {
@@ -3701,30 +3541,10 @@ export function buffer(options: BufferOptions) {
 
         const data = await graphql(
           "accounts.read",
-          `query Configuration($input: ConfigurationInput!) {
-            configuration(input: $input) {
-              channels {
-                channelId
-                service
-                channelType
-                authorizationStatus {
-                  feature
-                  status
-                  reason
-                }
-                content {
-                  ${contentSelection}
-                }
-              }
-              services {
-                service
-                channelType
-                content {
-                  ${contentSelection}
-                }
-              }
-            }
-          }`,
+          `query Configuration($input: ConfigurationInput!) { configuration(input: $input) {
+            channels { channelId service channelType authorizationStatus { feature status reason }
+            content { ${contentSelection} } } services { service channelType content {
+            ${contentSelection} } } } }`,
           {
             input: {
               organizationId: bufferId(string(organization), "accounts.read", "organization"),
