@@ -1445,14 +1445,7 @@ export function linkedin(
     )
       return undefined;
 
-    return {
-      kind: "media",
-      version: 1,
-      backend: account.backend,
-      platform: "linkedin",
-      accountId: account.accountId,
-      mediaId,
-    };
+    return mediaRef(account, mediaId);
   };
 
   interface PublishSettings {
@@ -1676,6 +1669,15 @@ export function linkedin(
       },
       ["x-restli-id"],
     );
+
+  const mediaRef = (account: ConnectedAccountRef, mediaId: string): MediaRef => ({
+    kind: "media",
+    version: 1,
+    backend: account.backend,
+    platform: "linkedin",
+    accountId: account.accountId,
+    mediaId,
+  });
 
   const readObject = async (path: string, context: AdapterOperationContext) =>
     object(await request(path, context));
@@ -2016,14 +2018,7 @@ export function linkedin(
       );
     }
 
-    return {
-      kind: "media",
-      version: 1,
-      backend: account.backend,
-      platform: "linkedin",
-      accountId: account.accountId,
-      mediaId,
-    };
+    return mediaRef(account, mediaId);
   }
 
   function videoPartError(error: HttpError, part: number): SocialError {
@@ -2370,14 +2365,7 @@ export function linkedin(
         finalizeUploadRequest: { video: mediaId, uploadToken, uploadedPartIds },
       });
 
-      return {
-        kind: "media",
-        version: 1,
-        backend: account.backend,
-        platform: "linkedin",
-        accountId: account.accountId,
-        mediaId,
-      };
+      return mediaRef(account, mediaId);
     } catch (error) {
       // Malformed upload responses fail before any post request, so no post exists.
       if (error instanceof HttpError)
@@ -2474,14 +2462,7 @@ export function linkedin(
         retryDisposition: { kind: "never" },
       });
 
-    return {
-      kind: "media",
-      version: 1,
-      backend: account.backend,
-      platform: "linkedin",
-      accountId: account.accountId,
-      mediaId,
-    };
+    return mediaRef(account, mediaId);
   }
 
   async function readDocument(ref: MediaRef, context: AdapterOperationContext, operation: string) {
