@@ -31,10 +31,16 @@ function runTest(file: string) {
     timeout: 120_000,
   });
 
+  if (result.exitCode === null || result.exitedDueToTimeout === true) {
+    console.error(`timed out or killed: bun test ${file}`);
+    process.exit(4);
+  }
+
   const out = decoder.decode(result.stdout) + decoder.decode(result.stderr);
   const count = (pattern: RegExp) => Number(pattern.exec(out)?.[1] ?? "0");
 
   return {
+    exitCode: result.exitCode,
     passed: count(/^\s*(\d+) pass/m),
     failed: count(/^\s*(\d+) fail/m),
     errors:
@@ -105,7 +111,7 @@ for (const name of files.toSorted()) {
 
   const head = runTest(resolve(root, file));
 
-  if (head.failed > 0 || head.errors > 0 || head.passed === 0) {
+  if (head.exitCode !== 0 || head.failed > 0 || head.errors > 0 || head.passed === 0) {
     rows.push(`FAIL ${short} does not pass on HEAD (${JSON.stringify(head)})`);
     continue;
   }
@@ -161,7 +167,7 @@ for (const name of files.toSorted()) {
     }
   }
 
-  if (reverted.failed > 0 && reverted.errors === 0) {
+  if (reverted.exitCode !== 0 && reverted.failed > 0 && reverted.errors === 0) {
     covered += 1;
     rows.push(`PASS ${short} ${subject}`);
   } else {
@@ -169,6 +175,11 @@ for (const name of files.toSorted()) {
       `FAIL ${short} still passes or crashes with the fix reverted (${JSON.stringify(reverted)})`,
     );
   }
+}
+
+if (eligible.size === 0) {
+  console.error("no eligible fix commits found; git log failed or history is shallow");
+  process.exit(5);
 }
 
 for (const row of rows) console.log(row);
