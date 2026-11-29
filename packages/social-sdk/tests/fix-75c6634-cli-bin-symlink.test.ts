@@ -52,6 +52,11 @@ it("the CLI runs under node when invoked through a bin symlink at any install pa
         });
 
         assert.equal(result.status, 0, result.stderr);
+        assert.notEqual(
+          result.stdout.trim(),
+          "",
+          "the CLI printed nothing through the bin symlink",
+        );
 
         assert.deepEqual(parseJson(result.stdout), {
           schemaVersion: 1,
