@@ -1593,6 +1593,11 @@ export interface BlueskyLabelerPolicies {
 }
 
 /** XRPC query parameters; arrays repeat the parameter name. */
+interface AccountInput {
+  readonly account: ConnectedAccountRef;
+  readonly context?: AdapterOperationContext | undefined;
+}
+
 type QueryParams = Readonly<Record<string, string | readonly string[] | undefined>>;
 
 /** Field changes for `app.bsky.actor.profile`. `null` removes a field; omitted fields stay. */
@@ -4047,8 +4052,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     collection: string,
     operation: string,
   ): Promise<void> {
-    const context = nativeContext(input.context, operation);
-    assertNativeAccount(input.account, context, operation);
+    const context = accountContext(input, operation);
 
     await xrpc("com.atproto.repo.deleteRecord", context, {
       body: JSON.stringify({ repo: auth.did, collection, rkey: recordKey(input.uri, collection) }),
@@ -4392,8 +4396,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     operation: string,
   ): AdapterOperationContext {
-    const context = nativeContext(input.context, operation);
-    assertNativeAccount(input.account, context, operation);
+    const context = accountContext(input, operation);
 
     if (!VIDEO_UPLOAD_JOB_ID.test(input.jobId))
       invalid(operation, "Bluesky video upload job ID is malformed.");
@@ -4481,6 +4484,12 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       fail("unauthorized", operation, "Account reference does not belong to this Bluesky adapter.");
   };
 
+  const accountContext = (input: AccountInput, operation: string): AdapterOperationContext => {
+    const context = nativeContext(input.context, operation);
+    assertNativeAccount(input.account, context, operation);
+    return context;
+  };
+
   const pageQuery = (
     input: BlueskyPageInput,
     operation = "bluesky.graph.read",
@@ -4563,8 +4572,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     operation: string,
     params: QueryParams = {},
   ): Promise<JsonObject> => {
-    const context = nativeContext(input.context, operation);
-    assertNativeAccount(input.account, context, operation);
+    const context = accountContext(input, operation);
 
     const query = withParams(pageQuery(input, operation), params);
 
@@ -4573,14 +4581,12 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
   /** One authenticated GET without paging. */
   const viewRead = async (
-    account: ConnectedAccountRef,
-    supplied: AdapterOperationContext | undefined,
+    input: AccountInput,
     method: string,
     operation: string,
     params: QueryParams,
   ): Promise<JsonObject> => {
-    const context = nativeContext(supplied, operation);
-    assertNativeAccount(account, context, operation);
+    const context = accountContext(input, operation);
 
     const query = withParams(new URLSearchParams(), params);
 
@@ -4592,15 +4598,13 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
    * it runs after dispatch, so its failure is reported as an uncertain write.
    */
   const decodedProcedure = async <T>(
-    account: ConnectedAccountRef,
-    supplied: AdapterOperationContext | undefined,
+    input: AccountInput,
     method: string,
     operation: string,
     body: JsonObject,
     decode: (response: JsonObject) => T,
   ): Promise<T> => {
-    const context = nativeContext(supplied, operation);
-    assertNativeAccount(account, context, operation);
+    const context = accountContext(input, operation);
 
     return decodeWrite(
       await xrpc(method, context, { body: JSON.stringify(body) }),
@@ -4611,24 +4615,21 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
   /** One authenticated procedure call with a JSON body whose output is an object. */
   const procedure = async (
-    account: ConnectedAccountRef,
-    supplied: AdapterOperationContext | undefined,
+    input: AccountInput,
     method: string,
     operation: string,
     body: JsonObject,
   ): Promise<JsonObject> =>
-    decodedProcedure(account, supplied, method, operation, body, (response) => response);
+    decodedProcedure(input, method, operation, body, (response) => response);
 
   /** One authenticated procedure whose lexicon declares no output; HTTP 200 may carry no body. */
   const voidProcedure = async (
-    account: ConnectedAccountRef,
-    supplied: AdapterOperationContext | undefined,
+    input: AccountInput,
     method: string,
     operation: string,
     body: JsonObject,
   ): Promise<void> => {
-    const context = nativeContext(supplied, operation);
-    assertNativeAccount(account, context, operation);
+    const context = accountContext(input, operation);
 
     await xrpc(method, context, { body: JSON.stringify(body) });
   };
@@ -4670,8 +4671,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     input: BlueskyConvoInput,
   ): Promise<JsonObject> =>
     decodedProcedure(
-      input.account,
-      input.context,
+      input,
       method,
       operation,
       { convoId: convoId(input.conversationId, operation) },
@@ -4722,8 +4722,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     method: string,
     operation: string,
   ): Promise<void> => {
-    const context = nativeContext(input.context, operation);
-    assertNativeAccount(input.account, context, operation);
+    const context = accountContext(input, operation);
 
     await xrpc(method, context, { method: "POST" });
   };
@@ -4845,8 +4844,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       invalid(operation, "A chat reaction is a single emoji.");
 
     return decodedProcedure(
-      input.account,
-      input.context,
+      input,
       method,
       operation,
       {
@@ -4904,8 +4902,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     input: BlueskyConvoInput,
   ): Promise<JsonObject> =>
     decodedProcedure(
-      input.account,
-      input.context,
+      input,
       method,
       operation,
       {
@@ -4920,8 +4917,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     input: BlueskyConvoInput & { readonly members: readonly string[] },
   ): Promise<JsonObject> =>
     decodedProcedure(
-      input.account,
-      input.context,
+      input,
       method,
       operation,
       {
@@ -4945,8 +4941,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       for (const uri of identifiers(input.uris, 25, operation, "post AT-URIs"))
         query.append("uris", atUri(uri, operation));
 
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       return listOf(object(await xrpc(`app.bsky.feed.getPosts?${query}`, context)), "posts");
     },
@@ -4993,7 +4988,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async getFeedGenerator(input) {
       const operation = "bluesky.feeds.generator";
 
-      return viewRead(input.account, input.context, "app.bsky.feed.getFeedGenerator", operation, {
+      return viewRead(input, "app.bsky.feed.getFeedGenerator", operation, {
         feed: atUri(input.feed, operation),
       });
     },
@@ -5005,7 +5000,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
 
       return listOf(
-        await viewRead(input.account, input.context, "app.bsky.feed.getFeedGenerators", operation, {
+        await viewRead(input, "app.bsky.feed.getFeedGenerators", operation, {
           feeds,
         }),
         "feeds",
@@ -5015,7 +5010,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.profiles.batch";
 
       return listOf(
-        await viewRead(input.account, input.context, "app.bsky.actor.getProfiles", operation, {
+        await viewRead(input, "app.bsky.actor.getProfiles", operation, {
           actors: identifiers(input.actors, 25, operation, "actors"),
         }),
         "profiles",
@@ -5031,13 +5026,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.profiles.suggestions";
 
       return actorPage(
-        await viewRead(
-          input.account,
-          input.context,
-          "app.bsky.graph.getSuggestedFollowsByActor",
-          operation,
-          { actor: identifiers([input.actor], 1, operation, "actor")[0] },
-        ),
+        await viewRead(input, "app.bsky.graph.getSuggestedFollowsByActor", operation, {
+          actor: identifiers([input.actor], 1, operation, "actor")[0],
+        }),
         "suggestions",
       );
     },
@@ -5045,7 +5036,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.graph.relationships";
 
       return listOf(
-        await viewRead(input.account, input.context, "app.bsky.graph.getRelationships", operation, {
+        await viewRead(input, "app.bsky.graph.getRelationships", operation, {
           actor: input.actor?.trim() || auth.did,
           others: identifiers(input.others, 30, operation, "other actors"),
         }),
@@ -5121,21 +5112,20 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async muteThread(input) {
       const operation = "bluesky.threads.mute";
 
-      await voidProcedure(input.account, input.context, "app.bsky.graph.muteThread", operation, {
+      await voidProcedure(input, "app.bsky.graph.muteThread", operation, {
         root: atUri(input.rootUri, operation),
       });
     },
     async unmuteThread(input) {
       const operation = "bluesky.threads.unmute";
 
-      await voidProcedure(input.account, input.context, "app.bsky.graph.unmuteThread", operation, {
+      await voidProcedure(input, "app.bsky.graph.unmuteThread", operation, {
         root: atUri(input.rootUri, operation),
       });
     },
     async createStarterPack(input) {
       const operation = "bluesky.starterPacks.create";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const name = input.name.trim();
 
@@ -5181,8 +5171,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async deleteStarterPack(input) {
       const operation = "bluesky.starterPacks.delete";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({
@@ -5197,7 +5186,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       return object(
         (
-          await viewRead(input.account, input.context, "app.bsky.graph.getStarterPack", operation, {
+          await viewRead(input, "app.bsky.graph.getStarterPack", operation, {
             starterPack: atUri(input.uri, operation),
           })
         )["starterPack"],
@@ -5211,7 +5200,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
 
       return listOf(
-        await viewRead(input.account, input.context, "app.bsky.graph.getStarterPacks", operation, {
+        await viewRead(input, "app.bsky.graph.getStarterPacks", operation, {
           uris,
         }),
         "starterPacks",
@@ -5242,8 +5231,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async unrepostPost(input) {
       const operation = "bluesky.unrepost";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const prefix = `at://${auth.did}/app.bsky.feed.repost/`;
 
@@ -5262,29 +5250,17 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (!POST_URI.test(input.post.uri) || !CID.test(input.post.cid))
         invalid(operation, "Bookmarks need a post AT-URI and CID.");
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "app.bsky.bookmark.createBookmark",
-        operation,
-        {
-          uri: input.post.uri,
-          cid: input.post.cid,
-        },
-      );
+      await voidProcedure(input, "app.bsky.bookmark.createBookmark", operation, {
+        uri: input.post.uri,
+        cid: input.post.cid,
+      });
     },
     async deleteBookmark(input) {
       const operation = "bluesky.bookmarks.delete";
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "app.bsky.bookmark.deleteBookmark",
-        operation,
-        {
-          uri: atUri(input.uri, operation),
-        },
-      );
+      await voidProcedure(input, "app.bsky.bookmark.deleteBookmark", operation, {
+        uri: atUri(input.uri, operation),
+      });
     },
     async getBookmarks(input) {
       return page(
@@ -5296,7 +5272,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.labelers.get";
 
       return listOf(
-        await viewRead(input.account, input.context, "app.bsky.labeler.getServices", operation, {
+        await viewRead(input, "app.bsky.labeler.getServices", operation, {
           dids: identifiers(input.dids, 100, operation, "labeler DIDs"),
           detailed: input.detailed === undefined ? undefined : String(input.detailed),
         }),
@@ -5305,8 +5281,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async queryLabels(input) {
       const operation = "bluesky.labels.query";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const limit = input.limit ?? 50;
 
@@ -5323,8 +5298,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getUnreadNotificationCount(input) {
       const response = await viewRead(
-        input.account,
-        input.context,
+        input,
         "app.bsky.notification.getUnreadCount",
         "bluesky.notifications.unread",
         {
@@ -5348,8 +5322,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(
         (
           await viewRead(
-            input.account,
-            input.context,
+            input,
             "app.bsky.notification.getPreferences",
             "bluesky.notifications.preferences",
             {},
@@ -5380,8 +5353,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "app.bsky.notification.putPreferencesV2",
         "bluesky.notifications.preferences",
         body,
@@ -5406,8 +5378,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       // The output is `{ subject, activitySubscription? }` for the subject that changed.
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "app.bsky.notification.putActivitySubscription",
         operation,
         {
@@ -5432,8 +5403,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async uploadBlob(input) {
       const operation = "bluesky.uploadBlob";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const mimeType = (input.mimeType ?? input.blob.type).toLowerCase();
 
@@ -5457,8 +5427,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       };
     },
     async applyWrites(input) {
-      const context = nativeContext(input.context, "bluesky.applyWrites");
-      assertNativeAccount(input.account, context, "bluesky.applyWrites");
+      const context = accountContext(input, "bluesky.applyWrites");
 
       return applyWritesRequest(
         input.writes,
@@ -5468,8 +5437,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async setThreadgate(input) {
       const operation = "bluesky.threadgate.set";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const allow = input.allow === null ? undefined : replyRules(input.allow);
 
@@ -5489,8 +5457,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async setQuotesDisabled(input) {
       const operation = "bluesky.postgate.quotes";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       return upsertGate(
         "app.bsky.feed.postgate",
@@ -5511,8 +5478,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async detachQuote(input) {
       const operation = "bluesky.postgate.detach";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (!POST_URI.test(input.quoteUri))
         invalid(operation, "quoteUri must be the AT-URI of the post that quotes yours.");
@@ -5545,8 +5511,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async createDraft(input) {
-      const context = nativeContext(input.context, "bluesky.drafts.create");
-      assertNativeAccount(input.account, context, "bluesky.drafts.create");
+      const context = accountContext(input, "bluesky.drafts.create");
 
       return decodeWrite(
         await xrpc("app.bsky.draft.createDraft", context, {
@@ -5557,8 +5522,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async listDrafts(input) {
-      const context = nativeContext(input.context, "bluesky.drafts.list");
-      assertNativeAccount(input.account, context, "bluesky.drafts.list");
+      const context = accountContext(input, "bluesky.drafts.list");
 
       const response = object(
         await xrpc(`app.bsky.draft.getDrafts?${pageQuery(input, "bluesky.drafts.list")}`, context),
@@ -5570,8 +5534,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       };
     },
     async updateDraft(input) {
-      const context = nativeContext(input.context, "bluesky.drafts.update");
-      assertNativeAccount(input.account, context, "bluesky.drafts.update");
+      const context = accountContext(input, "bluesky.drafts.update");
 
       if (!DRAFT_ID.test(input.id)) invalidRichText("Draft IDs are TIDs.", "bluesky.drafts");
 
@@ -5580,8 +5543,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async deleteDraft(input) {
-      const context = nativeContext(input.context, "bluesky.drafts.delete");
-      assertNativeAccount(input.account, context, "bluesky.drafts.delete");
+      const context = accountContext(input, "bluesky.drafts.delete");
 
       if (!DRAFT_ID.test(input.id)) invalidRichText("Draft IDs are TIDs.", "bluesky.drafts");
 
@@ -5631,8 +5593,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(await xrpc(`app.bsky.feed.getPostThread?${query.toString()}`, context));
     },
     async searchPosts(input) {
-      const context = nativeContext(input.context, "bluesky.search.posts");
-      assertNativeAccount(input.account, context, "bluesky.search.posts");
+      const context = accountContext(input, "bluesky.search.posts");
 
       const queryText = input.query.trim();
 
@@ -5791,8 +5752,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async repostPost(input) {
-      const context = nativeContext(input.context, "bluesky.repost");
-      assertNativeAccount(input.account, context, "bluesky.repost");
+      const context = accountContext(input, "bluesky.repost");
 
       const via = viaRef(input.via, REPOST_URI, "bluesky.repost", "a repost record");
 
@@ -5814,8 +5774,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return postRef(result);
     },
     async quotePost(input) {
-      const context = nativeContext(input.context, "bluesky.quote");
-      assertNativeAccount(input.account, context, "bluesky.quote");
+      const context = accountContext(input, "bluesky.quote");
 
       validatePostText(input.text, "bluesky.quote");
       const facets = linkFacets(input.text);
@@ -5841,8 +5800,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return postRef(result);
     },
     async deletePost(input) {
-      const context = nativeContext(input.context, "bluesky.delete");
-      assertNativeAccount(input.account, context, "bluesky.delete");
+      const context = accountContext(input, "bluesky.delete");
 
       const prefix = `at://${auth.did}/app.bsky.feed.post/`;
 
@@ -5857,8 +5815,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async uploadVideo(input) {
       // https://docs.bsky.app/docs/tutorials/video (recommended method)
-      const context = nativeContext(input.context, "bluesky.video.upload");
-      assertNativeAccount(input.account, context, "bluesky.video.upload");
+      const context = accountContext(input, "bluesky.video.upload");
 
       const name = input.name ?? "video.mp4";
 
@@ -5899,8 +5856,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getVideoJobStatus(input) {
       // https://docs.bsky.app/docs/api/app-bsky-video-get-job-status
-      const context = nativeContext(input.context, "bluesky.video.job");
-      assertNativeAccount(input.account, context, "bluesky.video.job");
+      const context = accountContext(input, "bluesky.video.job");
 
       if (!/^[\x21-\x7e]{1,256}$/.test(input.jobId))
         invalid("bluesky.video.job", "Bluesky video job ID is malformed.");
@@ -5921,8 +5877,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getVideoUploadLimits(input) {
       // https://docs.bsky.app/docs/api/app-bsky-video-get-upload-limits
-      const context = nativeContext(input.context, "bluesky.video.limits");
-      assertNativeAccount(input.account, context, "bluesky.video.limits");
+      const context = accountContext(input, "bluesky.video.limits");
 
       const token = await serviceToken(
         `did:web:${videoOrigin.host.replace(":", "%3A")}`,
@@ -5967,8 +5922,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async uploadVideoMultipart(input) {
       // Flow from Bluesky's app: src/lib/media/video/multipart/upload.ts in bluesky-social/social-app.
       const operation = "bluesky.video.multipart";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const name = input.name ?? "video.mp4";
 
@@ -6040,8 +5994,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async startVideoUpload(input) {
       const operation = "bluesky.video.multipart.start";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (
         (input.mimeType !== undefined && input.mimeType !== "video/mp4") ||
@@ -6133,8 +6086,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       }
     },
     async follow(input) {
-      const context = nativeContext(input.context, "bluesky.follow");
-      assertNativeAccount(input.account, context, "bluesky.follow");
+      const context = accountContext(input, "bluesky.follow");
 
       const via = viaRef(input.via, STARTER_PACK_URI, "bluesky.follow", "a starter pack record");
 
@@ -6154,8 +6106,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async unfollow(input) {
-      const context = nativeContext(input.context, "bluesky.unfollow");
-      assertNativeAccount(input.account, context, "bluesky.unfollow");
+      const context = accountContext(input, "bluesky.unfollow");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({
@@ -6166,8 +6117,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async block(input) {
-      const context = nativeContext(input.context, "bluesky.block");
-      assertNativeAccount(input.account, context, "bluesky.block");
+      const context = accountContext(input, "bluesky.block");
 
       return object(
         await xrpc("com.atproto.repo.createRecord", context, {
@@ -6184,8 +6134,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async unblock(input) {
-      const context = nativeContext(input.context, "bluesky.unblock");
-      assertNativeAccount(input.account, context, "bluesky.unblock");
+      const context = accountContext(input, "bluesky.unblock");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({
@@ -6196,8 +6145,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async mute(input) {
-      const context = nativeContext(input.context, "bluesky.mute");
-      assertNativeAccount(input.account, context, "bluesky.mute");
+      const context = accountContext(input, "bluesky.mute");
 
       await xrpc("app.bsky.graph.muteActor", context, {
         body: JSON.stringify({
@@ -6210,16 +6158,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async unmute(input) {
-      const context = nativeContext(input.context, "bluesky.unmute");
-      assertNativeAccount(input.account, context, "bluesky.unmute");
+      const context = accountContext(input, "bluesky.unmute");
 
       await xrpc("app.bsky.graph.unmuteActor", context, {
         body: JSON.stringify({ actor: input.did }),
       });
     },
     async getFollowers(input) {
-      const context = nativeContext(input.context, "bluesky.graph.followers");
-      assertNativeAccount(input.account, context, "bluesky.graph.followers");
+      const context = accountContext(input, "bluesky.graph.followers");
 
       const q = pageQuery(input);
       q.set("actor", input.actor ?? auth.did);
@@ -6232,8 +6178,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async getFollows(input) {
-      const context = nativeContext(input.context, "bluesky.graph.follows");
-      assertNativeAccount(input.account, context, "bluesky.graph.follows");
+      const context = accountContext(input, "bluesky.graph.follows");
 
       const q = pageQuery(input);
       q.set("actor", input.actor ?? auth.did);
@@ -6243,8 +6188,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return actorPage(object(await xrpc(`app.bsky.graph.getFollows?${q}`, context)), "follows");
     },
     async getMutes(input) {
-      const context = nativeContext(input.context, "bluesky.graph.mutes");
-      assertNativeAccount(input.account, context, "bluesky.graph.mutes");
+      const context = accountContext(input, "bluesky.graph.mutes");
 
       return actorPage(
         object(await xrpc(`app.bsky.graph.getMutes?${pageQuery(input)}`, context)),
@@ -6252,8 +6196,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async getBlocks(input) {
-      const context = nativeContext(input.context, "bluesky.graph.blocks");
-      assertNativeAccount(input.account, context, "bluesky.graph.blocks");
+      const context = accountContext(input, "bluesky.graph.blocks");
 
       return actorPage(
         object(await xrpc(`app.bsky.graph.getBlocks?${pageQuery(input)}`, context)),
@@ -6261,8 +6204,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async getLikes(input) {
-      const context = nativeContext(input.context, "bluesky.likes.read");
-      assertNativeAccount(input.account, context, "bluesky.likes.read");
+      const context = accountContext(input, "bluesky.likes.read");
 
       const q = pageQuery(input);
       q.set("uri", input.uri);
@@ -6277,8 +6219,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       };
     },
     async getActorLikes(input) {
-      const context = nativeContext(input.context, "bluesky.likes.actor");
-      assertNativeAccount(input.account, context, "bluesky.likes.actor");
+      const context = accountContext(input, "bluesky.likes.actor");
 
       const q = pageQuery(input);
       q.set("actor", input.actor ?? auth.did);
@@ -6291,8 +6232,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       };
     },
     async getTimeline(input) {
-      const context = nativeContext(input.context, "bluesky.feeds.timeline");
-      assertNativeAccount(input.account, context, "bluesky.feeds.timeline");
+      const context = accountContext(input, "bluesky.feeds.timeline");
 
       const q = pageQuery(input, "bluesky.feeds.timeline");
 
@@ -6303,8 +6243,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return feedPage(value, "bluesky.feeds.timeline");
     },
     async getFeed(input) {
-      const context = nativeContext(input.context, "bluesky.feeds.feed");
-      assertNativeAccount(input.account, context, "bluesky.feeds.feed");
+      const context = accountContext(input, "bluesky.feeds.feed");
 
       if (!input.feed.trim()) invalid("bluesky.feeds.feed", "Feed generator AT-URI is required.");
 
@@ -6317,8 +6256,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return feedPage(value, "bluesky.feeds.feed");
     },
     async getAuthorFeed(input) {
-      const context = nativeContext(input.context, "bluesky.feeds.author");
-      assertNativeAccount(input.account, context, "bluesky.feeds.author");
+      const context = accountContext(input, "bluesky.feeds.author");
 
       const q = pageQuery(input, "bluesky.feeds.author");
 
@@ -6333,8 +6271,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return feedPage(value, "bluesky.feeds.author");
     },
     async searchActors(input) {
-      const context = nativeContext(input.context, "bluesky.profiles.search");
-      assertNativeAccount(input.account, context, "bluesky.profiles.search");
+      const context = accountContext(input, "bluesky.profiles.search");
 
       if (!input.query.trim())
         invalid("bluesky.profiles.search", "Actor search query is required.");
@@ -6345,8 +6282,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return actorPage(object(await xrpc(`app.bsky.actor.searchActors?${q}`, context)), "actors");
     },
     async searchActorsTypeahead(input) {
-      const context = nativeContext(input.context, "bluesky.profiles.search");
-      assertNativeAccount(input.account, context, "bluesky.profiles.search");
+      const context = accountContext(input, "bluesky.profiles.search");
 
       if (!input.query.trim())
         invalid("bluesky.profiles.search", "Actor search query is required.");
@@ -6364,8 +6300,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async createList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.create");
-      assertNativeAccount(input.account, context, "bluesky.lists.create");
+      const context = accountContext(input, "bluesky.lists.create");
 
       const record = {
         $type: "app.bsky.graph.list",
@@ -6382,8 +6317,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async updateList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.update");
-      assertNativeAccount(input.account, context, "bluesky.lists.update");
+      const context = accountContext(input, "bluesky.lists.update");
 
       const existing = object(
         await xrpc(
@@ -6418,8 +6352,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async deleteList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.delete");
-      assertNativeAccount(input.account, context, "bluesky.lists.delete");
+      const context = accountContext(input, "bluesky.lists.delete");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({
@@ -6430,8 +6363,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async addListItem(input) {
-      const context = nativeContext(input.context, "bluesky.lists.items.add");
-      assertNativeAccount(input.account, context, "bluesky.lists.items.add");
+      const context = accountContext(input, "bluesky.lists.items.add");
 
       return postRef(
         await xrpc("com.atproto.repo.createRecord", context, {
@@ -6449,8 +6381,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async removeListItem(input) {
-      const context = nativeContext(input.context, "bluesky.lists.items.remove");
-      assertNativeAccount(input.account, context, "bluesky.lists.items.remove");
+      const context = accountContext(input, "bluesky.lists.items.remove");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({
@@ -6461,8 +6392,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async getList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.get");
-      assertNativeAccount(input.account, context, "bluesky.lists.get");
+      const context = accountContext(input, "bluesky.lists.get");
 
       const q = pageQuery(input);
       q.set("list", input.listUri);
@@ -6470,8 +6400,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(await xrpc(`app.bsky.graph.getList?${q}`, context));
     },
     async getLists(input) {
-      const context = nativeContext(input.context, "bluesky.lists.list");
-      assertNativeAccount(input.account, context, "bluesky.lists.list");
+      const context = accountContext(input, "bluesky.lists.list");
 
       const q = pageQuery(input);
       q.set("actor", input.actor ?? auth.did);
@@ -6479,24 +6408,21 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(await xrpc(`app.bsky.graph.getLists?${q}`, context));
     },
     async muteList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.mute");
-      assertNativeAccount(input.account, context, "bluesky.lists.mute");
+      const context = accountContext(input, "bluesky.lists.mute");
 
       await xrpc("app.bsky.graph.muteActorList", context, {
         body: JSON.stringify({ list: input.listUri }),
       });
     },
     async unmuteList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.unmute");
-      assertNativeAccount(input.account, context, "bluesky.lists.unmute");
+      const context = accountContext(input, "bluesky.lists.unmute");
 
       await xrpc("app.bsky.graph.unmuteActorList", context, {
         body: JSON.stringify({ list: input.listUri }),
       });
     },
     async blockList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.block");
-      assertNativeAccount(input.account, context, "bluesky.lists.block");
+      const context = accountContext(input, "bluesky.lists.block");
 
       await xrpc("com.atproto.repo.createRecord", context, {
         body: JSON.stringify({
@@ -6511,8 +6437,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async unblockList(input) {
-      const context = nativeContext(input.context, "bluesky.lists.unblock");
-      assertNativeAccount(input.account, context, "bluesky.lists.unblock");
+      const context = accountContext(input, "bluesky.lists.unblock");
 
       let cursor: string | undefined;
 
@@ -6548,8 +6473,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       });
     },
     async createModerationReport(input) {
-      const context = nativeContext(input.context, "bluesky.moderation.report");
-      assertNativeAccount(input.account, context, "bluesky.moderation.report");
+      const context = accountContext(input, "bluesky.moderation.report");
 
       if (input.modTool !== undefined && !input.modTool.name.trim())
         invalid("bluesky.moderation.report", "modTool.name must name the reporting tool.");
@@ -6590,8 +6514,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async listNotifications(input) {
-      const context = nativeContext(input.context, "bluesky.notifications.list");
-      assertNativeAccount(input.account, context, "bluesky.notifications.list");
+      const context = accountContext(input, "bluesky.notifications.list");
 
       const limit = input.limit ?? 50;
 
@@ -6608,16 +6531,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(await xrpc(`app.bsky.notification.listNotifications?${query}`, context));
     },
     async markNotificationsSeen(input) {
-      const context = nativeContext(input.context, "bluesky.notifications.seen");
-      assertNativeAccount(input.account, context, "bluesky.notifications.seen");
+      const context = accountContext(input, "bluesky.notifications.seen");
 
       await xrpc("app.bsky.notification.updateSeen", context, {
         body: JSON.stringify({ seenAt: input.seenAt ?? nowIso() }),
       });
     },
     async getProfile(input) {
-      const context = nativeContext(input.context, "bluesky.profile.get");
-      assertNativeAccount(input.account, context, "bluesky.profile.get");
+      const context = accountContext(input, "bluesky.profile.get");
 
       return object(
         await xrpc(
@@ -6627,8 +6548,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async updateProfile(input) {
-      const context = nativeContext(input.context, "bluesky.profile.update");
-      assertNativeAccount(input.account, context, "bluesky.profile.update");
+      const context = accountContext(input, "bluesky.profile.update");
 
       if (input.profile["$type"] !== "app.bsky.actor.profile")
         invalid("bluesky.profile.update", "The profile record needs $type app.bsky.actor.profile.");
@@ -6645,8 +6565,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async editProfile(input) {
       const operation = "bluesky.profile.edit";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const changes = profileChanges(input.changes, operation);
 
@@ -6680,8 +6599,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async setLiveStatus(input) {
       const operation = "bluesky.status.live";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (
         !/^https:\/\/[^\s]+$/i.test(input.url) ||
@@ -6728,8 +6646,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async clearLiveStatus(input) {
       const operation = "bluesky.status.clear";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({ repo: auth.did, collection: "app.bsky.actor.status", rkey: "self" }),
@@ -6737,8 +6654,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getNotificationDeclaration(input) {
       const operation = "bluesky.notifications.declaration.get";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const found = await readRecord(
         input.actor ?? auth.did,
@@ -6753,8 +6669,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async setNotificationDeclaration(input) {
       const operation = "bluesky.notifications.declaration.set";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (!["followers", "mutuals", "none"].includes(input.allowSubscriptions))
         invalid(operation, "allowSubscriptions must be followers, mutuals, or none.");
@@ -6770,8 +6685,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getChatDeclaration(input) {
       const operation = "bluesky.chat.declaration.get";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const found = await readRecord(
         input.actor ?? auth.did,
@@ -6789,8 +6703,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async setChatDeclaration(input) {
       const operation = "bluesky.chat.declaration.set";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const audiences = ["all", "following", "none"];
 
@@ -6811,13 +6724,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async getChatStatus(input) {
-      const status = await viewRead(
-        input.account,
-        input.context,
-        "chat.bsky.actor.getStatus",
-        "bluesky.chat.status",
-        {},
-      );
+      const status = await viewRead(input, "chat.bsky.actor.getStatus", "bluesky.chat.status", {});
 
       const chatDisabled = status["chatDisabled"],
         canCreateGroups = status["canCreateGroups"],
@@ -6834,8 +6741,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getContentVisibility(input) {
       const operation = "bluesky.profile.contentVisibility.get";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const found = await readRecord(
         input.actor ?? auth.did,
@@ -6850,8 +6756,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async setContentVisibility(input) {
       const operation = "bluesky.profile.contentVisibility.set";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       return putSelfRecord(
         "app.bsky.actor.contentVisibilityDeclaration",
@@ -6864,8 +6769,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async optOutOfReferenceList(input) {
       const operation = "bluesky.referenceLists.optOut";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (!LIST_RECORD_URI.test(input.listUri))
         invalid(operation, "listUri must be a DID-based app.bsky.graph.list AT-URI.");
@@ -6889,8 +6793,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async createProfileLink(input) {
       const operation = "bluesky.profile.links.create";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (
         !/^https:\/\/[^\s]+$/i.test(input.url) ||
@@ -6928,8 +6831,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async putFeedGenerator(input) {
       const operation = "bluesky.feeds.generator.put";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const description = input.description;
 
@@ -6987,8 +6889,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async putLabelerService(input) {
       const operation = "bluesky.labeler.service.put";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const definitions = input.policies.labelValueDefinitions ?? [];
 
@@ -7059,13 +6960,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getPreferences(input) {
       return listOf(
-        await viewRead(
-          input.account,
-          input.context,
-          "app.bsky.actor.getPreferences",
-          "bluesky.preferences.get",
-          {},
-        ),
+        await viewRead(input, "app.bsky.actor.getPreferences", "bluesky.preferences.get", {}),
         "preferences",
       );
     },
@@ -7081,19 +6976,12 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       )
         invalid(operation, "Each preference needs an app.bsky.actor.defs# $type.");
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "app.bsky.actor.putPreferences",
-        operation,
-        {
-          preferences: [...input.preferences],
-        },
-      );
+      await voidProcedure(input, "app.bsky.actor.putPreferences", operation, {
+        preferences: [...input.preferences],
+      });
     },
     async listFeeds(input) {
-      const context = nativeContext(input.context, "bluesky.feeds.list");
-      assertNativeAccount(input.account, context, "bluesky.feeds.list");
+      const context = accountContext(input, "bluesky.feeds.list");
 
       const limit = input.limit ?? 50;
 
@@ -7108,8 +6996,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(await xrpc(`app.bsky.feed.getSuggestedFeeds?${query}`, context));
     },
     async listConversations(input) {
-      const context = nativeContext(input.context, "bluesky.chat.list");
-      assertNativeAccount(input.account, context, "bluesky.chat.list");
+      const context = accountContext(input, "bluesky.chat.list");
 
       const limit = input.limit ?? 50;
 
@@ -7127,8 +7014,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return object(await xrpc(`chat.bsky.convo.listConvos?${query}`, context));
     },
     async listMessages(input) {
-      const context = nativeContext(input.context, "bluesky.chat.messages");
-      assertNativeAccount(input.account, context, "bluesky.chat.messages");
+      const context = accountContext(input, "bluesky.chat.messages");
 
       const limit = input.limit ?? 50;
 
@@ -7150,8 +7036,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async sendMessage(input) {
       // The output is the sent `messageView`.
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.sendMessage",
         "bluesky.chat.send",
         {
@@ -7174,8 +7059,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       // The lexicon requires `items`; a reply without it is not a confirmation.
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.sendMessageBatch",
         operation,
         { items },
@@ -7194,28 +7078,18 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       return object(
         (
-          await viewRead(
-            input.account,
-            input.context,
-            "chat.bsky.convo.getConvoForMembers",
-            operation,
-            {
-              members: memberDids(input.members, 10, operation),
-            },
-          )
+          await viewRead(input, "chat.bsky.convo.getConvoForMembers", operation, {
+            members: memberDids(input.members, 10, operation),
+          })
         )["convo"],
       );
     },
     async getConvoAvailability(input) {
       const operation = "bluesky.chat.availability";
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "chat.bsky.convo.getConvoAvailability",
-        operation,
-        { members: memberDids(input.members, 10, operation) },
-      );
+      const response = await viewRead(input, "chat.bsky.convo.getConvoAvailability", operation, {
+        members: memberDids(input.members, 10, operation),
+      });
 
       const canChat = response["canChat"];
 
@@ -7234,7 +7108,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       return object(
         (
-          await viewRead(input.account, input.context, "chat.bsky.convo.getConvo", operation, {
+          await viewRead(input, "chat.bsky.convo.getConvo", operation, {
             convoId: convoId(input.conversationId, operation),
           })
         )["convo"],
@@ -7251,8 +7125,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       // The output is `{ rev? }`.
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.acceptConvo",
         operation,
         { convoId: convoId(input.conversationId, operation) },
@@ -7276,8 +7149,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.read";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.updateRead",
         operation,
         {
@@ -7291,8 +7163,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.readAll";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.updateAllRead",
         operation,
         definedFields({ status: input.status }),
@@ -7316,8 +7187,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.leave";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.leaveConvo",
         operation,
         { convoId: convoId(input.conversationId, operation) },
@@ -7335,8 +7205,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       // The output is the `deletedMessageView` of the message.
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.deleteMessageForSelf",
         operation,
         {
@@ -7347,13 +7216,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
     },
     async getChatLog(input) {
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "chat.bsky.convo.getLog",
-        "bluesky.chat.log",
-        { cursor: input.cursor || undefined },
-      );
+      const response = await viewRead(input, "chat.bsky.convo.getLog", "bluesky.chat.log", {
+        cursor: input.cursor || undefined,
+      });
 
       return {
         logs: listOf(response, "logs"),
@@ -7364,8 +7229,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.groups.create";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.createGroup",
         operation,
         {
@@ -7379,8 +7243,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.groups.edit";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.editGroup",
         operation,
         {
@@ -7398,8 +7261,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async exportChatAccountData(input) {
       const operation = "bluesky.chat.export";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const text = await xrpcText("chat.bsky.actor.exportAccountData", context, 50_000_000);
 
@@ -7418,16 +7280,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async deleteChatAccount(input) {
       const operation = "bluesky.chat.deleteAccount";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       await xrpc("chat.bsky.actor.deleteAccount", context, { method: "POST" });
     },
     async getChatNotificationPreferences(input) {
       return chatPreferences(
         await viewRead(
-          input.account,
-          input.context,
+          input,
           "chat.bsky.notification.getPreferences",
           "bluesky.chat.notifications.get",
           {},
@@ -7460,8 +7320,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (Object.keys(body).length === 0) invalid(operation, "Provide chat, chatRequest, or both.");
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.notification.putPreferences",
         operation,
         body,
@@ -7470,8 +7329,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getUnreadConversationCounts(input) {
       const counts = await viewRead(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.convo.getUnreadCounts",
         "bluesky.chat.unreadCounts",
         {
@@ -7524,8 +7382,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinLinks.create";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.createJoinLink",
         operation,
         {
@@ -7543,8 +7400,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         invalid(operation, "Provide joinRule, requireApproval, or both.");
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.editJoinLink",
         operation,
         {
@@ -7562,8 +7418,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinLinks.enable";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.enableJoinLink",
         operation,
         {
@@ -7576,8 +7431,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinLinks.disable";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.disableJoinLink",
         operation,
         {
@@ -7590,15 +7444,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinLinks.preview";
 
       return listOf(
-        await viewRead(
-          input.account,
-          input.context,
-          "chat.bsky.group.getJoinLinkPreviews",
-          operation,
-          {
-            codes: identifiers(input.codes, 50, operation, "join link codes"),
-          },
-        ),
+        await viewRead(input, "chat.bsky.group.getJoinLinkPreviews", operation, {
+          codes: identifiers(input.codes, 50, operation, "join link codes"),
+        }),
         "joinLinkPreviews",
       );
     },
@@ -7606,8 +7454,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinLinks.join";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.requestJoin",
         operation,
         { code: convoId(input.code, operation) },
@@ -7634,15 +7481,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async withdrawJoinRequest(input) {
       const operation = "bluesky.chat.joinRequests.withdraw";
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "chat.bsky.group.withdrawJoinRequest",
-        operation,
-        {
-          convoId: convoId(input.conversationId, operation),
-        },
-      );
+      await voidProcedure(input, "chat.bsky.group.withdrawJoinRequest", operation, {
+        convoId: convoId(input.conversationId, operation),
+      });
     },
     async listJoinRequests(input) {
       const operation = "bluesky.chat.joinRequests.list";
@@ -7658,8 +7499,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinRequests.approve";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "chat.bsky.group.approveJoinRequest",
         operation,
         {
@@ -7672,27 +7512,17 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async rejectJoinRequest(input) {
       const operation = "bluesky.chat.joinRequests.reject";
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "chat.bsky.group.rejectJoinRequest",
-        operation,
-        {
-          convoId: convoId(input.conversationId, operation),
-          member: memberDid(input.member, operation),
-        },
-      );
+      await voidProcedure(input, "chat.bsky.group.rejectJoinRequest", operation, {
+        convoId: convoId(input.conversationId, operation),
+        member: memberDid(input.member, operation),
+      });
     },
     async markJoinRequestsRead(input) {
       const operation = "bluesky.chat.joinRequests.read";
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "chat.bsky.group.updateJoinRequestsRead",
-        operation,
-        { convoId: convoId(input.conversationId, operation) },
-      );
+      await voidProcedure(input, "chat.bsky.group.updateJoinRequestsRead", operation, {
+        convoId: convoId(input.conversationId, operation),
+      });
     },
     async searchPostsV2(input) {
       const operation = "bluesky.search.postsV2";
@@ -7770,8 +7600,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.notifications.grouped";
 
       const response = await viewRead(
-        input.account,
-        input.context,
+        input,
         "app.bsky.notification.getGroupedNotifications",
         operation,
         {
@@ -7818,23 +7647,16 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           "getEmbedExternalView needs an absolute http(s) url and at most 4 uris.",
         );
 
-      return viewRead(
-        input.account,
-        input.context,
-        "app.bsky.embed.getEmbedExternalView",
-        operation,
-        {
-          url: input.url,
-          canonicalUri:
-            input.canonicalUri === undefined ? undefined : atUri(input.canonicalUri, operation),
-          uris: input.uris?.map((uri) => atUri(uri, operation)),
-        },
-      );
+      return viewRead(input, "app.bsky.embed.getEmbedExternalView", operation, {
+        url: input.url,
+        canonicalUri:
+          input.canonicalUri === undefined ? undefined : atUri(input.canonicalUri, operation),
+        uris: input.uris?.map((uri) => atUri(uri, operation)),
+      });
     },
     async sendFeedInteractions(input) {
       const operation = "bluesky.feeds.interactions";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (
         !DID.test(input.feedServiceDid) ||
@@ -7871,15 +7693,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async describeRepo(input) {
       const operation = "bluesky.repo.describe";
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "com.atproto.repo.describeRepo",
-        operation,
-        {
-          repo: input.repo ?? auth.did,
-        },
-      );
+      const response = await viewRead(input, "com.atproto.repo.describeRepo", operation, {
+        repo: input.repo ?? auth.did,
+      });
 
       const handleIsCorrect = response["handleIsCorrect"];
 
@@ -7906,19 +7722,13 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         return String(value);
       };
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "app.bsky.unspecced.getPostThreadV2",
-        operation,
-        {
-          anchor: atUri(input.anchor, operation),
-          above: input.above === undefined ? undefined : String(input.above),
-          below: bounded(input.below, 20),
-          branchingFactor: bounded(input.branchingFactor, 100),
-          sort: input.sort,
-        },
-      );
+      const response = await viewRead(input, "app.bsky.unspecced.getPostThreadV2", operation, {
+        anchor: atUri(input.anchor, operation),
+        above: input.above === undefined ? undefined : String(input.above),
+        below: bounded(input.below, 20),
+        branchingFactor: bounded(input.branchingFactor, 100),
+        sort: input.sort,
+      });
 
       array(response["thread"]);
 
@@ -7927,13 +7737,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async getPostThreadOtherV2(input) {
       const operation = "bluesky.threads.otherV2";
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "app.bsky.unspecced.getPostThreadOtherV2",
-        operation,
-        { anchor: atUri(input.anchor, operation) },
-      );
+      const response = await viewRead(input, "app.bsky.unspecced.getPostThreadOtherV2", operation, {
+        anchor: atUri(input.anchor, operation),
+      });
 
       array(response["thread"]);
 
@@ -7942,15 +7748,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async getTrends(input) {
       const operation = "bluesky.trends.list";
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "app.bsky.unspecced.getTrends",
-        operation,
-        {
-          limit: limitParam(input.limit, 25, operation),
-        },
-      );
+      const response = await viewRead(input, "app.bsky.unspecced.getTrends", operation, {
+        limit: limitParam(input.limit, 25, operation),
+      });
 
       array(response["trends"]);
 
@@ -7959,13 +7759,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async getTrendingTopics(input) {
       const operation = "bluesky.trends.topics";
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "app.bsky.unspecced.getTrendingTopics",
-        operation,
-        { viewer: input.viewer, limit: limitParam(input.limit, 25, operation) },
-      );
+      const response = await viewRead(input, "app.bsky.unspecced.getTrendingTopics", operation, {
+        viewer: input.viewer,
+        limit: limitParam(input.limit, 25, operation),
+      });
 
       array(response["topics"]);
 
@@ -7975,16 +7772,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.discovery.users";
 
       return actorPage(
-        await viewRead(
-          input.account,
-          input.context,
-          "app.bsky.unspecced.getSuggestedUsers",
-          operation,
-          {
-            category: input.category,
-            limit: limitParam(input.limit, 50, operation),
-          },
-        ),
+        await viewRead(input, "app.bsky.unspecced.getSuggestedUsers", operation, {
+          category: input.category,
+          limit: limitParam(input.limit, 50, operation),
+        }),
         "actors",
       );
     },
@@ -8005,15 +7796,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.discovery.suggestedFeeds";
 
       return page(
-        await viewRead(
-          input.account,
-          input.context,
-          "app.bsky.unspecced.getSuggestedFeeds",
-          operation,
-          {
-            limit: limitParam(input.limit, 25, operation),
-          },
-        ),
+        await viewRead(input, "app.bsky.unspecced.getSuggestedFeeds", operation, {
+          limit: limitParam(input.limit, 25, operation),
+        }),
         "feeds",
       );
     },
@@ -8021,21 +7806,16 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.discovery.starterPacks";
 
       return page(
-        await viewRead(
-          input.account,
-          input.context,
-          "app.bsky.unspecced.getSuggestedStarterPacks",
-          operation,
-          { limit: limitParam(input.limit, 25, operation) },
-        ),
+        await viewRead(input, "app.bsky.unspecced.getSuggestedStarterPacks", operation, {
+          limit: limitParam(input.limit, 25, operation),
+        }),
         "starterPacks",
       );
     },
     async getTaggedSuggestions(input) {
       return listOf(
         await viewRead(
-          input.account,
-          input.context,
+          input,
           "app.bsky.unspecced.getTaggedSuggestions",
           "bluesky.discovery.tagged",
           {},
@@ -8045,8 +7825,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getAgeAssuranceConfig(input) {
       const response = await viewRead(
-        input.account,
-        input.context,
+        input,
         "app.bsky.ageassurance.getConfig",
         "bluesky.ageAssurance.config",
         {},
@@ -8059,16 +7838,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async getAgeAssuranceState(input) {
       const operation = "bluesky.ageAssurance.state";
 
-      const response = await viewRead(
-        input.account,
-        input.context,
-        "app.bsky.ageassurance.getState",
-        operation,
-        {
-          countryCode: countryCode(input.countryCode, operation),
-          regionCode: input.regionCode,
-        },
-      );
+      const response = await viewRead(input, "app.bsky.ageassurance.getState", operation, {
+        countryCode: countryCode(input.countryCode, operation),
+        regionCode: input.regionCode,
+      });
 
       object(response["state"]);
 
@@ -8081,8 +7854,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         invalid(operation, "Age assurance needs an email address and a language.");
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "app.bsky.ageassurance.begin",
         operation,
         {
@@ -8113,15 +7885,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       const did = string(
         (
-          await viewRead(
-            input.account,
-            input.context,
-            "com.atproto.identity.resolveHandle",
-            operation,
-            {
-              handle: identifiers([input.handle], 1, operation, "handle")[0],
-            },
-          )
+          await viewRead(input, "com.atproto.identity.resolveHandle", operation, {
+            handle: identifiers([input.handle], 1, operation, "handle")[0],
+          })
         )["did"],
       );
 
@@ -8135,30 +7901,18 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       return object(
         (
-          await viewRead(
-            input.account,
-            input.context,
-            "com.atproto.identity.resolveDid",
-            operation,
-            {
-              did: memberDid(input.did, operation),
-            },
-          )
+          await viewRead(input, "com.atproto.identity.resolveDid", operation, {
+            did: memberDid(input.did, operation),
+          })
         )["didDoc"],
       );
     },
     async resolveIdentity(input) {
       const operation = "bluesky.identity.resolve";
 
-      const info = await viewRead(
-        input.account,
-        input.context,
-        "com.atproto.identity.resolveIdentity",
-        operation,
-        {
-          identifier: identifiers([input.identifier], 1, operation, "handle or DID")[0],
-        },
-      );
+      const info = await viewRead(input, "com.atproto.identity.resolveIdentity", operation, {
+        identifier: identifiers([input.identifier], 1, operation, "handle or DID")[0],
+      });
 
       const did = string(info["did"]);
 
@@ -8175,8 +7929,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (!name) invalid(operation, "An app password needs a name.");
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "com.atproto.server.createAppPassword",
         operation,
         { name, ...definedFields({ privileged: input.privileged }) },
@@ -8202,8 +7955,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async listAppPasswords(input) {
       return listOf(
         await viewRead(
-          input.account,
-          input.context,
+          input,
           "com.atproto.server.listAppPasswords",
           "bluesky.appPasswords.list",
           {},
@@ -8221,8 +7973,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async revokeAppPassword(input) {
       await voidProcedure(
-        input.account,
-        input.context,
+        input,
         "com.atproto.server.revokeAppPassword",
         "bluesky.appPasswords.revoke",
         { name: requiredText(input.name, "bluesky.appPasswords.revoke", "app password name") },
@@ -8239,22 +7990,15 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       )
         invalid(operation, "Provide a valid domain-name handle, such as alice.example.com.");
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "com.atproto.identity.updateHandle",
-        operation,
-        {
-          handle,
-        },
-      );
+      await voidProcedure(input, "com.atproto.identity.updateHandle", operation, {
+        handle,
+      });
     },
     async refreshIdentity(input) {
       const operation = "bluesky.identity.refresh";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "com.atproto.identity.refreshIdentity",
         operation,
         { identifier: requiredText(input.identifier, operation, "handle or DID") },
@@ -8272,8 +8016,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         invalid(operation, "deleteAfter must be an ISO 8601 datetime.");
 
       await voidProcedure(
-        input.account,
-        input.context,
+        input,
         "com.atproto.server.deactivateAccount",
         operation,
         definedFields({ deleteAfter: input.deleteAfter }),
@@ -8299,21 +8042,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async confirmEmail(input) {
       const operation = "bluesky.account.confirmEmail";
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "com.atproto.server.confirmEmail",
-        operation,
-        {
-          email: emailAddress(input.email, operation),
-          token: requiredText(input.token, operation, "token"),
-        },
-      );
+      await voidProcedure(input, "com.atproto.server.confirmEmail", operation, {
+        email: emailAddress(input.email, operation),
+        token: requiredText(input.token, operation, "token"),
+      });
     },
     async requestEmailUpdate(input) {
       const operation = "bluesky.account.requestEmailUpdate";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       return decodeWrite(
         await xrpc("com.atproto.server.requestEmailUpdate", context, { method: "POST" }),
@@ -8335,21 +8071,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async updateEmail(input) {
       const operation = "bluesky.account.updateEmail";
 
-      await voidProcedure(
-        input.account,
-        input.context,
-        "com.atproto.server.updateEmail",
-        operation,
-        {
-          email: emailAddress(input.email, operation),
-          ...definedFields({ token: input.token, emailAuthFactor: input.emailAuthFactor }),
-        },
-      );
+      await voidProcedure(input, "com.atproto.server.updateEmail", operation, {
+        email: emailAddress(input.email, operation),
+        ...definedFields({ token: input.token, emailAuthFactor: input.emailAuthFactor }),
+      });
     },
     async getServiceAuth(input) {
       const operation = "bluesky.server.serviceAuth";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       if (
         !DID.test(input.aud.split("#")[0] ?? "") ||
@@ -8375,8 +8104,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async getRecommendedDidCredentials(input) {
       return viewRead(
-        input.account,
-        input.context,
+        input,
         "com.atproto.identity.getRecommendedDidCredentials",
         "bluesky.identity.recommendedCredentials",
         {},
@@ -8393,8 +8121,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.identity.signPlc";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "com.atproto.identity.signPlcOperation",
         operation,
         {
@@ -8411,8 +8138,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async submitPlcOperation(input) {
       await voidProcedure(
-        input.account,
-        input.context,
+        input,
         "com.atproto.identity.submitPlcOperation",
         "bluesky.identity.submitPlc",
         { operation: input.operation },
@@ -8420,8 +8146,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async importRepo(input) {
       const operation = "bluesky.repo.import";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const size = input.car instanceof Blob ? input.car.size : input.car.byteLength;
 
@@ -8434,8 +8159,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     },
     async listMissingBlobs(input) {
       const operation = "bluesky.repo.missingBlobs";
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const query = new URLSearchParams({
         ...definedFields({
@@ -8458,22 +8182,15 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async startPhoneVerification(input) {
       const operation = "bluesky.contacts.startPhoneVerification";
 
-      await procedure(
-        input.account,
-        input.context,
-        "app.bsky.contact.startPhoneVerification",
-        operation,
-        {
-          phone: phoneNumber(input.phone, operation),
-        },
-      );
+      await procedure(input, "app.bsky.contact.startPhoneVerification", operation, {
+        phone: phoneNumber(input.phone, operation),
+      });
     },
     async verifyPhone(input) {
       const operation = "bluesky.contacts.verifyPhone";
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "app.bsky.contact.verifyPhone",
         operation,
         {
@@ -8490,8 +8207,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         invalid(operation, "Import 1 to 1000 phone numbers at a time.");
 
       return decodedProcedure(
-        input.account,
-        input.context,
+        input,
         "app.bsky.contact.importContacts",
         operation,
         {
@@ -8524,21 +8240,15 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async dismissContactMatch(input) {
       const operation = "bluesky.contacts.dismiss";
 
-      await procedure(input.account, input.context, "app.bsky.contact.dismissMatch", operation, {
+      await procedure(input, "app.bsky.contact.dismissMatch", operation, {
         subject: memberDid(input.subject, operation),
       });
     },
     async getContactSyncStatus(input) {
       const status = optionalObject(
-        (
-          await viewRead(
-            input.account,
-            input.context,
-            "app.bsky.contact.getSyncStatus",
-            "bluesky.contacts.status",
-            {},
-          )
-        )["syncStatus"],
+        (await viewRead(input, "app.bsky.contact.getSyncStatus", "bluesky.contacts.status", {}))[
+          "syncStatus"
+        ],
       );
 
       if (status === undefined) return undefined;
@@ -8555,19 +8265,12 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       return { syncedAt: string(status["syncedAt"]), matchesCount };
     },
     async removeContactData(input) {
-      await procedure(
-        input.account,
-        input.context,
-        "app.bsky.contact.removeData",
-        "bluesky.contacts.remove",
-        {},
-      );
+      await procedure(input, "app.bsky.contact.removeData", "bluesky.contacts.remove", {});
     },
     async hideReply(input) {
       const operation = "bluesky.comments.moderate";
 
-      const context = nativeContext(input.context, operation);
-      assertNativeAccount(input.account, context, operation);
+      const context = accountContext(input, operation);
 
       const invalid = (message: string) =>
         new SocialError({
