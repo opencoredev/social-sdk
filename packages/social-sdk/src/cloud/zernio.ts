@@ -1672,16 +1672,11 @@ function createZernioClient(options: ManagedOptions) {
         }),
       );
     } catch (error) {
-      const existingPostId =
-        error instanceof SocialError ? error.details?.["existingPostId"] : undefined;
+      if (!(error instanceof SocialError) || error.code !== "idempotency_conflict") throw error;
 
-      if (
-        !(error instanceof SocialError) ||
-        error.code !== "idempotency_conflict" ||
-        !isString(existingPostId) ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(existingPostId)
-      )
-        throw error;
+      const existingPostId = error.details?.["existingPostId"];
+
+      if (!isString(existingPostId) || !/^[A-Za-z0-9_-]{1,128}$/.test(existingPostId)) throw error;
 
       return {
         state: "failed",
