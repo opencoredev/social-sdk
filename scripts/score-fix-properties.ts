@@ -103,7 +103,7 @@ for (const name of files.toSorted()) {
     continue;
   }
 
-  const head = runTest(file);
+  const head = runTest(resolve(root, file));
 
   if (head.failed > 0 || head.errors > 0 || head.passed === 0) {
     rows.push(`FAIL ${short} does not pass on HEAD (${JSON.stringify(head)})`);
@@ -151,7 +151,7 @@ for (const name of files.toSorted()) {
   let reverted;
 
   try {
-    reverted = runTest(file);
+    reverted = runTest(resolve(root, file));
   } finally {
     const undo = git(reverse ? ["apply", "-"] : ["apply", "-R", "-"], revert);
 
