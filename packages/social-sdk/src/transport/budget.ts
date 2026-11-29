@@ -37,7 +37,6 @@ export function remainingBudget(context: AdapterOperationContext, now = performa
           code: "timeout",
           operation: "transport",
           message: "The operation exhausted its elapsed request budget before the next dispatch.",
-          retryDisposition: { kind: "never" },
         });
 
   return remaining;
