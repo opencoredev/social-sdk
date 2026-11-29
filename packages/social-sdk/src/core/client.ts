@@ -520,6 +520,14 @@ function checkPageLimit(
     });
 }
 
+function findScheduleDeclaration(adapter: SocialAdapter<unknown>, platform: string) {
+  return adapter.capabilities.capabilities.find(
+    (candidate) =>
+      candidate.operation === "posts.schedule" &&
+      (candidate.platform === "*" || candidate.platform === platform),
+  );
+}
+
 function unsupported(operation: string, backend: string): never {
   throw new SocialError({
     code: "unsupported_capability",
@@ -818,11 +826,7 @@ export function createSocial(
       }
 
       if (request.schedule !== undefined) {
-        const scheduleDeclaration = adapter.capabilities.capabilities.find(
-          (candidate) =>
-            candidate.operation === "posts.schedule" &&
-            (candidate.platform === "*" || candidate.platform === target.account.platform),
-        );
+        const scheduleDeclaration = findScheduleDeclaration(adapter, target.account.platform);
 
         if (scheduleDeclaration !== undefined && scheduleDeclaration.availability !== "available") {
           issues.push(
@@ -1129,11 +1133,7 @@ export function createSocial(
 
         if (
           target.schedule !== undefined &&
-          adapter.capabilities.capabilities.some(
-            (candidate) =>
-              candidate.operation === "posts.schedule" &&
-              (candidate.platform === "*" || candidate.platform === target.account.platform),
-          )
+          findScheduleDeclaration(adapter, target.account.platform) !== undefined
         )
           requireCapability(
             adapter,
