@@ -1,0 +1,14 @@
+diff --git a/packages/social-sdk/src/cloud/zernio.ts b/packages/social-sdk/src/cloud/zernio.ts
+--- a/packages/social-sdk/src/cloud/zernio.ts
++++ b/packages/social-sdk/src/cloud/zernio.ts
+@@ -1888,9 +1888,7 @@
+             operation,
+             availability: "available" as const,
+             notes:
+-              platform === "facebook"
+-                ? "Zernio's Facebook messaging is Page-scoped; recipient permissions and reply-window eligibility remain upstream constraints."
+-                : "Recipient permissions and reply-window eligibility remain upstream constraints.",
++              "Recipient permissions and reply-window eligibility remain upstream constraints.",
+           })),
+         ),
+         ...nativeDeclarations,
