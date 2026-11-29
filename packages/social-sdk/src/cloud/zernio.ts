@@ -1392,6 +1392,13 @@ const unconfirmed = (operation: string): never => {
   });
 };
 
+/** The next page-number cursor from Zernio's `pages` or `totalPages`. */
+function nextPage(pagination: JsonObject, page: number): string | undefined {
+  const pages = optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
+
+  return pages !== undefined && page < pages ? String(page + 1) : undefined;
+}
+
 /** The HTTP client, account decoder and post builder that `zernio` and `zernioNative` share. */
 /**
  * One client per options object, so `zernio(options)` and `zernioNative(options)` share the
@@ -1759,9 +1766,7 @@ export function zernio(options: ManagedOptions) {
 
       const pagination = response["pagination"] ? object(response["pagination"]) : {};
 
-      const pages = optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
-
-      if (pages === undefined || page >= pages) return undefined;
+      if (nextPage(pagination, page) === undefined) return undefined;
     }
 
     return undefined;
@@ -1849,9 +1854,6 @@ export function zernio(options: ManagedOptions) {
 
         const pagination = result["pagination"] ? object(result["pagination"]) : {};
 
-        const pages =
-          optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
-
         return {
           items: array(result["accounts"]).flatMap((value) => {
             const parsed = supportedAccount(value, context.backendInstance);
@@ -1859,7 +1861,7 @@ export function zernio(options: ManagedOptions) {
             return parsed ? [parsed] : [];
           }),
           ...definedFields({
-            nextCursor: pages !== undefined && page < pages ? String(page + 1) : undefined,
+            nextCursor: nextPage(pagination, page),
           }),
         };
       },
@@ -1971,16 +1973,7 @@ export function zernio(options: ManagedOptions) {
 
         const pagination = result["pagination"] === undefined ? {} : object(result["pagination"]);
 
-        const totalPages =
-          optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
-
-        return {
-          items: rows,
-          ...definedFields({
-            nextCursor:
-              totalPages !== undefined && page < totalPages ? String(page + 1) : undefined,
-          }),
-        };
+        return { items: rows, ...definedFields({ nextCursor: nextPage(pagination, page) }) };
       },
       prepareTarget(target: PreparedPublishTarget) {
         return zernioTargetIssues(target);
