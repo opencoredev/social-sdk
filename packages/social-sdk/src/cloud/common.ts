@@ -115,7 +115,9 @@ export const providerPlatforms: Readonly<Record<ManagedProvider, readonly KnownP
 };
 
 export function isKnownPlatform(value: string): value is KnownPlatform {
-  return knownPlatformList.some((item) => item === value);
+  const known: readonly string[] = knownPlatformList;
+
+  return known.includes(value);
 }
 
 const platformAliases = new Map<string, KnownPlatform>([
