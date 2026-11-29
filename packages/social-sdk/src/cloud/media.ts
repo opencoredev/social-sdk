@@ -245,8 +245,6 @@ function mediaPipeline(
         mediaId: crypto.randomUUID(),
       };
 
-      const uploaded = item.source.kind !== "https-url";
-
       const record: ManagedMediaRecord = {
         ref,
         publicUrl,
@@ -254,15 +252,17 @@ function mediaPipeline(
         mimeType: item.mimeType,
       };
 
-      if (uploaded) {
-        const expiresAt = new Date(
-          (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
-        ).toISOString();
-
-        await store.put({ ...record, expiresAt, singleUse: spec.singleUse });
-      } else {
-        await store.put(record);
-      }
+      await store.put(
+        item.source.kind === "https-url"
+          ? record
+          : {
+              ...record,
+              expiresAt: new Date(
+                (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
+              ).toISOString(),
+              singleUse: spec.singleUse,
+            },
+      );
 
       return ref;
     },
