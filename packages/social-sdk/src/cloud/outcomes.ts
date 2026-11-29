@@ -95,17 +95,15 @@ export function zernioOutcome(value: JsonValue, context: OutcomeContext): Delive
   });
 
   const base = { ...context, delivery: delivery(context, postId) };
+  const [entry] = matches;
 
-  if (matches.length !== 1)
+  if (matches.length !== 1 || !entry)
     return {
       ...base,
       state: "unknown",
       reason: "unmapped-state",
       diagnostic: "Response has no unique matching account outcome.",
     };
-  const entry = matches[0];
-
-  if (!entry) throw new Error("Missing matched outcome");
   const status = statusToken(entry["status"]);
   const stateBase = { ...base, backendState: status };
 
