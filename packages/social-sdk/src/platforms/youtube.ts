@@ -1231,12 +1231,10 @@ export function youtube(
   ) => {
     authorize(ref, context);
 
-    const result = object(
-      await request("/youtube/v3/videos", context, undefined, {
-        id: ref.postId,
-        part: ["snippet", "status", "statistics", "processingDetails", ...extraParts].join(","),
-      }),
-    );
+    const result = await read("/youtube/v3/videos", context, {
+      id: ref.postId,
+      part: ["snippet", "status", "statistics", "processingDetails", ...extraParts].join(","),
+    });
 
     const video = array(result["items"])
       .map(object)
@@ -1349,14 +1347,12 @@ export function youtube(
     const seen = new Set<string>();
 
     do {
-      const result = object(
-        await request("/youtube/v3/channels", context, undefined, {
-          mine: "true",
-          part: "snippet",
-          maxResults: "50",
-          ...definedFields({ pageToken }),
-        }),
-      );
+      const result = await read("/youtube/v3/channels", context, {
+        mine: "true",
+        part: "snippet",
+        maxResults: "50",
+        ...definedFields({ pageToken }),
+      });
 
       channel = array(result["items"])
         .map(object)
@@ -1513,6 +1509,25 @@ export function youtube(
 
     return resource;
   };
+
+  /** Read one host's resource, or write one and confirm it by its path's written resource. */
+  const via = (send: typeof request) => ({
+    read: async (
+      path: string,
+      context: AdapterOperationContext,
+      query: Parameters<typeof send>[3],
+    ) => object(await send(path, context, undefined, query)),
+    created: async (...args: Parameters<typeof send>) =>
+      writtenResource(await send(...args), args[0]),
+    updated: async (id: string, ...args: Parameters<typeof send>) =>
+      writtenResourceFor(await send(...args), args[0], id),
+  });
+
+  const { read, created, updated } = via(request);
+
+  const analytics = via(analyticsRequest);
+
+  const reporting = via(reportingRequest);
 
   /**
    * Confirm a write whose documented success is HTTP 204 No Content. Any other success answer,
@@ -1718,14 +1733,12 @@ export function youtube(
     let pageToken: string | undefined;
 
     do {
-      const result = object(
-        await request("/youtube/v3/liveChat/moderators", context, undefined, {
-          liveChatId,
-          part: "snippet",
-          maxResults: "50",
-          ...definedFields({ pageToken }),
-        }),
-      );
+      const result = await read("/youtube/v3/liveChat/moderators", context, {
+        liveChatId,
+        part: "snippet",
+        maxResults: "50",
+        ...definedFields({ pageToken }),
+      });
 
       const item = array(result["items"])
         .map(object)
@@ -1757,12 +1770,10 @@ export function youtube(
     channelSectionId: string,
     context: AdapterOperationContext,
   ): Promise<void> => {
-    const result = object(
-      await request("/youtube/v3/channelSections", context, undefined, {
-        id: channelSectionId,
-        part: "snippet",
-      }),
-    );
+    const result = await read("/youtube/v3/channelSections", context, {
+      id: channelSectionId,
+      part: "snippet",
+    });
 
     const section = array(result["items"])
       .map(object)
@@ -2045,12 +2056,10 @@ export function youtube(
             "YouTube page size must be from 1 to 50 and page tokens must be nonempty.",
           );
 
-        const channel = object(
-          await request("/youtube/v3/channels", context, undefined, {
-            id: options.auth.channelId,
-            part: "contentDetails",
-          }),
-        );
+        const channel = await read("/youtube/v3/channels", context, {
+          id: options.auth.channelId,
+          part: "contentDetails",
+        });
 
         const row = array(channel["items"])
           .map(object)
@@ -2063,14 +2072,12 @@ export function youtube(
           related = object(details["relatedPlaylists"]),
           uploads = string(related["uploads"]);
 
-        const page = object(
-          await request("/youtube/v3/playlistItems", context, undefined, {
-            playlistId: uploads,
-            part: "snippet,contentDetails",
-            maxResults: String(limit),
-            ...definedFields({ pageToken: nonEmpty(input.cursor) }),
-          }),
-        );
+        const page = await read("/youtube/v3/playlistItems", context, {
+          playlistId: uploads,
+          part: "snippet,contentDetails",
+          maxResults: String(limit),
+          ...definedFields({ pageToken: nonEmpty(input.cursor) }),
+        });
 
         return {
           items: array(page["items"]).map((value) => {
@@ -2441,19 +2448,17 @@ export function youtube(
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)
           throw invalidInput("search.posts", "YouTube search limit must be between 1 and 50.");
 
-        const page = object(
-          await request("/youtube/v3/search", context, undefined, {
-            part: "snippet",
-            q: input.query,
-            type: "video",
-            maxResults: String(limit),
-            ...definedFields({
-              pageToken: nonEmpty(input.cursor),
-              publishedAfter: nonEmpty(input.startTime),
-              publishedBefore: nonEmpty(input.endTime),
-            }),
+        const page = await read("/youtube/v3/search", context, {
+          part: "snippet",
+          q: input.query,
+          type: "video",
+          maxResults: String(limit),
+          ...definedFields({
+            pageToken: nonEmpty(input.cursor),
+            publishedAfter: nonEmpty(input.startTime),
+            publishedBefore: nonEmpty(input.endTime),
           }),
-        );
+        });
 
         return {
           items: array(page["items"]).map(object),
@@ -2499,12 +2504,10 @@ export function youtube(
         // https://developers.google.com/youtube/v3/docs/channels/list
         authorize(accountRef, context);
 
-        const result = object(
-          await request("/youtube/v3/channels", context, undefined, {
-            id: options.auth.channelId,
-            part: "statistics,snippet",
-          }),
-        );
+        const result = await read("/youtube/v3/channels", context, {
+          id: options.auth.channelId,
+          part: "statistics,snippet",
+        });
 
         const channel = array(result["items"])
           .map(object)
@@ -2567,20 +2570,18 @@ export function youtube(
             "YouTube reports require YYYY-MM-DD dates (from <= to) and provider-safe metric names.",
           );
 
-        const result = object(
-          await analyticsRequest("/v2/reports", context, undefined, {
-            ids: `channel==${options.auth.channelId}`,
-            startDate: query.from,
-            endDate: query.to,
-            metrics: query.metrics.join(","),
-            ...definedFields({
-              dimensions:
-                query.dimensions && query.dimensions.length > 0
-                  ? query.dimensions.join(",")
-                  : undefined,
-            }),
+        const result = await analytics.read("/v2/reports", context, {
+          ids: `channel==${options.auth.channelId}`,
+          startDate: query.from,
+          endDate: query.to,
+          metrics: query.metrics.join(","),
+          ...definedFields({
+            dimensions:
+              query.dimensions && query.dimensions.length > 0
+                ? query.dimensions.join(",")
+                : undefined,
           }),
-        );
+        });
 
         const headers = array(result["columnHeaders"]).map((value) => {
           const header = object(value);
@@ -2648,15 +2649,13 @@ export function youtube(
             "YouTube comment page size must be between 1 and 100.",
           );
 
-        const result = object(
-          await request("/youtube/v3/commentThreads", context, undefined, {
-            part: "snippet",
-            videoId: ref.postId,
-            textFormat: "plainText",
-            maxResults: String(limit),
-            ...definedFields({ pageToken: input.cursor }),
-          }),
-        );
+        const result = await read("/youtube/v3/commentThreads", context, {
+          part: "snippet",
+          videoId: ref.postId,
+          textFormat: "plainText",
+          maxResults: String(limit),
+          ...definedFields({ pageToken: input.cursor }),
+        });
 
         const cursor = optionalString(result["nextPageToken"]);
 
@@ -2698,14 +2697,12 @@ export function youtube(
         const seen = new Set<string>();
 
         do {
-          const page = object(
-            await request("/youtube/v3/commentThreads", context, undefined, {
-              videoId: ref.postId,
-              part: "snippet",
-              maxResults: "100",
-              ...definedFields({ pageToken: cursor }),
-            }),
-          );
+          const page = await read("/youtube/v3/commentThreads", context, {
+            videoId: ref.postId,
+            part: "snippet",
+            maxResults: "100",
+            ...definedFields({ pageToken: cursor }),
+          });
 
           parentSnippet = array(page["items"])
             .map((value) => object(object(value)["snippet"]))
@@ -2952,15 +2949,7 @@ export function youtube(
           return {};
         }
 
-        return object(
-          await request(
-            "/youtube/v3/captions",
-            context,
-            undefined,
-            { part: "snippet", videoId },
-            "GET",
-          ),
-        );
+        return read("/youtube/v3/captions", context, { part: "snippet", videoId });
       },
       async playlists({
         action,
@@ -3230,11 +3219,7 @@ export function youtube(
 
         const part = ["snippet", "status", ...extraParts].join(",");
 
-        return writtenResourceFor(
-          await request("/youtube/v3/videos", context, merged, { part }, "PUT"),
-          "/youtube/v3/videos",
-          videoId,
-        );
+        return updated(videoId, "/youtube/v3/videos", context, merged, { part }, "PUT");
       },
       async updateProfile({ part, value, context }) {
         nativeAuthorize(context);
@@ -3288,12 +3273,9 @@ export function youtube(
           );
 
         const channel = array(
-          object(
-            await request("/youtube/v3/channels", context, undefined, {
-              id: options.auth.channelId,
-              part,
-            }),
-          )["items"],
+          (await read("/youtube/v3/channels", context, { id: options.auth.channelId, part }))[
+            "items"
+          ],
         )
           .map(object)
           .find((item) => item["id"] === options.auth.channelId);
@@ -3330,16 +3312,13 @@ export function youtube(
             ? brandingNext(isJsonObject(channelPatch) ? channelPatch : {})
             : merge(channel["localizations"], value);
 
-        return writtenResourceFor(
-          await request(
-            "/youtube/v3/channels",
-            context,
-            { id: options.auth.channelId, [part]: next },
-            { part },
-            "PUT",
-          ),
-          "/youtube/v3/channels",
+        return updated(
           options.auth.channelId,
+          "/youtube/v3/channels",
+          context,
+          { id: options.auth.channelId, [part]: next },
+          { part },
+          "PUT",
         );
       },
       async deleteVideo({ videoId, context }) {
@@ -3377,11 +3356,9 @@ export function youtube(
       async getRating({ videoIds, context }) {
         nativeAuthorize(context);
 
-        return object(
-          await request("/youtube/v3/videos/getRating", context, undefined, {
-            id: videoIds.join(","),
-          }),
-        );
+        return read("/youtube/v3/videos/getRating", context, {
+          id: videoIds.join(","),
+        });
       },
       async subscriptions({
         action,
@@ -3611,34 +3588,32 @@ export function youtube(
         if (relevanceLanguage !== undefined && !languageTag.test(relevanceLanguage))
           throw invalidInput(operation, "relevanceLanguage must be a language code such as en.");
 
-        return object(
-          await request("/youtube/v3/search", context, undefined, {
-            part: "snippet",
-            q,
-            ...definedFields({
-              type: nonEmpty(type),
-              channelId: nonEmpty(channelId),
-              order: nonEmpty(order),
-              publishedAfter: nonEmpty(publishedAfter),
-              publishedBefore: nonEmpty(publishedBefore),
-              pageToken: nonEmpty(pageToken),
-              maxResults: maxResults ? String(maxResults) : undefined,
-              regionCode,
-              relevanceLanguage,
-              safeSearch: optionalEnum(
-                safeSearch,
-                ["moderate", "none", "strict"],
-                "safeSearch",
-                operation,
-              ),
-              topicId: nonEmpty(topicId),
-              channelType: optionalEnum(channelType, ["any", "show"], "channelType", operation),
-              forMine: forMine === true ? "true" : undefined,
-              forDeveloper: forDeveloper === true ? "true" : undefined,
-            }),
-            ...videoFilters,
+        return read("/youtube/v3/search", context, {
+          part: "snippet",
+          q,
+          ...definedFields({
+            type: nonEmpty(type),
+            channelId: nonEmpty(channelId),
+            order: nonEmpty(order),
+            publishedAfter: nonEmpty(publishedAfter),
+            publishedBefore: nonEmpty(publishedBefore),
+            pageToken: nonEmpty(pageToken),
+            maxResults: maxResults ? String(maxResults) : undefined,
+            regionCode,
+            relevanceLanguage,
+            safeSearch: optionalEnum(
+              safeSearch,
+              ["moderate", "none", "strict"],
+              "safeSearch",
+              operation,
+            ),
+            topicId: nonEmpty(topicId),
+            channelType: optionalEnum(channelType, ["any", "show"], "channelType", operation),
+            forMine: forMine === true ? "true" : undefined,
+            forDeveloper: forDeveloper === true ? "true" : undefined,
           }),
-        );
+          ...videoFilters,
+        });
       },
       async commentsModeration({ action, commentId, moderationStatus, banAuthor, body, context }) {
         nativeAuthorize(context);
@@ -3680,16 +3655,13 @@ export function youtube(
             "Provide a comment body whose id, if present, matches commentId.",
           );
 
-        return writtenResourceFor(
-          await request(
-            "/youtube/v3/comments",
-            context,
-            { ...body, id: commentId },
-            { part: "snippet" },
-            "PUT",
-          ),
-          "/youtube/v3/comments",
+        return updated(
           commentId,
+          "/youtube/v3/comments",
+          context,
+          { ...body, id: commentId },
+          { part: "snippet" },
+          "PUT",
         );
       },
       async deleteComment({ account, commentId, context }) {
@@ -3703,26 +3675,24 @@ export function youtube(
       async heldComments({ moderationStatus, pageToken, maxResults, context }) {
         nativeAuthorize(context);
 
-        return object(
-          await request("/youtube/v3/commentThreads", context, undefined, {
-            part: "snippet",
-            moderationStatus:
-              optionalEnum(
-                moderationStatus,
-                ["heldForReview", "likelySpam"],
-                "moderationStatus",
-                "comments.moderate",
-              ) ?? "heldForReview",
-            allThreadsRelatedToChannelId: options.auth.channelId,
-            ...definedFields({
-              pageToken: nonEmpty(pageToken),
-              maxResults: maxResults ? String(maxResults) : undefined,
-            }),
+        return read("/youtube/v3/commentThreads", context, {
+          part: "snippet",
+          moderationStatus:
+            optionalEnum(
+              moderationStatus,
+              ["heldForReview", "likelySpam"],
+              "moderationStatus",
+              "comments.moderate",
+            ) ?? "heldForReview",
+          allThreadsRelatedToChannelId: options.auth.channelId,
+          ...definedFields({
+            pageToken: nonEmpty(pageToken),
+            maxResults: maxResults ? String(maxResults) : undefined,
           }),
-        );
+        });
       },
       async analytics({ query, context }) {
-        return object(await analyticsRequest("/v2/reports", context, undefined, query));
+        return analytics.read("/v2/reports", context, query);
       },
       async liveBroadcasts({
         action,
@@ -3764,22 +3734,19 @@ export function youtube(
           // liveBroadcasts.update deletes omitted mutable properties of each written part.
           const resource = writeResource(body, id, operation);
 
-          return writtenResourceFor(
-            await request(
-              "/youtube/v3/liveBroadcasts",
-              context,
-              resource,
-              {
-                part: writeParts(
-                  resource,
-                  ["snippet", "status", "contentDetails", "monetizationDetails"],
-                  operation,
-                ),
-              },
-              "PUT",
-            ),
-            "/youtube/v3/liveBroadcasts",
+          return updated(
             id,
+            "/youtube/v3/liveBroadcasts",
+            context,
+            resource,
+            {
+              part: writeParts(
+                resource,
+                ["snippet", "status", "contentDetails", "monetizationDetails"],
+                operation,
+              ),
+            },
+            "PUT",
           );
         }
 
@@ -3844,22 +3811,19 @@ export function youtube(
               "cuepoint needs a positive integer durationSecs and at most one of insertionOffsetTimeMs and walltimeMs.",
             );
 
-          return writtenResource(
-            await request(
-              "/youtube/v3/liveBroadcasts/cuepoint",
-              context,
-              {
-                cueType: "cueTypeAd",
-                ...definedFields({
-                  durationSecs,
-                  insertionOffsetTimeMs: offset,
-                  walltimeMs: walltime,
-                }),
-              },
-              { id },
-              "POST",
-            ),
+          return created(
             "/youtube/v3/liveBroadcasts/cuepoint",
+            context,
+            {
+              cueType: "cueTypeAd",
+              ...definedFields({
+                durationSecs,
+                insertionOffsetTimeMs: offset,
+                walltimeMs: walltime,
+              }),
+            },
+            { id },
+            "POST",
           );
         }
 
@@ -3875,22 +3839,20 @@ export function youtube(
             operation,
           );
 
-          return object(
-            await request("/youtube/v3/liveBroadcasts", context, undefined, {
-              part: "snippet,status,contentDetails",
-              ...(id ? { id } : filter ? { broadcastStatus: filter } : { mine: "true" }),
-              ...definedFields({
-                broadcastType: optionalEnum(
-                  broadcastType,
-                  ["all", "event", "persistent"],
-                  "broadcastType",
-                  operation,
-                ),
-                maxResults: pageSize(maxResults, 0, 50, operation),
-                pageToken: nonEmpty(pageToken),
-              }),
+          return read("/youtube/v3/liveBroadcasts", context, {
+            part: "snippet,status,contentDetails",
+            ...(id ? { id } : filter ? { broadcastStatus: filter } : { mine: "true" }),
+            ...definedFields({
+              broadcastType: optionalEnum(
+                broadcastType,
+                ["all", "event", "persistent"],
+                "broadcastType",
+                operation,
+              ),
+              maxResults: pageSize(maxResults, 0, 50, operation),
+              pageToken: nonEmpty(pageToken),
             }),
-          );
+          });
         }
 
         if (action === "transition") {
@@ -3923,20 +3885,17 @@ export function youtube(
           return transitioned;
         }
 
-        return writtenResource(
-          await request(
-            "/youtube/v3/liveBroadcasts",
-            context,
-            body,
-            {
-              part:
-                body?.["contentDetails"] === undefined
-                  ? "snippet,status"
-                  : "snippet,status,contentDetails",
-            },
-            "POST",
-          ),
+        return created(
           "/youtube/v3/liveBroadcasts",
+          context,
+          body,
+          {
+            part:
+              body?.["contentDetails"] === undefined
+                ? "snippet,status"
+                : "snippet,status,contentDetails",
+          },
+          "POST",
         );
       },
       async liveChatMessages({
@@ -3958,16 +3917,13 @@ export function youtube(
           if (!id) throw invalidInput("live.chat.messages", "messageId of the poll is required.");
 
           // Closing is the only documented transition; part=snippet returns the final tallies.
-          return writtenResourceFor(
-            await request(
-              "/youtube/v3/liveChat/messages/transition",
-              context,
-              undefined,
-              { id, status: "closed", part: "snippet" },
-              "POST",
-            ),
-            "/youtube/v3/liveChat/messages/transition",
+          return updated(
             id,
+            "/youtube/v3/liveChat/messages/transition",
+            context,
+            undefined,
+            { id, status: "closed", part: "snippet" },
+            "POST",
           );
         }
 
@@ -3985,17 +3941,15 @@ export function youtube(
               "maxResults must be an integer between 200 and 2000.",
             );
 
-          return object(
-            await request("/youtube/v3/liveChat/messages", context, undefined, {
-              liveChatId: chatId,
-              part: "snippet,authorDetails",
-              ...definedFields({
-                pageToken: nonEmpty(pageToken),
-                maxResults: maxResults ? String(maxResults) : undefined,
-                ...chatDisplayOptions(hl, profileImageSize, "live.chat.messages"),
-              }),
+          return read("/youtube/v3/liveChat/messages", context, {
+            liveChatId: chatId,
+            part: "snippet,authorDetails",
+            ...definedFields({
+              pageToken: nonEmpty(pageToken),
+              maxResults: maxResults ? String(maxResults) : undefined,
+              ...chatDisplayOptions(hl, profileImageSize, "live.chat.messages"),
             }),
-          );
+          });
         }
 
         const id = messageId?.trim();
@@ -4019,16 +3973,7 @@ export function youtube(
             "liveChatId must match body.snippet.liveChatId.",
           );
 
-        return writtenResource(
-          await request(
-            "/youtube/v3/liveChat/messages",
-            context,
-            body,
-            { part: "snippet" },
-            "POST",
-          ),
-          "/youtube/v3/liveChat/messages",
-        );
+        return created("/youtube/v3/liveChat/messages", context, body, { part: "snippet" }, "POST");
       },
       async *liveChatStream({
         liveChatId,
@@ -4087,16 +4032,14 @@ export function youtube(
           if (!chatId)
             throw invalidInput("live.chat.moderators", "liveChatId is required for list.");
 
-          return object(
-            await request("/youtube/v3/liveChat/moderators", context, undefined, {
-              liveChatId: chatId,
-              part: "snippet",
-              ...definedFields({
-                pageToken: nonEmpty(pageToken),
-                maxResults: maxResults ? String(maxResults) : undefined,
-              }),
+          return read("/youtube/v3/liveChat/moderators", context, {
+            liveChatId: chatId,
+            part: "snippet",
+            ...definedFields({
+              pageToken: nonEmpty(pageToken),
+              maxResults: maxResults ? String(maxResults) : undefined,
             }),
-          );
+          });
         }
 
         const id = moderatorId?.trim();
@@ -4121,15 +4064,12 @@ export function youtube(
             "liveChatId must match body.snippet.liveChatId.",
           );
 
-        return writtenResource(
-          await request(
-            "/youtube/v3/liveChat/moderators",
-            context,
-            body,
-            { part: "snippet" },
-            "POST",
-          ),
+        return created(
           "/youtube/v3/liveChat/moderators",
+          context,
+          body,
+          { part: "snippet" },
+          "POST",
         );
       },
       async liveChatBans({ action, banId, body, context }) {
@@ -4146,10 +4086,7 @@ export function youtube(
         if (!body) throw invalidInput("live.chat.bans", "A live chat ban body is required.");
         bodyLiveChatId(body, "live.chat.bans");
 
-        return writtenResource(
-          await request("/youtube/v3/liveChat/bans", context, body, { part: "snippet" }, "POST"),
-          "/youtube/v3/liveChat/bans",
-        );
+        return created("/youtube/v3/liveChat/bans", context, body, { part: "snippet" }, "POST");
       },
       async channelSections({
         action,
@@ -4182,18 +4119,16 @@ export function youtube(
           throw invalidInput("channel.sections.read", "channelSectionId cannot be blank.");
 
         if (action === "list") {
-          const result = object(
-            await request("/youtube/v3/channelSections", context, undefined, {
-              part: "snippet,contentDetails",
-              ...definedFields({
-                id,
-                channelId: id === undefined ? (otherChannel ?? options.auth.channelId) : undefined,
-                hl,
-                pageToken: nonEmpty(pageToken),
-                maxResults: maxResults ? String(maxResults) : undefined,
-              }),
+          const result = await read("/youtube/v3/channelSections", context, {
+            part: "snippet,contentDetails",
+            ...definedFields({
+              id,
+              channelId: id === undefined ? (otherChannel ?? options.auth.channelId) : undefined,
+              hl,
+              pageToken: nonEmpty(pageToken),
+              maxResults: maxResults ? String(maxResults) : undefined,
             }),
-          );
+          });
 
           if (id !== undefined) assertChannelSectionResult(result, id);
 
@@ -4336,16 +4271,14 @@ export function youtube(
           if (!input.playlistId.trim()) throw invalidInput(operation, "playlistId is required.");
 
           // The discovery document (revision 20261103) names the playlist filter `parent`.
-          return object(
-            await request("/youtube/v3/playlistImages", input.context, undefined, {
-              part: "id,snippet",
-              parent: input.playlistId,
-              ...definedFields({
-                pageToken: nonEmpty(input.pageToken),
-                maxResults: pageSize(input.maxResults, 0, 50, operation),
-              }),
+          return read("/youtube/v3/playlistImages", input.context, {
+            part: "id,snippet",
+            parent: input.playlistId,
+            ...definedFields({
+              pageToken: nonEmpty(input.pageToken),
+              maxResults: pageSize(input.maxResults, 0, 50, operation),
             }),
-          );
+          });
         }
 
         if (input.action === "delete") {
@@ -4402,30 +4335,26 @@ export function youtube(
 
         const operation = "members.list";
 
-        return object(
-          await request("/youtube/v3/members", context, undefined, {
-            part: "snippet",
-            ...definedFields({
-              mode: optionalEnum(mode, ["all_current", "updates"], "mode", operation),
-              filterByMemberChannelId:
-                filterByMemberChannelIds === undefined
-                  ? undefined
-                  : idList(filterByMemberChannelIds, 100, operation),
-              hasAccessToLevel: nonEmpty(hasAccessToLevel),
-              pageToken: nonEmpty(pageToken),
-              maxResults: pageSize(maxResults, 0, 1000, operation),
-            }),
+        return read("/youtube/v3/members", context, {
+          part: "snippet",
+          ...definedFields({
+            mode: optionalEnum(mode, ["all_current", "updates"], "mode", operation),
+            filterByMemberChannelId:
+              filterByMemberChannelIds === undefined
+                ? undefined
+                : idList(filterByMemberChannelIds, 100, operation),
+            hasAccessToLevel: nonEmpty(hasAccessToLevel),
+            pageToken: nonEmpty(pageToken),
+            maxResults: pageSize(maxResults, 0, 1000, operation),
           }),
-        );
+        });
       },
       async membershipsLevels({ context }) {
         nativeAuthorize(context);
 
-        return object(
-          await request("/youtube/v3/membershipsLevels", context, undefined, {
-            part: "id,snippet",
-          }),
-        );
+        return read("/youtube/v3/membershipsLevels", context, {
+          part: "id,snippet",
+        });
       },
       async analyticsGroups(input) {
         nativeAuthorize(input.context);
@@ -4433,14 +4362,12 @@ export function youtube(
         const operation = `analytics.groups.${input.action}`;
 
         if (input.action === "list")
-          return object(
-            await analyticsRequest("/v2/groups", input.context, undefined, {
-              ...(input.ids === undefined
-                ? { mine: "true" }
-                : { id: idList(input.ids, 50, operation) }),
-              ...definedFields({ pageToken: nonEmpty(input.pageToken) }),
-            }),
-          );
+          return analytics.read("/v2/groups", input.context, {
+            ...(input.ids === undefined
+              ? { mine: "true" }
+              : { id: idList(input.ids, 50, operation) }),
+            ...definedFields({ pageToken: nonEmpty(input.pageToken) }),
+          });
 
         if (input.action === "delete") {
           const id = input.groupId.trim();
@@ -4460,16 +4387,13 @@ export function youtube(
         if (input.action === "update") {
           if (!input.groupId.trim()) throw invalidInput(operation, "groupId is required.");
 
-          return writtenResourceFor(
-            await analyticsRequest(
-              "/v2/groups",
-              input.context,
-              { id: input.groupId, snippet: { title: input.title } },
-              {},
-              "PUT",
-            ),
-            "/v2/groups",
+          return analytics.updated(
             input.groupId,
+            "/v2/groups",
+            input.context,
+            { id: input.groupId, snippet: { title: input.title } },
+            {},
+            "PUT",
           );
         }
 
@@ -4479,15 +4403,12 @@ export function youtube(
             "itemType must be youtube#channel, youtube#playlist, or youtube#video.",
           );
 
-        return writtenResource(
-          await analyticsRequest(
-            "/v2/groups",
-            input.context,
-            { snippet: { title: input.title }, contentDetails: { itemType: input.itemType } },
-            {},
-            "POST",
-          ),
+        return analytics.created(
           "/v2/groups",
+          input.context,
+          { snippet: { title: input.title }, contentDetails: { itemType: input.itemType } },
+          {},
+          "POST",
         );
       },
       async analyticsGroupItems(input) {
@@ -4513,9 +4434,7 @@ export function youtube(
         if (!groupId) throw invalidInput(operation, "groupId is required.");
 
         if (input.action === "list")
-          return object(
-            await analyticsRequest("/v2/groupItems", input.context, undefined, { groupId }),
-          );
+          return analytics.read("/v2/groupItems", input.context, { groupId });
 
         const { kind, id } = input.resource;
 
@@ -4544,16 +4463,14 @@ export function youtube(
       async reportTypes({ includeSystemManaged, pageSize, pageToken, context }) {
         nativeAuthorize(context);
 
-        return object(
-          await reportingRequest("/v1/reportTypes", context, undefined, {
-            ...definedFields({
-              includeSystemManaged:
-                includeSystemManaged === undefined ? undefined : String(includeSystemManaged),
-              pageSize: pageSize === undefined ? undefined : String(pageSize),
-              pageToken: nonEmpty(pageToken),
-            }),
+        return reporting.read("/v1/reportTypes", context, {
+          ...definedFields({
+            includeSystemManaged:
+              includeSystemManaged === undefined ? undefined : String(includeSystemManaged),
+            pageSize: pageSize === undefined ? undefined : String(pageSize),
+            pageToken: nonEmpty(pageToken),
           }),
-        );
+        });
       },
       async reportingJobs(input) {
         nativeAuthorize(input.context);
@@ -4561,18 +4478,16 @@ export function youtube(
         const operation = `reporting.jobs.${input.action}`;
 
         if (input.action === "list")
-          return object(
-            await reportingRequest("/v1/jobs", input.context, undefined, {
-              ...definedFields({
-                includeSystemManaged:
-                  input.includeSystemManaged === undefined
-                    ? undefined
-                    : String(input.includeSystemManaged),
-                pageSize: input.pageSize === undefined ? undefined : String(input.pageSize),
-                pageToken: nonEmpty(input.pageToken),
-              }),
+          return reporting.read("/v1/jobs", input.context, {
+            ...definedFields({
+              includeSystemManaged:
+                input.includeSystemManaged === undefined
+                  ? undefined
+                  : String(input.includeSystemManaged),
+              pageSize: input.pageSize === undefined ? undefined : String(input.pageSize),
+              pageToken: nonEmpty(input.pageToken),
             }),
-          );
+          });
 
         if (input.action === "create") {
           if (!input.reportTypeId.trim() || !input.name.trim() || [...input.name].length > 100)
@@ -4581,15 +4496,12 @@ export function youtube(
               "reportTypeId and a name of 1 to 100 characters are required.",
             );
 
-          return writtenResource(
-            await reportingRequest(
-              "/v1/jobs",
-              input.context,
-              { reportTypeId: input.reportTypeId, name: input.name },
-              {},
-              "POST",
-            ),
+          return reporting.created(
             "/v1/jobs",
+            input.context,
+            { reportTypeId: input.reportTypeId, name: input.name },
+            {},
+            "POST",
           );
         }
 
@@ -4606,7 +4518,7 @@ export function youtube(
           return {};
         }
 
-        return object(await reportingRequest(path, input.context, undefined, {}));
+        return reporting.read(path, input.context, {});
       },
       async reports(input) {
         nativeAuthorize(input.context);
@@ -4620,31 +4532,22 @@ export function youtube(
         if (input.action === "get") {
           if (!input.reportId.trim()) throw invalidInput(operation, "reportId is required.");
 
-          return object(
-            await reportingRequest(
-              `${base}/${encodeURIComponent(input.reportId)}`,
-              input.context,
-              undefined,
-              {},
-            ),
-          );
+          return reporting.read(`${base}/${encodeURIComponent(input.reportId)}`, input.context, {});
         }
 
         for (const time of [input.createdAfter, input.startTimeAtOrAfter, input.startTimeBefore])
           if (time !== undefined && !Number.isFinite(Date.parse(time)))
             throw invalidInput(operation, "Report time filters must be RFC 3339 timestamps.");
 
-        return object(
-          await reportingRequest(base, input.context, undefined, {
-            ...definedFields({
-              createdAfter: nonEmpty(input.createdAfter),
-              startTimeAtOrAfter: nonEmpty(input.startTimeAtOrAfter),
-              startTimeBefore: nonEmpty(input.startTimeBefore),
-              pageSize: input.pageSize === undefined ? undefined : String(input.pageSize),
-              pageToken: nonEmpty(input.pageToken),
-            }),
+        return reporting.read(base, input.context, {
+          ...definedFields({
+            createdAfter: nonEmpty(input.createdAfter),
+            startTimeAtOrAfter: nonEmpty(input.startTimeAtOrAfter),
+            startTimeBefore: nonEmpty(input.startTimeBefore),
+            pageSize: input.pageSize === undefined ? undefined : String(input.pageSize),
+            pageToken: nonEmpty(input.pageToken),
           }),
-        );
+        });
       },
       async downloadReport({ downloadUrl, maxBytes = DEFAULT_DOWNLOAD_MAX_BYTES, context }) {
         nativeAuthorize(context);
@@ -4677,16 +4580,14 @@ export function youtube(
         const id = streamId?.trim();
 
         if (action === "list")
-          return object(
-            await request("/youtube/v3/liveStreams", context, undefined, {
-              part: "id,snippet,cdn,status",
-              ...(ids === undefined ? { mine: "true" } : { id: idList(ids, 50, operation) }),
-              ...definedFields({
-                pageToken: nonEmpty(pageToken),
-                maxResults: pageSize(maxResults, 0, 50, operation),
-              }),
+          return read("/youtube/v3/liveStreams", context, {
+            part: "id,snippet,cdn,status",
+            ...(ids === undefined ? { mine: "true" } : { id: idList(ids, 50, operation) }),
+            ...definedFields({
+              pageToken: nonEmpty(pageToken),
+              maxResults: pageSize(maxResults, 0, 50, operation),
             }),
-          );
+          });
 
         if (action === "delete") {
           if (!id) throw invalidInput(operation, "streamId is required for delete.");
@@ -4734,16 +4635,14 @@ export function youtube(
       async superChatEvents({ hl, pageToken, maxResults, context }) {
         nativeAuthorize(context);
 
-        return object(
-          await request("/youtube/v3/superChatEvents", context, undefined, {
-            part: "snippet",
-            ...definedFields({
-              hl: nonEmpty(hl),
-              pageToken: nonEmpty(pageToken),
-              maxResults: pageSize(maxResults, 1, 50, "live.superChat.read"),
-            }),
+        return read("/youtube/v3/superChatEvents", context, {
+          part: "snippet",
+          ...definedFields({
+            hl: nonEmpty(hl),
+            pageToken: nonEmpty(pageToken),
+            maxResults: pageSize(maxResults, 1, 50, "live.superChat.read"),
           }),
-        );
+        });
       },
       async videos({ filter, parts, hl, maxWidth, maxHeight, pageToken, maxResults, context }) {
         nativeAuthorize(context);
@@ -4790,34 +4689,30 @@ export function youtube(
         if (filter.kind === "id" && (pageToken !== undefined || maxResults !== undefined))
           throw invalidInput(operation, "pageToken and maxResults do not apply to an ID lookup.");
 
-        return object(
-          await request("/youtube/v3/videos", context, undefined, {
-            part: partList(selectedParts, videoParts, operation),
-            ...selection,
-            ...playerSize,
-            ...definedFields({
-              hl: nonEmpty(hl),
-              pageToken: nonEmpty(pageToken),
-              maxResults: pageSize(maxResults, 1, 50, operation),
-            }),
+        return read("/youtube/v3/videos", context, {
+          part: partList(selectedParts, videoParts, operation),
+          ...selection,
+          ...playerSize,
+          ...definedFields({
+            hl: nonEmpty(hl),
+            pageToken: nonEmpty(pageToken),
+            maxResults: pageSize(maxResults, 1, 50, operation),
           }),
-        );
+        });
       },
       async batchGetStats({ videoIds, parts, context }) {
         nativeAuthorize(context);
 
         const operation = "videos.batchGetStats";
 
-        const result = object(
-          await request("/youtube/v3/videos:batchGetStats", context, undefined, {
-            id: idList(videoIds, 50, operation),
-            part: partList(
-              parts ?? ["statistics"],
-              ["contentDetails", "id", "snippet", "statistics"],
-              operation,
-            ),
-          }),
-        );
+        const result = await read("/youtube/v3/videos:batchGetStats", context, {
+          id: idList(videoIds, 50, operation),
+          part: partList(
+            parts ?? ["statistics"],
+            ["contentDetails", "id", "snippet", "statistics"],
+            operation,
+          ),
+        });
 
         // Decode the documented envelope: items plus a summary that lists failed IDs.
         array(result["items"]).forEach(object);
@@ -4842,17 +4737,15 @@ export function youtube(
         if (Object.values(selection).some((value) => value === "" || value === "@"))
           throw invalidInput(operation, "Supply a non-empty handle or username.");
 
-        return object(
-          await request("/youtube/v3/channels", context, undefined, {
-            part: partList(parts ?? ["snippet", "statistics"], channelParts, operation),
-            ...selection,
-            ...definedFields({
-              hl: nonEmpty(hl),
-              pageToken: nonEmpty(pageToken),
-              maxResults: pageSize(maxResults, 0, 50, operation),
-            }),
+        return read("/youtube/v3/channels", context, {
+          part: partList(parts ?? ["snippet", "statistics"], channelParts, operation),
+          ...selection,
+          ...definedFields({
+            hl: nonEmpty(hl),
+            pageToken: nonEmpty(pageToken),
+            maxResults: pageSize(maxResults, 0, 50, operation),
           }),
-        );
+        });
       },
       async videoCategories({ filter, hl, context }) {
         nativeAuthorize(context);
@@ -4862,15 +4755,13 @@ export function youtube(
         if (filter.kind === "region" && !regionPattern.test(filter.regionCode))
           throw invalidInput(operation, "regionCode must be an ISO 3166-1 alpha-2 code.");
 
-        return object(
-          await request("/youtube/v3/videoCategories", context, undefined, {
-            part: "snippet",
-            ...(filter.kind === "region"
-              ? { regionCode: filter.regionCode }
-              : { id: idList(filter.ids, 50, operation) }),
-            ...definedFields({ hl: nonEmpty(hl) }),
-          }),
-        );
+        return read("/youtube/v3/videoCategories", context, {
+          part: "snippet",
+          ...(filter.kind === "region"
+            ? { regionCode: filter.regionCode }
+            : { id: idList(filter.ids, 50, operation) }),
+          ...definedFields({ hl: nonEmpty(hl) }),
+        });
       },
       async i18n({ resource, hl, context }) {
         nativeAuthorize(context);
@@ -4885,22 +4776,18 @@ export function youtube(
         if (path === undefined)
           throw invalidInput("i18n.list", "resource must be languages or regions.");
 
-        return object(
-          await request(path, context, undefined, {
-            part: "snippet",
-            ...definedFields({ hl: nonEmpty(hl) }),
-          }),
-        );
+        return read(path, context, {
+          part: "snippet",
+          ...definedFields({ hl: nonEmpty(hl) }),
+        });
       },
       async videoAbuseReportReasons({ hl, context }) {
         nativeAuthorize(context);
 
-        return object(
-          await request("/youtube/v3/videoAbuseReportReasons", context, undefined, {
-            part: "id,snippet",
-            ...definedFields({ hl: nonEmpty(hl) }),
-          }),
-        );
+        return read("/youtube/v3/videoAbuseReportReasons", context, {
+          part: "id,snippet",
+          ...definedFields({ hl: nonEmpty(hl) }),
+        });
       },
       async reportAbuse({ videoId, reasonId, secondaryReasonId, comments, language, context }) {
         nativeAuthorize(context);
@@ -4936,21 +4823,18 @@ export function youtube(
           if (!input.videoId.trim() || !input.text.trim())
             throw invalidInput(operation, "videoId and non-empty text are required.");
 
-          return writtenResource(
-            await request(
-              "/youtube/v3/commentThreads",
-              input.context,
-              {
-                snippet: {
-                  channelId: nonEmpty(input.channelId?.trim()) ?? options.auth.channelId,
-                  videoId: input.videoId,
-                  topLevelComment: { snippet: { textOriginal: input.text } },
-                },
-              },
-              { part: "snippet" },
-              "POST",
-            ),
+          return created(
             "/youtube/v3/commentThreads",
+            input.context,
+            {
+              snippet: {
+                channelId: nonEmpty(input.channelId?.trim()) ?? options.auth.channelId,
+                videoId: input.videoId,
+                topLevelComment: { snippet: { textOriginal: input.text } },
+              },
+            },
+            { part: "snippet" },
+            "POST",
           );
         }
 
@@ -4960,50 +4844,46 @@ export function youtube(
         if (filter.kind === "video" && !filter.videoId.trim())
           throw invalidInput(operation, "videoId is required.");
 
-        return object(
-          await request("/youtube/v3/commentThreads", input.context, undefined, {
-            part: input.includeReplies ? "snippet,replies" : "snippet",
-            ...(filter.kind === "video"
-              ? { videoId: filter.videoId }
-              : {
-                  allThreadsRelatedToChannelId:
-                    nonEmpty(filter.channelId?.trim()) ?? options.auth.channelId,
-                }),
-            ...definedFields({
-              searchTerms: nonEmpty(input.searchTerms),
-              order: optionalEnum(input.order, ["time", "relevance"], "order", operation),
-              textFormat: optionalEnum(
-                input.textFormat,
-                ["html", "plainText"],
-                "textFormat",
-                operation,
-              ),
-              moderationStatus: optionalEnum(
-                input.moderationStatus,
-                ["published", "heldForReview", "likelySpam"],
-                "moderationStatus",
-                operation,
-              ),
-              pageToken: nonEmpty(input.pageToken),
-              maxResults: pageSize(input.maxResults, 1, 100, operation),
-            }),
+        return read("/youtube/v3/commentThreads", input.context, {
+          part: input.includeReplies ? "snippet,replies" : "snippet",
+          ...(filter.kind === "video"
+            ? { videoId: filter.videoId }
+            : {
+                allThreadsRelatedToChannelId:
+                  nonEmpty(filter.channelId?.trim()) ?? options.auth.channelId,
+              }),
+          ...definedFields({
+            searchTerms: nonEmpty(input.searchTerms),
+            order: optionalEnum(input.order, ["time", "relevance"], "order", operation),
+            textFormat: optionalEnum(
+              input.textFormat,
+              ["html", "plainText"],
+              "textFormat",
+              operation,
+            ),
+            moderationStatus: optionalEnum(
+              input.moderationStatus,
+              ["published", "heldForReview", "likelySpam"],
+              "moderationStatus",
+              operation,
+            ),
+            pageToken: nonEmpty(input.pageToken),
+            maxResults: pageSize(input.maxResults, 1, 100, operation),
           }),
-        );
+        });
       },
       async comments({ commentIds, textFormat, context }) {
         nativeAuthorize(context);
 
         const operation = "comments.list";
 
-        return object(
-          await request("/youtube/v3/comments", context, undefined, {
-            part: "snippet",
-            id: idList(commentIds, 50, operation),
-            ...definedFields({
-              textFormat: optionalEnum(textFormat, ["html", "plainText"], "textFormat", operation),
-            }),
+        return read("/youtube/v3/comments", context, {
+          part: "snippet",
+          id: idList(commentIds, 50, operation),
+          ...definedFields({
+            textFormat: optionalEnum(textFormat, ["html", "plainText"], "textFormat", operation),
           }),
-        );
+        });
       },
       async videoTrainability({ videoId, context }) {
         nativeAuthorize(context);
@@ -5012,9 +4892,7 @@ export function youtube(
 
         if (!id) throw invalidInput("videoTrainability.get", "videoId is required.");
 
-        const raw = object(
-          await request("/youtube/v3/videoTrainability", context, undefined, { id }),
-        );
+        const raw = await read("/youtube/v3/videoTrainability", context, { id });
 
         return {
           videoId: string(raw["videoId"]),
@@ -5050,17 +4928,15 @@ export function youtube(
 
         if (!parentId.trim()) throw invalidInput(operation, "parentId is required.");
 
-        return object(
-          await request("/youtube/v3/comments", context, undefined, {
-            part: "snippet",
-            parentId,
-            ...definedFields({
-              textFormat: optionalEnum(textFormat, ["html", "plainText"], "textFormat", operation),
-              pageToken: nonEmpty(pageToken),
-              maxResults: pageSize(maxResults, 1, 100, operation),
-            }),
+        return read("/youtube/v3/comments", context, {
+          part: "snippet",
+          parentId,
+          ...definedFields({
+            textFormat: optionalEnum(textFormat, ["html", "plainText"], "textFormat", operation),
+            pageToken: nonEmpty(pageToken),
+            maxResults: pageSize(maxResults, 1, 100, operation),
           }),
-        );
+        });
       },
       async activities({
         channelId,
@@ -5079,18 +4955,16 @@ export function youtube(
             "Activities may only be read for the configured channel.",
           );
 
-        return object(
-          await request("/youtube/v3/activities", context, undefined, {
-            part: "snippet,contentDetails",
-            channelId: options.auth.channelId,
-            ...definedFields({
-              pageToken: nonEmpty(pageToken),
-              maxResults: maxResults ? String(maxResults) : undefined,
-              publishedAfter: nonEmpty(publishedAfter),
-              publishedBefore: nonEmpty(publishedBefore),
-            }),
+        return read("/youtube/v3/activities", context, {
+          part: "snippet,contentDetails",
+          channelId: options.auth.channelId,
+          ...definedFields({
+            pageToken: nonEmpty(pageToken),
+            maxResults: maxResults ? String(maxResults) : undefined,
+            publishedAfter: nonEmpty(publishedAfter),
+            publishedBefore: nonEmpty(publishedBefore),
           }),
-        );
+        });
       },
     },
   });
