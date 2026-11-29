@@ -1150,6 +1150,17 @@ function uploadExtras(config: JsonObject): UploadExtrasResult {
   };
 }
 
+/** An available capability with its required OAuth scopes, named without the auth URL prefix. */
+function available(operation: string, scopes: readonly string[], notes?: string) {
+  return {
+    operation,
+    platform: "youtube",
+    availability: "available" as const,
+    requiredScopes: scopes.map((scope) => `https://www.googleapis.com/auth/${scope}`),
+    ...definedFields({ notes }),
+  };
+}
+
 /** Default cap on bytes buffered by a native download. */
 const DEFAULT_DOWNLOAD_MAX_BYTES = 1024 ** 3;
 
@@ -1838,27 +1849,17 @@ export function youtube(
           notes:
             "Since 2026-11-02 YouTube no longer forces uploads from unverified API projects to private; channel settings can still default an upload to private. Upload completion and video processing are separate.",
         },
-        {
-          operation: "posts.schedule",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.upload"],
-          notes: "Scheduled videos are uploaded private with a future ISO publishAt timestamp.",
-        },
-        {
-          operation: "posts.cancelScheduled",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Clears status.publishAt with videos.update and keeps the video private. The video is not deleted. Costs 51 quota units (videos.list + videos.update).",
-        },
-        {
-          operation: "posts.removeFromPlatform",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
+        available(
+          "posts.schedule",
+          ["youtube.upload"],
+          "Scheduled videos are uploaded private with a future ISO publishAt timestamp.",
+        ),
+        available(
+          "posts.cancelScheduled",
+          ["youtube"],
+          "Clears status.publishAt with videos.update and keeps the video private. The video is not deleted. Costs 51 quota units (videos.list + videos.update).",
+        ),
+        available("posts.removeFromPlatform", ["youtube"]),
         {
           operation: "notifications.read",
           platform: "youtube",
@@ -1866,233 +1867,107 @@ export function youtube(
           notes:
             "The YouTube Data API has no notifications resource. activities.list reports actions a channel took, not notifications it received.",
         },
-        {
-          operation: "playlists.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-        },
-        {
-          operation: "playlists.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
-        {
-          operation: "thumbnails.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
-        {
-          operation: "videos.update",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
-        {
-          operation: "posts.update",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
-        {
-          operation: "profile.update",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Native access: updateProfile. Writes brandingSettings.channel or localizations through channels.update. Each call reads the channel (1 quota unit) and then writes it (50 units).",
-        },
-        {
-          operation: "videos.delete",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
-        {
-          operation: "posts.delete",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
-        {
-          operation: "videos.rate",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-        },
-        {
-          operation: "captions.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-        },
-        {
-          operation: "captions.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-        },
-        {
-          operation: "subscriptions.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-        },
-        {
-          operation: "subscriptions.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-        },
+        available("playlists.read", ["youtube.readonly"]),
+        available("playlists.write", ["youtube"]),
+        available("thumbnails.write", ["youtube"]),
+        available("videos.update", ["youtube"]),
+        available("posts.update", ["youtube"]),
+        available(
+          "profile.update",
+          ["youtube"],
+          "Native access: updateProfile. Writes brandingSettings.channel or localizations through channels.update. Each call reads the channel (1 quota unit) and then writes it (50 units).",
+        ),
+        available("videos.delete", ["youtube"]),
+        available("posts.delete", ["youtube"]),
+        available("videos.rate", ["youtube.force-ssl"]),
+        available("captions.read", ["youtube.force-ssl"]),
+        available("captions.write", ["youtube.force-ssl"]),
+        available("subscriptions.read", ["youtube.readonly"]),
+        available("subscriptions.write", ["youtube"]),
         { operation: "search.keyword", platform: "youtube", availability: "available" },
-        {
-          operation: "search.posts",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes:
-            "Uses search.list with type=video. Each page request costs 1 unit in a separate search quota bucket with a default limit of 100 calls per day.",
-        },
-        {
-          operation: "comments.moderate",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-        },
-        {
-          operation: "comments.delete",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-          notes:
-            "comments.delete costs 50 quota units. Delete a thread through its top-level comment ID. Google does not document which comments a channel may delete; insufficient permissions return 403 forbidden.",
-        },
-        {
-          operation: "analytics.youtube.read",
-          platform: "youtube",
-          availability: "available",
-          // reports.query: https://developers.google.com/youtube/analytics/reference/reports/query
-          // and the June 18, 2018 revision history entry (checked 2026-11-10).
-          requiredScopes: [
-            "https://www.googleapis.com/auth/yt-analytics.readonly",
-            "https://www.googleapis.com/auth/youtube.readonly",
-          ],
-          notes:
-            "Native analytics calls reports.query, which Google says requires access to youtube.readonly in addition to an Analytics scope. Monetary metrics need yt-analytics-monetary.readonly.",
-        },
-        {
-          operation: "live.chat.messages",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Native access to liveChatMessages list, insert, delete, and closePoll (liveChatMessages.transition, 20 units). The YouTube authorization determines whether the caller may act on the selected chat; the adapter validates the supplied chat ID and body but cannot independently verify chat ownership.",
-        },
-        {
-          operation: "live.chat.stream",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes:
-            "Native liveChatStream: liveChatMessages.streamList over HTTP (GET /youtube/v3/liveChat/messages/stream, 5 units). Parses Google's streamed JSON-array framing; offline contract-tested only. Never reconnects; resume with nextPageToken.",
-        },
-        {
-          operation: "live.chat.moderators",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Native access to liveChatModerators list, insert, and delete. The YouTube authorization determines whether the caller may moderate the selected chat; the adapter validates the supplied chat ID and body but cannot independently verify chat ownership.",
-        },
-        {
-          operation: "live.chat.bans",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Native access to liveChatBans insert and delete. YouTube does not expose a liveChatBans list or read method, so provider authorization is the ownership boundary for ban deletion. Ban bodies must follow the YouTube liveChatBan resource shape.",
-        },
-        {
-          operation: "channel.sections.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-        },
-        {
-          operation: "channel.sections.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Channel sections are limited to ten shelves and updates replace the mutable parts supplied in the request.",
-        },
-        {
-          operation: "channel.activity.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes:
-            "Reads activities.list. Channel bulletins and activities.insert are deprecated and are not exposed.",
-        },
-        {
-          operation: "analytics.report.read",
-          platform: "youtube",
-          availability: "available",
-          // reports.query: https://developers.google.com/youtube/analytics/reference/reports/query
-          // and the June 18, 2018 revision history entry (checked 2026-11-10).
-          requiredScopes: [
-            "https://www.googleapis.com/auth/yt-analytics.readonly",
-            "https://www.googleapis.com/auth/youtube.readonly",
-          ],
-          notes:
-            "Reports require an explicit bounded date range and provider-supported metrics. Google requires reports.query requests to have access to youtube.readonly as well as yt-analytics.readonly.",
-        },
-        {
-          operation: "analytics.groups",
-          platform: "youtube",
-          availability: "available",
-          // groupItems.list: https://developers.google.com/youtube/analytics/reference/groupItems/list
-          // (checked 2026-11-10). The other groups and groupItems methods accept yt-analytics.readonly.
-          requiredScopes: [
-            "https://www.googleapis.com/auth/yt-analytics.readonly",
-            "https://www.googleapis.com/auth/youtube.readonly",
-          ],
-          notes:
-            "Native analyticsGroups and analyticsGroupItems on the YouTube Analytics API (/v2/groups, /v2/groupItems). Filter reports with filters=group==ID. Google requires groupItems.list to have youtube.readonly together with yt-analytics.readonly, or the read-write youtube scope.",
-        },
-        {
-          operation: "analytics.reporting.bulk",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/yt-analytics.readonly"],
-          notes:
-            "Native reportTypes, reportingJobs, reports, and downloadReport on the YouTube Reporting API (youtubereporting.googleapis.com). Downloads are bounded by the caller's budget and only follow Reporting API media URLs.",
-        },
-        {
-          operation: "channel.banner.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.upload"],
-          notes:
-            "Native uploadChannelBanner (channelBanners.insert, 50 units, 16:9, at most 6 MiB). Apply the returned url with updateProfile brandingSettings.image.bannerExternalUrl, which needs the youtube scope.",
-        },
-        {
-          operation: "channel.watermark.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes: "Native watermarks set (at most 10 MiB) and unset, 50 units each.",
-        },
-        {
-          operation: "playlists.images.write",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Native playlistImages list, insert, update, and delete: a square playlist thumbnail of at most 50 MB.",
-        },
+        available(
+          "search.posts",
+          ["youtube.readonly"],
+          "Uses search.list with type=video. Each page request costs 1 unit in a separate search quota bucket with a default limit of 100 calls per day.",
+        ),
+        available("comments.moderate", ["youtube.force-ssl"]),
+        available(
+          "comments.delete",
+          ["youtube.force-ssl"],
+          "comments.delete costs 50 quota units. Delete a thread through its top-level comment ID. Google does not document which comments a channel may delete; insufficient permissions return 403 forbidden.",
+        ),
+        // reports.query: https://developers.google.com/youtube/analytics/reference/reports/query
+        // and the June 18, 2018 revision history entry (checked 2026-11-10).
+        available(
+          "analytics.youtube.read",
+          ["yt-analytics.readonly", "youtube.readonly"],
+          "Native analytics calls reports.query, which Google says requires access to youtube.readonly in addition to an Analytics scope. Monetary metrics need yt-analytics-monetary.readonly.",
+        ),
+        available(
+          "live.chat.messages",
+          ["youtube"],
+          "Native access to liveChatMessages list, insert, delete, and closePoll (liveChatMessages.transition, 20 units). The YouTube authorization determines whether the caller may act on the selected chat; the adapter validates the supplied chat ID and body but cannot independently verify chat ownership.",
+        ),
+        available(
+          "live.chat.stream",
+          ["youtube.readonly"],
+          "Native liveChatStream: liveChatMessages.streamList over HTTP (GET /youtube/v3/liveChat/messages/stream, 5 units). Parses Google's streamed JSON-array framing; offline contract-tested only. Never reconnects; resume with nextPageToken.",
+        ),
+        available(
+          "live.chat.moderators",
+          ["youtube"],
+          "Native access to liveChatModerators list, insert, and delete. The YouTube authorization determines whether the caller may moderate the selected chat; the adapter validates the supplied chat ID and body but cannot independently verify chat ownership.",
+        ),
+        available(
+          "live.chat.bans",
+          ["youtube"],
+          "Native access to liveChatBans insert and delete. YouTube does not expose a liveChatBans list or read method, so provider authorization is the ownership boundary for ban deletion. Ban bodies must follow the YouTube liveChatBan resource shape.",
+        ),
+        available("channel.sections.read", ["youtube.readonly"]),
+        available(
+          "channel.sections.write",
+          ["youtube"],
+          "Channel sections are limited to ten shelves and updates replace the mutable parts supplied in the request.",
+        ),
+        available(
+          "channel.activity.read",
+          ["youtube.readonly"],
+          "Reads activities.list. Channel bulletins and activities.insert are deprecated and are not exposed.",
+        ),
+        // reports.query: https://developers.google.com/youtube/analytics/reference/reports/query
+        // and the June 18, 2018 revision history entry (checked 2026-11-10).
+        available(
+          "analytics.report.read",
+          ["yt-analytics.readonly", "youtube.readonly"],
+          "Reports require an explicit bounded date range and provider-supported metrics. Google requires reports.query requests to have access to youtube.readonly as well as yt-analytics.readonly.",
+        ),
+        // groupItems.list: https://developers.google.com/youtube/analytics/reference/groupItems/list
+        // (checked 2026-11-10). The other groups and groupItems methods accept yt-analytics.readonly.
+        available(
+          "analytics.groups",
+          ["yt-analytics.readonly", "youtube.readonly"],
+          "Native analyticsGroups and analyticsGroupItems on the YouTube Analytics API (/v2/groups, /v2/groupItems). Filter reports with filters=group==ID. Google requires groupItems.list to have youtube.readonly together with yt-analytics.readonly, or the read-write youtube scope.",
+        ),
+        available(
+          "analytics.reporting.bulk",
+          ["yt-analytics.readonly"],
+          "Native reportTypes, reportingJobs, reports, and downloadReport on the YouTube Reporting API (youtubereporting.googleapis.com). Downloads are bounded by the caller's budget and only follow Reporting API media URLs.",
+        ),
+        available(
+          "channel.banner.write",
+          ["youtube.upload"],
+          "Native uploadChannelBanner (channelBanners.insert, 50 units, 16:9, at most 6 MiB). Apply the returned url with updateProfile brandingSettings.image.bannerExternalUrl, which needs the youtube scope.",
+        ),
+        available(
+          "channel.watermark.write",
+          ["youtube"],
+          "Native watermarks set (at most 10 MiB) and unset, 50 units each.",
+        ),
+        available(
+          "playlists.images.write",
+          ["youtube"],
+          "Native playlistImages list, insert, update, and delete: a square playlist thumbnail of at most 50 MB.",
+        ),
         {
           operation: "members.read",
           platform: "youtube",
@@ -2101,75 +1976,51 @@ export function youtube(
           notes:
             "Native members and membershipsLevels. Only creators granted access through a Google or YouTube representative may call them, for their own memberships-enabled channel.",
         },
-        {
-          operation: "videos.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes:
-            "Native videos (videos.list by ID, chart=mostPopular, or myRating) and batchGetStats (videos.batchGetStats, its own 10,000-unit daily bucket). Reads any public video, not only the configured channel's.",
-        },
-        {
-          operation: "channels.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes: "Native channels: channels.list by ID, forHandle, or forUsername.",
-        },
-        {
-          operation: "reference.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes: "Native videoCategories and i18n (i18nLanguages.list, i18nRegions.list).",
-        },
-        {
-          operation: "comments.create",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-          notes:
-            "Native commentThreads: insert posts a top-level comment (50 units); list exposes searchTerms, order, textFormat, and moderationStatus including likelySpam.",
-        },
-        {
-          operation: "comments.replies.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes: "Native commentReplies: comments.list with parentId.",
-        },
-        {
-          operation: "moderation.report",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.force-ssl"],
-          notes:
-            "Native reportAbuse (videos.reportAbuse, 50 units) with reason IDs from videoAbuseReportReasons. Native abuseReports calls the beta abuseReports.insert from the discovery document, which has no reference page.",
-        },
-        {
-          operation: "live.broadcasts",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "The channel must have live streaming enabled in YouTube Studio. Native liveBroadcasts lists (by id, mine, or broadcastStatus, with broadcastType and paging), inserts, updates, deletes, binds, inserts ad cuepoints, and transitions broadcasts.",
-        },
-        {
-          operation: "live.streams",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube"],
-          notes:
-            "Native liveStreams list, insert, update, and delete. cdn.ingestionInfo contains the secret stream name.",
-        },
-        {
-          operation: "live.superChat.read",
-          platform: "youtube",
-          availability: "available",
-          requiredScopes: ["https://www.googleapis.com/auth/youtube.readonly"],
-          notes:
-            "Native superChatEvents: purchases from the channel's live streams in the last 30 days.",
-        },
+        available(
+          "videos.read",
+          ["youtube.readonly"],
+          "Native videos (videos.list by ID, chart=mostPopular, or myRating) and batchGetStats (videos.batchGetStats, its own 10,000-unit daily bucket). Reads any public video, not only the configured channel's.",
+        ),
+        available(
+          "channels.read",
+          ["youtube.readonly"],
+          "Native channels: channels.list by ID, forHandle, or forUsername.",
+        ),
+        available(
+          "reference.read",
+          ["youtube.readonly"],
+          "Native videoCategories and i18n (i18nLanguages.list, i18nRegions.list).",
+        ),
+        available(
+          "comments.create",
+          ["youtube.force-ssl"],
+          "Native commentThreads: insert posts a top-level comment (50 units); list exposes searchTerms, order, textFormat, and moderationStatus including likelySpam.",
+        ),
+        available(
+          "comments.replies.read",
+          ["youtube.readonly"],
+          "Native commentReplies: comments.list with parentId.",
+        ),
+        available(
+          "moderation.report",
+          ["youtube.force-ssl"],
+          "Native reportAbuse (videos.reportAbuse, 50 units) with reason IDs from videoAbuseReportReasons. Native abuseReports calls the beta abuseReports.insert from the discovery document, which has no reference page.",
+        ),
+        available(
+          "live.broadcasts",
+          ["youtube"],
+          "The channel must have live streaming enabled in YouTube Studio. Native liveBroadcasts lists (by id, mine, or broadcastStatus, with broadcastType and paging), inserts, updates, deletes, binds, inserts ad cuepoints, and transitions broadcasts.",
+        ),
+        available(
+          "live.streams",
+          ["youtube"],
+          "Native liveStreams list, insert, update, and delete. cdn.ingestionInfo contains the secret stream name.",
+        ),
+        available(
+          "live.superChat.read",
+          ["youtube.readonly"],
+          "Native superChatEvents: purchases from the channel's live streams in the last 30 days.",
+        ),
       ],
     },
     webhooks: directWebhooks(
