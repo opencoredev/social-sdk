@@ -5,6 +5,7 @@ import {
   isString,
   type JsonField,
 } from "../transport/validation.js";
+import { definedFields } from "./fields.js";
 import type {
   ConnectedAccountRef,
   JsonObject,
@@ -127,32 +128,22 @@ export class SocialError extends Error {
   }
 
   toJSON(): SerializedSocialError {
-    const serialized: SerializedSocialError = {
+    return {
       name: "SocialError",
       code: this.code,
       operation: this.operation,
       message: this.message,
       retryDisposition: this.retryDisposition,
+      ...definedFields({
+        backend: this.backend,
+        account: this.account,
+        issues: this.issues,
+        correlationId: this.correlationId,
+        upstreamStatus: this.upstreamStatus,
+        upstreamCode: this.upstreamCode,
+        details: this.details,
+      }),
     };
-
-    if (this.backend !== undefined) Object.assign(serialized, { backend: this.backend });
-
-    if (this.account !== undefined) Object.assign(serialized, { account: this.account });
-
-    if (this.issues !== undefined) Object.assign(serialized, { issues: this.issues });
-
-    if (this.correlationId !== undefined)
-      Object.assign(serialized, { correlationId: this.correlationId });
-
-    if (this.upstreamStatus !== undefined)
-      Object.assign(serialized, { upstreamStatus: this.upstreamStatus });
-
-    if (this.upstreamCode !== undefined)
-      Object.assign(serialized, { upstreamCode: this.upstreamCode });
-
-    if (this.details !== undefined) Object.assign(serialized, { details: this.details });
-
-    return serialized;
   }
 }
 
