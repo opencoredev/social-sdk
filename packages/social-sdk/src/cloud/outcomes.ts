@@ -45,10 +45,9 @@ function statusToken(value: JsonField): string {
 
 /** A published post's public link: an absolute HTTPS URL without credentials, else dropped. */
 export function publicPostUrl(value: JsonField): string | undefined {
-  if (!isString(value) || !URL.canParse(value)) return undefined;
-  const url = new URL(value);
+  const url = isString(value) ? URL.parse(value) : null;
 
-  return url.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
 }
 
 /**
