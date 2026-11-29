@@ -150,9 +150,7 @@ export function zernioOutcome(value: JsonValue, context: OutcomeContext): Delive
         message:
           "Zernio reports that this destination failed. Inspect account permissions and sanitized provider diagnostics.",
         retryDisposition:
-          entry["errorCategory"] === "auth_expired"
-            ? { kind: "after-reconnect" }
-            : { kind: "never" },
+          category === "auth_expired" ? { kind: "after-reconnect" } : { kind: "never" },
       };
     }
 
