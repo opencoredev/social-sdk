@@ -31,6 +31,7 @@ import type {
   PreparedPublishTarget,
   ScheduleCancellation,
   ScheduledJobRef,
+  KnownPlatform,
 } from "../core/types.js";
 import { definedFields } from "../core/fields.js";
 import { createHttp, HttpError, type HttpOptions } from "../transport/http.js";
@@ -59,12 +60,27 @@ import {
   managedPreparation,
   optionsObject,
   mappedPlatform,
-  providerPlatforms,
+  corePlatforms,
   publishFormats,
   subredditName,
+  requirePinterestBoard,
+  tiktokChoiceKeys,
   type ManagedOptions,
+  type ManagedPublishRules,
   type PublishFormats,
 } from "./common.js";
+
+/** Platforms Postiz documents for publishing. */
+const postizPlatforms: readonly KnownPlatform[] = [
+  ...corePlatforms,
+  "pinterest",
+  "reddit",
+  "mastodon",
+  "telegram",
+  "discord",
+  "google-business",
+  "twitch",
+];
 
 export interface PostizOptions extends ManagedOptions {
   /**
@@ -1555,6 +1571,25 @@ async function bytes(item: MediaAttachment, limit: number, signal?: AbortSignal)
  * Postiz managed backend, for Postiz Cloud or a self-hosted instance. Posts publish
  * immediately or at `schedule.at`. Media is uploaded to Postiz and referenced by ID and path.
  */
+/** Postiz needs the numeric Pinterest board ID and a Reddit post title. */
+const postizRules: ManagedPublishRules = {
+  platforms: postizPlatforms,
+  optionKeys: { pinterest: ["title"], x: ["replySettings"], tiktok: tiktokChoiceKeys },
+  requiredText: (code, value) => {
+    if (code === "pinterest.board")
+      return (
+        requirePinterestBoard(value) ??
+        (value === undefined || /^\d+$/.test(value)
+          ? undefined
+          : "Postiz needs the numeric Pinterest board ID, not the board name.")
+      );
+
+    return code === "reddit.title" && (value?.length ?? 0) < 2
+      ? "Postiz requires a Reddit post title of at least two characters."
+      : undefined;
+  },
+};
+
 export function postiz(options: PostizOptions) {
   const apiBase = baseUrl(options.baseUrl);
 
@@ -1927,6 +1962,7 @@ export function postiz(options: PostizOptions) {
 
   const manifest = capabilityManifest(
     "postiz",
+    postizPlatforms,
     "Public API v1, source 374fb20 read 2026-09-25",
     [
       "accounts.read",
@@ -2070,7 +2106,7 @@ export function postiz(options: PostizOptions) {
         const link = mappedLink(target);
 
         const issues: PreparationIssue[] = [
-          ...managedPreparation(shared, "postiz").filter(
+          ...managedPreparation(shared, postizRules).filter(
             (issue) =>
               // A mapped link is the post's content, so it needs no text or media.
               (link === undefined ||
@@ -2078,7 +2114,7 @@ export function postiz(options: PostizOptions) {
               // Postiz-only channels are declared by this adapter, not the shared platform list.
               (channel === undefined || issue.code !== "platform.unsupported"),
           ),
-          ...managedOptionIssues(shared, "postiz"),
+          ...managedOptionIssues(shared, postizRules),
           ...postizPlan(target, config).issues,
         ];
 
@@ -2450,7 +2486,7 @@ export function postiz(options: PostizOptions) {
         context: AdapterOperationContext,
       ) {
         const slug =
-          providerPlatforms.postiz.find((value) => value === ref.platform) ??
+          postizPlatforms.find((value) => value === ref.platform) ??
           (postizChannels.has(ref.platform) ? ref.platform : undefined);
 
         if (!slug) return reject("posts.status", "This platform is outside Postiz coverage.");

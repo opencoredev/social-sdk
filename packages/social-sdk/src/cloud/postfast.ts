@@ -31,6 +31,7 @@ import type {
   PublishContent,
   ScheduleCancellation,
   ScheduledJobRef,
+  KnownPlatform,
 } from "../core/types.js";
 import { definedFields } from "../core/fields.js";
 import { HttpError } from "../transport/http.js";
@@ -61,8 +62,11 @@ import {
   publicFields,
   linkedinDocumentFormats,
   mappedPlatform,
-  providerPlatforms,
+  corePlatforms,
+  requirePinterestBoard,
+  tiktokChoiceKeys,
   type ManagedOptions,
+  type ManagedPublishRules,
 } from "./common.js";
 import {
   assignDefined,
@@ -71,6 +75,14 @@ import {
   topicTag,
   type OptionReader,
 } from "./option-checks.js";
+
+/** Platforms PostFast documents for publishing. */
+const postfastPlatforms: readonly KnownPlatform[] = [
+  ...corePlatforms,
+  "pinterest",
+  "telegram",
+  "google-business",
+];
 
 export interface PostFastConnectLinkOptions {
   /** PostFast platform values such as `X` or `INSTAGRAM`. Omit to offer every platform. */
@@ -127,9 +139,10 @@ export type PostFastSubmission =
 
 /** Option keys PostFast maps beyond the shared managed set (postfa.st/docs.md, 2026-11-04). */
 const postfastOptionKeys: Partial<Record<Platform, readonly string[]>> = {
-  x: ["repostUrl", "firstComment"],
+  x: ["replySettings", "repostUrl", "firstComment"],
   threads: ["topicTag", "firstComment"],
   youtube: [
+    "isShort",
     "tags",
     "playlistId",
     "containsSyntheticMedia",
@@ -137,7 +150,14 @@ const postfastOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "language",
     "captionKey",
   ],
-  tiktok: ["title", "autoAddMusic", "musicSoundId", "coverTimestampMs", "firstComment"],
+  tiktok: [
+    ...tiktokChoiceKeys,
+    "title",
+    "autoAddMusic",
+    "musicSoundId",
+    "coverTimestampMs",
+    "firstComment",
+  ],
   instagram: [
     "placement",
     "collaborators",
@@ -160,6 +180,7 @@ const postfastOptionKeys: Partial<Record<Platform, readonly string[]>> = {
   ],
   linkedin: ["documentTitle"],
   "google-business": [
+    "locationId",
     "topicType",
     "callToActionType",
     "callToActionUrl",
@@ -170,6 +191,18 @@ const postfastOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "offerRedeemUrl",
     "offerTerms",
   ],
+};
+
+/** PostFast needs the Pinterest board and the Google Business Profile location to publish. */
+const postfastRules: ManagedPublishRules = {
+  platforms: postfastPlatforms,
+  optionKeys: postfastOptionKeys,
+  requiredText: (code, value) =>
+    code === "pinterest.board"
+      ? requirePinterestBoard(value)
+      : code === "google_business.location" && value === undefined
+        ? "PostFast needs the Google Business Profile location ID."
+        : undefined,
 };
 
 interface PostFastCard {
@@ -849,10 +882,10 @@ export function postfast(options: ManagedOptions) {
       target.account.platform === "x" && optionsObject(target)["repostUrl"] !== undefined;
 
     const issues: PreparationIssue[] = [
-      ...managedPreparation(target, "postfast").filter(
+      ...managedPreparation(target, postfastRules).filter(
         (issue) => !repost || issue.code !== "content.empty",
       ),
-      ...managedOptionIssues(target, "postfast", postfastOptionKeys),
+      ...managedOptionIssues(target, postfastRules),
       ...data.issues,
     ];
 
@@ -1159,6 +1192,7 @@ export function postfast(options: ManagedOptions) {
     capabilities: withPostFastRawRequest(
       capabilityManifest(
         "postfast",
+        postfastPlatforms,
         "REST API, docs fetched 2026-09-24",
         [
           "accounts.read",
@@ -1339,7 +1373,7 @@ export function postfast(options: ManagedOptions) {
         ref: { deliveryId: string; accountId: string; platform: string; backend: string },
         context: AdapterOperationContext,
       ) {
-        const slug = providerPlatforms.postfast.find((value) => value === ref.platform);
+        const slug = postfastPlatforms.find((value) => value === ref.platform);
 
         if (!slug) return reject("posts.status", "This platform is outside PostFast coverage.");
 

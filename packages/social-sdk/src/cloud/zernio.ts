@@ -4,7 +4,7 @@ import {
   normalizeMessage,
   normalizeConversation,
 } from "../core/projections.js";
-import { managedLifecycle, zernioRemovablePlatforms } from "./lifecycle.js";
+import { zernioLifecycle, zernioRemovablePlatforms } from "./lifecycle.js";
 import { managedMedia } from "./media.js";
 
 export {
@@ -57,11 +57,13 @@ import {
   normalizePlatform,
   optionsObject,
   platform,
-  providerPlatforms,
   publicFields,
   subredditName,
   zernioPlatform as wirePlatform,
+  zernioPlatforms,
+  tiktokChoiceKeys,
   type ManagedOptions,
+  type ManagedPublishRules,
 } from "./common.js";
 import { zernioOutcome } from "./outcomes.js";
 import {
@@ -121,6 +123,7 @@ function inboxFields(value: JsonValue, fields: readonly string[]): JsonObject {
 /** Option keys Zernio maps beyond the shared managed set (docs.zernio.com/platforms, 2026-11-04). */
 const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
   x: [
+    "replySettings",
     "quotePostId",
     "poll",
     "paidPartnership",
@@ -141,8 +144,10 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "firstComment",
     "notifySubscribers",
   ],
-  pinterest: ["boardSectionId", "coverImageUrl", "coverImageKeyFrameTime"],
+  pinterest: ["title", "boardSectionId", "coverImageUrl", "coverImageKeyFrameTime"],
   reddit: [
+    "flairId",
+    "nsfw",
     "flairText",
     "spoiler",
     "sendReplies",
@@ -164,6 +169,7 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "webhookAvatarUrl",
   ],
   "google-business": [
+    "locationId",
     "topicType",
     "languageCode",
     "callToActionType",
@@ -175,7 +181,17 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "offerRedeemUrl",
     "offerTerms",
   ],
-  tiktok: ["musicSoundId", "coverTimestampMs", "coverImageUrl"],
+  tiktok: [
+    ...tiktokChoiceKeys,
+    "photoCoverIndex",
+    "title",
+    "description",
+    "mediaType",
+    "autoAddMusic",
+    "musicSoundId",
+    "coverTimestampMs",
+    "coverImageUrl",
+  ],
   instagram: [
     "placement",
     "collaborators",
@@ -214,7 +230,7 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
 
 /** Every Zernio platform also takes per-attachment `mediaOptions` and `recycling`. */
 const zernioKeysWithCommon: Partial<Record<Platform, readonly string[]>> = Object.fromEntries(
-  providerPlatforms.zernio.map((name) => [
+  zernioPlatforms.map((name) => [
     name,
     [...(zernioOptionKeys[name] ?? []), "mediaOptions", "recycling"],
   ]),
@@ -1542,6 +1558,89 @@ function zernioWirePost(
   return { content, native };
 }
 
+/**
+ * Zernio publishes a reply to an existing post only on X, through
+ * `platformSpecificData.replyToTweetId` (docs.zernio.com/twitter-engagement/search-tweets,
+ * checked 2026-10-24).
+ */
+const zernioRules: ManagedPublishRules = {
+  platforms: zernioPlatforms,
+  optionKeys: zernioKeysWithCommon,
+  replyAudiences: ["subscribers", "verified"],
+  replies: (target) => target.account.platform === "x",
+};
+
+/** Zernio's TikTok photo options: title, description, mediaType and autoAddMusic. */
+function tiktokPhotoIssues(target: PreparedPublishTarget, config: JsonObject): PreparationIssue[] {
+  const issues: PreparationIssue[] = [];
+
+  if (target.account.platform !== "tiktok") return issues;
+
+  const fail = (code: string, message: string) =>
+    issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
+
+  const media = target.content.media ?? [];
+
+  if (media.length === 1 && media[0]?.kind === "video") {
+    if (config["title"] !== undefined)
+      fail("tiktok.title", "Video captions use content.text; title is a photo-only option.");
+
+    if (config["description"] !== undefined)
+      fail("tiktok.description", "Description is a photo-only option.");
+
+    if (config["mediaType"] !== undefined)
+      fail("tiktok.media_type", "mediaType is a photo-only option.");
+
+    if (config["autoAddMusic"] !== undefined)
+      fail("tiktok.auto_add_music", "autoAddMusic is a photo-only option.");
+  } else if (media.length === 0) {
+    if (config["title"] !== undefined)
+      fail("tiktok.title", "Photo titles require at least one image.");
+
+    if (config["description"] !== undefined)
+      fail("tiktok.description", "Photo descriptions require at least one image.");
+
+    if (config["mediaType"] !== undefined)
+      fail("tiktok.media_type", "mediaType requires at least one image.");
+
+    if (config["autoAddMusic"] !== undefined)
+      fail("tiktok.auto_add_music", "autoAddMusic requires at least one image.");
+  } else {
+    const photoTitle = config["title"] ?? target.content.text;
+
+    if (
+      photoTitle !== undefined &&
+      (!isString(photoTitle) || photoTitle.length === 0 || photoTitle.length > 90)
+    )
+      fail("tiktok.title", "Photo titles are limited to 90 characters.");
+
+    const photoDescription = config["description"] ?? target.content.text;
+
+    if (
+      photoDescription !== undefined &&
+      (!isString(photoDescription) || photoDescription.length > 4000)
+    )
+      fail("tiktok.description", "Photo descriptions are limited to 4000 characters.");
+
+    if (config["mediaType"] !== undefined && config["mediaType"] !== "photo")
+      fail("tiktok.media_type", 'mediaType must be "photo" when set.');
+
+    if (config["autoAddMusic"] !== undefined && !isBoolean(config["autoAddMusic"]))
+      fail("tiktok.auto_add_music", "autoAddMusic must be a boolean.");
+
+    if (
+      config["autoAddMusic"] === true &&
+      (config["brandedContent"] === true || config["ownBrand"] === true)
+    )
+      fail(
+        "tiktok.auto_add_music",
+        "Branded and brand-organic photo posts cannot request automatic music.",
+      );
+  }
+
+  return issues;
+}
+
 /** Zernio's preparation checks for one target, shared by `posts.publish` and native submissions. */
 function zernioTargetIssues(target: PreparedPublishTarget): PreparationIssue[] {
   const config = optionsObject(target);
@@ -1550,10 +1649,11 @@ function zernioTargetIssues(target: PreparedPublishTarget): PreparationIssue[] {
   const reshare = target.account.platform === "linkedin" && config["reshare"] !== undefined;
 
   const issues = [
-    ...managedPreparation(target, "zernio").filter(
+    ...managedPreparation(target, zernioRules).filter(
       (issue) => !reshare || issue.code !== "content.empty",
     ),
-    ...managedOptionIssues(target, "zernio", zernioKeysWithCommon),
+    ...managedOptionIssues(target, zernioRules),
+    ...tiktokPhotoIssues(target, config),
     ...zernioTargetData(target).issues,
   ];
 
@@ -1781,6 +1881,7 @@ export function zernio(options: ManagedOptions) {
 
   const manifest = capabilityManifest(
     "zernio",
+    zernioPlatforms,
     "v1 / OpenAPI 1.25.1",
     zernioOperations,
     linkedinDocumentFormats,
@@ -1885,7 +1986,7 @@ export function zernio(options: ManagedOptions) {
       },
     },
     posts: {
-      ...managedLifecycle("zernio", request, now),
+      ...zernioLifecycle(request, now),
       async list(
         account: ConnectedAccountRef,
         input: { readonly cursor?: string; readonly limit?: number },
