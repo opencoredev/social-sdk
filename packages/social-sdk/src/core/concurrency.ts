@@ -12,7 +12,6 @@ type Work<T> = () => Promise<T>;
 
 interface Waiter {
   readonly resolve: () => void;
-  readonly reject: (reason: Error) => void;
   readonly signal: AbortSignal | undefined;
   readonly abort: () => void;
   settled: boolean;
@@ -39,7 +38,6 @@ export function createConcurrencyLimiter(options: ConcurrencyLimiterOptions) {
     await new Promise<void>((resolve, reject) => {
       const waiter: Waiter = {
         resolve,
-        reject,
         signal,
         abort: () => {
           if (waiter.settled) return;
