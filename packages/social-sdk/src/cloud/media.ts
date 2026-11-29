@@ -299,17 +299,15 @@ function mediaPipeline(
         mimeType: item.mimeType,
       };
 
-      await store.put(
-        uploaded
-          ? {
-              ...record,
-              expiresAt: new Date(
-                (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
-              ).toISOString(),
-              singleUse: spec.singleUse,
-            }
-          : record,
-      );
+      if (uploaded) {
+        const expiresAt = new Date(
+          (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
+        ).toISOString();
+
+        await store.put({ ...record, expiresAt, singleUse: spec.singleUse });
+      } else {
+        await store.put(record);
+      }
 
       return ref;
     },

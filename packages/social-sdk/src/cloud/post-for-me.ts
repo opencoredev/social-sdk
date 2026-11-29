@@ -25,7 +25,6 @@ import type {
   PreparedPublishTarget,
   PublishContent,
   TargetContentOverride,
-  KnownPlatform,
 } from "../core/types.js";
 import { definedFields } from "../core/fields.js";
 import {
@@ -64,7 +63,7 @@ import { postForMeOutcome } from "./outcomes.js";
 import { assignDefined, objectList, optionReader, xPoll } from "./option-checks.js";
 
 /** Platforms Post for Me documents for publishing. */
-const postForMePlatforms: readonly KnownPlatform[] = [...corePlatforms, "pinterest"];
+const postForMePlatforms: ManagedPublishRules["platforms"] = [...corePlatforms, "pinterest"];
 
 /** PlatformPostDto.media is an array of URLs. Return only public, unsigned HTTPS URLs. */
 /** A Post for Me configuration object without its `caption` override. */

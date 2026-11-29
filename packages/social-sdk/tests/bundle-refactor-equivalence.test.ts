@@ -1,19 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import {
+  SocialError,
   connectedAccountRef,
   createSocial,
+  defineAdapter,
   profileRef,
   type BackendPostRef,
   type CapabilityManifest,
+  type ConnectedAccountRef,
   type ConversationRef,
+  type MediaAttachment,
   type PlatformPostRef,
+  type PreparedPublishTarget,
   type RetryBudget,
   type ScheduledJobRef,
   type SocialAdapter,
 } from "../src/index.js";
 import { postForMe } from "../src/cloud/post-for-me.js";
-import { zernio } from "../src/cloud/zernio.js";
+import { MemoryManagedMediaStore, zernio } from "../src/cloud/zernio.js";
 
 // Behavior the bundle-size refactor must keep exactly as it was: when call context is built,
 // when work enters the backend limiter, when cursor scopes are read, and the declared types.
@@ -334,4 +341,328 @@ test("createSocial rejects an empty registry before reading concurrency", () => 
       }),
     { name: "SocialError", code: "invalid_config", message: "Configure at least one backend" },
   );
+});
+
+type Declaration = CapabilityManifest["capabilities"][number];
+
+function manifestOf(capabilities: readonly Declaration[]): CapabilityManifest {
+  return {
+    schemaVersion: 1,
+    backend: "reads",
+    apiRevision: "test",
+    runtime: ["node"],
+    capabilities,
+  };
+}
+
+test("posts.get looks for the canonical name, then any alias, reading each operation once per pass", async () => {
+  let reads = 0;
+
+  const declaration: Declaration = {
+    get operation() {
+      reads += 1;
+
+      return reads === 1 ? "unused" : "posts.get";
+    },
+    platform: "x",
+    availability: "available",
+  };
+
+  const social = createSocial({
+    backend: defineAdapter({
+      id: "reads",
+      capabilities: manifestOf([declaration]),
+      posts: {
+        prepareTarget: () => [],
+        publishTarget: async () => {
+          throw new Error("not used");
+        },
+        get: async () => ({ id: "post" }),
+      },
+    }),
+  });
+
+  assert.deepEqual(await social.posts.get(post), { id: "post" });
+});
+
+test("a SocialError thrown after dispatch has its code compared one read at a time", async () => {
+  const error = new SocialError({ code: "rate_limited", operation: "posts.publish", message: "x" });
+  let reads = 0;
+
+  Object.defineProperty(error, "code", {
+    get() {
+      reads += 1;
+
+      return reads === 1 ? "rate_limited" : "timeout";
+    },
+  });
+
+  const social = createSocial({
+    backend: defineAdapter({
+      id: "reads",
+      capabilities: manifestOf([
+        { operation: "posts.publish", platform: "*", availability: "available" },
+      ]),
+      posts: {
+        prepareTarget: () => [],
+        publishTarget: async () => {
+          throw error;
+        },
+      },
+    }),
+  });
+
+  const result = await social.posts.publish({ targets: [{ account }], content: { text: "hello" } });
+  const [outcome] = result.outcomes;
+
+  assert.equal(outcome?.state, "unknown");
+  assert.equal(outcome?.state === "unknown" ? outcome.reason : undefined, "ambiguous-submission");
+});
+
+test("SocialError.toJSON reads a defined backend twice", () => {
+  const error = new SocialError({ code: "timeout", operation: "x", message: "m", backend: "b" });
+  let reads = 0;
+
+  Object.defineProperty(error, "backend", {
+    get() {
+      reads += 1;
+
+      return "b";
+    },
+  });
+
+  assert.equal(error.toJSON().backend, "b");
+  assert.equal(reads, 2);
+});
+
+test("a wildcard schedule check loads the capabilities before reading the target platform", () => {
+  const events: string[] = [];
+
+  const target: ConnectedAccountRef = {
+    ...account,
+    get platform() {
+      events.push("platform");
+
+      return "x";
+    },
+  };
+
+  const declarations: readonly Declaration[] = [
+    { operation: "posts.publish", platform: "*", availability: "available" },
+    { operation: "posts.schedule", platform: "*", availability: "available" },
+  ];
+
+  const social = createSocial({
+    backend: defineAdapter({
+      id: "reads",
+      capabilities: {
+        ...manifestOf([]),
+        get capabilities() {
+          events.push("capabilities");
+
+          return declarations;
+        },
+      },
+      posts: {
+        prepareTarget: () => [],
+        publishTarget: async () => {
+          throw new Error("not used");
+        },
+      },
+    }),
+  });
+
+  events.length = 0;
+  social.posts.prepare({
+    targets: [{ account: target }],
+    content: { text: "hello" },
+    schedule: { at: scheduledAt },
+  });
+
+  assert.deepEqual(events, ["platform", "platform", "capabilities", "platform", "capabilities"]);
+});
+
+const tiktok = connectedAccountRef({ backend: "default", platform: "tiktok", accountId: "tt" });
+
+const tiktokChoices = {
+  privacy: "PUBLIC_TO_EVERYONE",
+  consentGiven: true,
+  disableComments: false,
+  disableDuet: false,
+  disableStitch: false,
+  brandedContent: false,
+  ownBrand: false,
+  aiGenerated: false,
+  draft: false,
+};
+
+const image: MediaAttachment = {
+  kind: "image",
+  mimeType: "image/jpeg",
+  source: { kind: "https-url", url: "https://media.example.test/a.jpg" },
+};
+
+test("Zernio checks a TikTok photo title on the options its shared checks read", () => {
+  let reads = 0;
+
+  const target: PreparedPublishTarget = {
+    targetIndex: 0,
+    targetKey: "0",
+    account: tiktok,
+    content: { text: "caption", media: [image, image] },
+    get options() {
+      reads += 1;
+
+      return { ...tiktokChoices, title: reads === 1 ? "short" : "x".repeat(91) };
+    },
+  };
+
+  const issues = zernio({ apiKey: "fixture" }).posts.prepareTarget(target);
+
+  assert.ok(
+    issues.some(
+      (issue) =>
+        issue.code === "tiktok.title" &&
+        issue.message === "Photo titles are limited to 90 characters.",
+    ),
+  );
+});
+
+test("Zernio TikTok preparation reads a single video's kind as often as before", () => {
+  let reads = 0;
+
+  const video: MediaAttachment = {
+    get kind(): MediaAttachment["kind"] {
+      reads += 1;
+
+      return "video";
+    },
+    mimeType: "video/mp4",
+    source: { kind: "https-url", url: "https://media.example.test/a.mp4" },
+  };
+
+  zernio({ apiKey: "fixture" }).posts.prepareTarget({
+    targetIndex: 0,
+    targetKey: "0",
+    account: tiktok,
+    content: { text: "caption", media: [video] },
+    options: tiktokChoices,
+  });
+
+  assert.equal(reads, 7);
+});
+
+test("managed media computes the expiry before reading the store's put", async () => {
+  const events: string[] = [];
+  const memory = new MemoryManagedMediaStore();
+
+  const social = createSocial({
+    backend: zernio({
+      apiKey: "fixture",
+      clock: () => {
+        events.push("clock");
+
+        return new Date("2026-01-01T00:00:00Z");
+      },
+      mediaStore: {
+        get: (mediaId) => memory.get(mediaId),
+        get put() {
+          events.push("put");
+
+          return (record: Parameters<MemoryManagedMediaStore["put"]>[0]) => memory.put(record);
+        },
+      },
+      fetch: async (url) =>
+        String(url).includes("r2.cloudflarestorage.com")
+          ? new Response(null, { status: 200 })
+          : Response.json({
+              uploadUrl: "https://bucket.r2.cloudflarestorage.com/upload",
+              publicUrl: "https://media.example.test/a.jpg",
+            }),
+    }),
+  });
+
+  await social.media.upload(
+    {
+      kind: "image",
+      mimeType: "image/jpeg",
+      filename: "a.jpg",
+      source: { kind: "blob", blob: new Blob(["image"]), fingerprint: "fixture" },
+    },
+    account,
+  );
+
+  assert.deepEqual(events.slice(-2), ["clock", "put"]);
+});
+
+test("the emitted Post for Me declarations name KnownPlatform the way main's did", () => {
+  const entry = fileURLToPath(new URL("../src/cloud/post-for-me.ts", import.meta.url));
+
+  const config = ts.getParsedCommandLineOfConfigFile(
+    fileURLToPath(new URL("../tsconfig.json", import.meta.url)),
+    {},
+    { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined },
+  );
+
+  assert.ok(config);
+
+  const program = ts.createProgram(config.fileNames, {
+    ...config.options,
+    emitDeclarationOnly: true,
+  });
+
+  let declarations = "";
+
+  program.emit(
+    program.getSourceFile(entry),
+    (name, text) => {
+      if (name.endsWith("post-for-me.d.ts")) declarations = text;
+    },
+    undefined,
+    true,
+  );
+
+  assert.ok(
+    declarations.includes(
+      'import type { AccountRecord, AdapterOperationContext, ConnectedAccountRef, JsonObject, DeliveryRef, MetricValue, PlatformPostRef, PreparationIssue, PublishContent, TargetContentOverride } from "../core/types.js";\n',
+    ),
+  );
+  assert.ok(declarations.includes('platform: import("../index.js").KnownPlatform;'));
+});
+
+test("Zernio reads a Pinterest board, the target platform and the target content as often as before", () => {
+  const reads = { boardId: 0, platform: 0, content: 0 };
+
+  const pinterest = connectedAccountRef({
+    backend: "default",
+    platform: "pinterest",
+    accountId: "p",
+  });
+
+  zernio({ apiKey: "fixture" }).posts.prepareTarget({
+    targetIndex: 0,
+    targetKey: "0",
+    account: {
+      ...pinterest,
+      get platform() {
+        reads.platform += 1;
+
+        return "pinterest";
+      },
+    },
+    get content() {
+      reads.content += 1;
+
+      return { text: "caption", media: [image] };
+    },
+    options: {
+      get boardId() {
+        reads.boardId += 1;
+
+        return "board";
+      },
+    },
+  });
+
+  assert.deepEqual(reads, { boardId: 6, platform: 25, content: 6 });
 });

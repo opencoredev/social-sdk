@@ -243,8 +243,6 @@ const threadTextLimit: Partial<Record<Platform, number>> = {
   bluesky: 3_000,
 };
 
-type TargetMedia = NonNullable<PreparedPublishTarget["content"]["media"]>;
-
 interface ZernioTargetData {
   readonly issues: readonly PreparationIssue[];
   /** Fields for `platforms[0].platformSpecificData`. */
@@ -390,9 +388,9 @@ function zernioTargetData(target: PreparedPublishTarget): ZernioTargetData {
     });
   }
 
-  if (platform === "instagram") instagramData(reader, media, native);
+  if (platform === "instagram") instagramData(reader, target, native);
 
-  if (platform === "facebook") facebookData(reader, media, native);
+  if (platform === "facebook") facebookData(reader, target, native);
 
   if (platform === "linkedin") {
     const documents = media.filter((item) => item.kind === "document").length;
@@ -418,9 +416,9 @@ function zernioTargetData(target: PreparedPublishTarget): ZernioTargetData {
     });
   }
 
-  if (platform === "pinterest") pinterestData(reader, media, native);
+  if (platform === "pinterest") pinterestData(reader, target, native);
 
-  if (platform === "reddit") redditData(reader, media, native);
+  if (platform === "reddit") redditData(reader, target, native);
 
   if (platform === "telegram")
     assignDefined(native, {
@@ -434,7 +432,7 @@ function zernioTargetData(target: PreparedPublishTarget): ZernioTargetData {
       protectContent: reader.flag("protectContent", "telegram.options"),
     });
 
-  if (platform === "discord") discordData(reader, media, native);
+  if (platform === "discord") discordData(reader, target, native);
 
   if (platform === "google-business") googleBusinessData(reader, native);
 
@@ -627,9 +625,10 @@ function recyclingData(reader: OptionReader, platform: Platform): JsonObject | u
 
 function pinterestData(
   reader: OptionReader,
-  media: TargetMedia,
+  target: PreparedPublishTarget,
   native: Record<string, JsonValue>,
 ): void {
+  const media = target.content.media ?? [];
   const video = media.some((item) => item.kind === "video");
   const section = reader.text("boardSectionId", "pinterest.board_section", 64);
   const coverUrl = reader.url("coverImageUrl", "pinterest.cover");
@@ -653,10 +652,10 @@ function pinterestData(
 
 function redditData(
   reader: OptionReader,
-  media: TargetMedia,
+  target: PreparedPublishTarget,
   native: Record<string, JsonValue>,
 ): void {
-  const video = media.some((item) => item.kind === "video");
+  const video = (target.content.media ?? []).some((item) => item.kind === "video");
   const nativeVideo = reader.flag("nativeVideo", "reddit.video");
   const videoGif = reader.flag("videoGif", "reddit.video");
   const poster = reader.url("videoPosterUrl", "reddit.video");
@@ -680,9 +679,11 @@ function redditData(
 
 function discordData(
   reader: OptionReader,
-  media: TargetMedia,
+  target: PreparedPublishTarget,
   native: Record<string, JsonValue>,
 ): void {
+  const media = target.content.media ?? [];
+
   const embeds = objectList(
     reader,
     "embeds",
@@ -764,11 +765,20 @@ const discordEmbedKeys = ["title", "description", "url", "color", "image", "thum
 function discordEmbed(entry: JsonObject): JsonObject | undefined {
   const { title, description, url, color, image, thumbnail } = entry;
 
-  const imageUrl = (value: JsonValue | undefined) =>
-    value === undefined ||
-    (isJsonObject(value) &&
-      Object.keys(value).length === 1 &&
-      httpsHref(value["url"]) !== undefined);
+  const imageUrl = (value: JsonValue | undefined) => {
+    if (value === undefined) return true;
+
+    if (!isJsonObject(value) || !isString(value["url"]) || Object.keys(value).length !== 1)
+      return false;
+
+    try {
+      httpsUrl(value["url"]);
+
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   if (
     Object.keys(entry).some((key) => !discordEmbedKeys.includes(key)) ||
@@ -975,10 +985,11 @@ function linkedInPoll(reader: OptionReader): JsonObject | undefined {
 
 function instagramData(
   reader: OptionReader,
-  media: TargetMedia,
+  target: PreparedPublishTarget,
   native: Record<string, JsonValue>,
 ): void {
   const { fail } = reader;
+  const media = target.content.media ?? [];
   const singleVideo = media.length === 1 && media[0]?.kind === "video";
   const placement = reader.config["placement"];
 
@@ -1074,7 +1085,8 @@ function instagramData(
 
       if (!isString(username) || username.trim() === "") return undefined;
 
-      if (!integerIn(index, 0, media.length - 1)) return undefined;
+      if (!isFiniteNumber(index) || !Number.isInteger(index) || index < 0 || index >= media.length)
+        return undefined;
 
       const point = [x, y].filter((value) => value !== undefined);
 
@@ -1149,10 +1161,11 @@ function instagramAudio(reader: OptionReader): JsonObject | undefined {
 
 function facebookData(
   reader: OptionReader,
-  media: TargetMedia,
+  target: PreparedPublishTarget,
   native: Record<string, JsonValue>,
 ): void {
   const { fail } = reader;
+  const media = target.content.media ?? [];
   const reel = reader.flag("reel", "facebook.reel");
   const story = reader.flag("story", "facebook.story");
 
@@ -1588,30 +1601,15 @@ function zernioWirePost(
   return { content: tiktokTitle ?? target.content.text ?? "", native };
 }
 
-/**
- * Zernio publishes a reply to an existing post only on X, through
- * `platformSpecificData.replyToTweetId` (docs.zernio.com/twitter-engagement/search-tweets,
- * checked 2026-10-24).
- */
-const zernioRules: ManagedPublishRules = {
-  platforms: zernioPlatforms,
-  optionKeys: zernioKeysWithCommon,
-  replyAudiences: ["subscribers", "verified"],
-  replies: (target) => target.account.platform === "x",
-};
-
 /** Zernio's TikTok photo options: title, description, mediaType and autoAddMusic. */
-function tiktokPhotoIssues(target: PreparedPublishTarget, config: JsonObject): PreparationIssue[] {
-  const issues: PreparationIssue[] = [];
-
-  if (target.account.platform !== "tiktok") return issues;
-
-  const fail = (code: string, message: string) =>
-    issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
-
-  const media = target.content.media ?? [];
-
-  if (media.length === 1 && media[0]?.kind === "video") {
+const zernioTiktokChecks: ManagedPublishRules["tiktokChecks"] = ({
+  target,
+  config,
+  media,
+  video,
+  fail,
+}) => {
+  if (video) {
     if (config["title"] !== undefined)
       fail("tiktok.title", "Video captions use content.text; title is a photo-only option.");
 
@@ -1667,9 +1665,20 @@ function tiktokPhotoIssues(target: PreparedPublishTarget, config: JsonObject): P
         "Branded and brand-organic photo posts cannot request automatic music.",
       );
   }
+};
 
-  return issues;
-}
+/**
+ * Zernio publishes a reply to an existing post only on X, through
+ * `platformSpecificData.replyToTweetId` (docs.zernio.com/twitter-engagement/search-tweets,
+ * checked 2026-10-24).
+ */
+const zernioRules: ManagedPublishRules = {
+  platforms: zernioPlatforms,
+  optionKeys: zernioKeysWithCommon,
+  replyAudiences: ["subscribers", "verified"],
+  replies: (target) => target.account.platform === "x",
+  tiktokChecks: zernioTiktokChecks,
+};
 
 /** Zernio's preparation checks for one target, shared by `posts.publish` and native submissions. */
 function zernioTargetIssues(target: PreparedPublishTarget): PreparationIssue[] {
@@ -1683,7 +1692,6 @@ function zernioTargetIssues(target: PreparedPublishTarget): PreparationIssue[] {
       (issue) => !reshare || issue.code !== "content.empty",
     ),
     ...managedOptionIssues(target, zernioRules),
-    ...tiktokPhotoIssues(target, config),
     ...zernioTargetData(target).issues,
   ];
 
@@ -1802,11 +1810,16 @@ function createZernioClient(options: ManagedOptions) {
         }),
       );
     } catch (error) {
-      if (!(error instanceof SocialError) || error.code !== "idempotency_conflict") throw error;
+      const existingPostId =
+        error instanceof SocialError ? error.details?.["existingPostId"] : undefined;
 
-      const existingPostId = error.details?.["existingPostId"];
-
-      if (!isString(existingPostId) || !/^[A-Za-z0-9_-]{1,128}$/.test(existingPostId)) throw error;
+      if (
+        !(error instanceof SocialError) ||
+        error.code !== "idempotency_conflict" ||
+        !isString(existingPostId) ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(existingPostId)
+      )
+        throw error;
 
       return {
         state: "failed",

@@ -519,14 +519,6 @@ function checkPageLimit(
     });
 }
 
-function findScheduleDeclaration(adapter: SocialAdapter<unknown>, platform: string) {
-  return adapter.capabilities.capabilities.find(
-    (candidate) =>
-      candidate.operation === "posts.schedule" &&
-      (candidate.platform === "*" || candidate.platform === platform),
-  );
-}
-
 /** A connected-account reference to the account that owns `ref`. */
 function accountOf(
   ref: Pick<ConnectedAccountRef, "backend" | "platform" | "accountId">,
@@ -572,37 +564,55 @@ function outcomeFromError(
   target: PreparedPublishTarget,
   observedAt: string,
 ): DeliveryOutcome {
-  const candidate = error?.operation === "media.upload" ? error.details?.["mediaId"] : undefined;
+  if (error !== undefined) {
+    const candidate = error.operation === "media.upload" ? error.details?.["mediaId"] : undefined;
 
-  const base = {
-    targetIndex: target.targetIndex,
-    account: target.account,
-    observedAt,
-    ...definedFields({
-      mediaId:
-        isString(candidate) && /^[A-Za-z0-9_-]{1,256}$/.test(candidate) ? candidate : undefined,
-    }),
-  };
+    const mediaId =
+      isString(candidate) && /^[A-Za-z0-9_-]{1,256}$/.test(candidate) ? candidate : undefined;
 
-  if (error !== undefined && !["cancelled", "ambiguous_outcome", "timeout"].includes(error.code))
+    if (error.code === "cancelled") {
+      return {
+        state: "unknown",
+        targetIndex: target.targetIndex,
+        account: target.account,
+        observedAt,
+        ...definedFields({ mediaId }),
+        reason: "ambiguous-submission",
+        diagnostic: "Cancellation interrupted a dispatched request; reconcile before retrying",
+      };
+    }
+
+    if (error.code === "ambiguous_outcome" || error.code === "timeout") {
+      return {
+        state: "unknown",
+        targetIndex: target.targetIndex,
+        account: target.account,
+        observedAt,
+        ...definedFields({ mediaId }),
+        reason: "ambiguous-submission",
+        diagnostic: "The request outcome is ambiguous; reconcile with the backend before retrying",
+      };
+    }
+
     return {
       state: "failed",
-      ...base,
+      targetIndex: target.targetIndex,
+      account: target.account,
+      observedAt,
+      ...definedFields({ mediaId }),
       code: error.code,
       message: error.message,
       retryDisposition: error.retryDisposition,
     };
+  }
 
   return {
     state: "unknown",
-    ...base,
+    targetIndex: target.targetIndex,
+    account: target.account,
+    observedAt,
     reason: "ambiguous-submission",
-    diagnostic:
-      error === undefined
-        ? "Adapter failed after dispatch; reconcile with the backend before retrying"
-        : error.code === "cancelled"
-          ? "Cancellation interrupted a dispatched request; reconcile before retrying"
-          : "The request outcome is ambiguous; reconcile with the backend before retrying",
+    diagnostic: "Adapter failed after dispatch; reconcile with the backend before retrying",
   };
 }
 
@@ -821,7 +831,11 @@ export function createSocial(
       }
 
       if (request.schedule !== undefined) {
-        const scheduleDeclaration = findScheduleDeclaration(adapter, target.account.platform);
+        const scheduleDeclaration = adapter.capabilities.capabilities.find(
+          (candidate) =>
+            candidate.operation === "posts.schedule" &&
+            (candidate.platform === "*" || candidate.platform === target.account.platform),
+        );
 
         if (scheduleDeclaration !== undefined && scheduleDeclaration.availability !== "available") {
           issues.push(
@@ -997,21 +1011,25 @@ export function createSocial(
     platform: string,
     backend: string,
   ): void {
-    const declare = (name: string) =>
-      adapter.capabilities.capabilities.find(
-        (candidate) =>
-          candidate.operation === name &&
-          (platform === "*" || candidate.platform === "*" || candidate.platform === platform),
-      );
+    const aliases =
+      operation === "posts.get"
+        ? [operation, "posts.read"]
+        : operation === "posts.getDelivery"
+          ? [operation, "posts.status"]
+          : [operation];
+
+    const canonical = adapter.capabilities.capabilities.find(
+      (candidate) =>
+        candidate.operation === operation &&
+        (platform === "*" || candidate.platform === "*" || candidate.platform === platform),
+    );
 
     const declaration =
-      declare(operation) ??
-      declare(
-        operation === "posts.get"
-          ? "posts.read"
-          : operation === "posts.getDelivery"
-            ? "posts.status"
-            : operation,
+      canonical ??
+      adapter.capabilities.capabilities.find(
+        (candidate) =>
+          aliases.includes(candidate.operation) &&
+          (platform === "*" || candidate.platform === "*" || candidate.platform === platform),
       );
 
     if (declaration?.availability !== "available") unsupported(operation, backend);
@@ -1145,7 +1163,11 @@ export function createSocial(
 
         if (
           target.schedule !== undefined &&
-          findScheduleDeclaration(adapter, target.account.platform) !== undefined
+          adapter.capabilities.capabilities.some(
+            (candidate) =>
+              candidate.operation === "posts.schedule" &&
+              (candidate.platform === "*" || candidate.platform === target.account.platform),
+          )
         )
           requireCapability(
             adapter,

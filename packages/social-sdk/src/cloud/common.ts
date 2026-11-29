@@ -415,6 +415,17 @@ export interface ManagedPublishRules {
   /** The backend takes no TikTok consent, privacy, interaction or disclosure choices. */
   readonly withoutTiktokChoices?: boolean;
   /**
+   * Further TikTok option checks, run after the shared ones on the same options and media.
+   * `video` is true for a post with exactly one attachment, a video.
+   */
+  readonly tiktokChecks?: (check: {
+    readonly target: PreparedPublishTarget;
+    readonly config: JsonObject;
+    readonly media: NonNullable<PreparedPublishTarget["content"]["media"]>;
+    readonly video: boolean;
+    readonly fail: (code: string, message: string) => void;
+  }) => void;
+  /**
    * Stricter rules for options the shared checks treat as optional text, by issue code: the
    * failure message for the option's non-empty text value, or `undefined` when it passes. A
    * `pinterest.board` rule replaces the optional check; the others run before it.
@@ -529,11 +540,15 @@ export function managedOptionIssues(
   };
 
   if (target.account.platform === "pinterest") {
+    const board = text("boardId");
     const boardRule = rules.requiredText?.["pinterest.board"];
-    const boardIssue = boardRule?.(text("boardId"));
 
     if (boardRule === undefined) optionalText("boardId", "pinterest.board");
-    else if (boardIssue !== undefined) fail("pinterest.board", boardIssue);
+    else {
+      const boardIssue = boardRule(board);
+
+      if (boardIssue !== undefined) fail("pinterest.board", boardIssue);
+    }
 
     optionalText("title", "pinterest.title");
 
@@ -590,7 +605,10 @@ export function managedOptionIssues(
     const media = target.content.media ?? [];
     const video = media.length === 1 && media[0]?.kind === "video";
 
-    if (!video && media.some((item) => item.kind === "video"))
+    if (
+      media.some((item) => item.kind === "video") &&
+      (media.length !== 1 || media[0]?.kind !== "video")
+    )
       fail("tiktok.media_mix", "Select one video or an image-only photo post.");
 
     if (media.length > 35)
@@ -604,6 +622,8 @@ export function managedOptionIssues(
         media.some((item) => item.kind !== "image"))
     )
       fail("tiktok.cover", "Choose an existing photo index for the cover.");
+
+    rules.tiktokChecks?.({ target, config, media, video, fail });
   }
 
   return issues;
@@ -618,9 +638,7 @@ export function managedPreparation(
   const fail = (code: string, message: string) =>
     issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
 
-  const supported: readonly string[] = rules.platforms;
-
-  if (!supported.includes(target.account.platform))
+  if (!rules.platforms.some((value) => value === target.account.platform))
     fail("platform.unsupported", "This platform is outside the selected adapter coverage.");
 
   if (target.replyTo?.kind === "comment")
@@ -668,7 +686,11 @@ export function managedPreparation(
     } else if (item.source.kind === "media-ref") {
       const ref = item.source.ref;
 
-      if (!sameAccount(ref, target.account))
+      if (
+        ref.backend !== target.account.backend ||
+        ref.accountId !== target.account.accountId ||
+        ref.platform !== target.account.platform
+      )
         fail("media.handle_scope", "Media reference belongs to another account or backend.");
     } else if (!item.filename) fail("media.filename", "Uploadable bytes require a filename.");
   }
