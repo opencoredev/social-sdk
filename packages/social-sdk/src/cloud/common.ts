@@ -415,10 +415,13 @@ export interface ManagedPublishRules {
   /** The backend takes no TikTok consent, privacy, interaction or disclosure choices. */
   readonly withoutTiktokChoices?: boolean;
   /**
-   * A stricter rule for an option the shared checks treat as optional text, by issue code: the
-   * failure message for the option's non-empty text value, or `undefined` when it passes.
+   * Stricter rules for options the shared checks treat as optional text, by issue code: the
+   * failure message for the option's non-empty text value, or `undefined` when it passes. A
+   * `pinterest.board` rule replaces the optional check; the others run before it.
    */
-  readonly requiredText?: (code: string, value: string | undefined) => string | undefined;
+  readonly requiredText?: Readonly<
+    Record<string, (value: string | undefined) => string | undefined>
+  >;
 }
 
 /** TikTok consent, privacy, interaction, disclosure and draft choices, for backends that take them. */
@@ -506,7 +509,7 @@ export function managedOptionIssues(
   };
 
   const optionalText = (key: string, code: string) => {
-    const required = rules.requiredText?.(code, text(key));
+    const required = rules.requiredText?.[code]?.(text(key));
 
     if (required !== undefined) fail(code, required);
     else if (config[key] !== undefined && text(key) === undefined)
@@ -526,7 +529,12 @@ export function managedOptionIssues(
   };
 
   if (target.account.platform === "pinterest") {
-    optionalText("boardId", "pinterest.board");
+    const boardRule = rules.requiredText?.["pinterest.board"];
+    const boardIssue = boardRule?.(text("boardId"));
+
+    if (boardRule === undefined) optionalText("boardId", "pinterest.board");
+    else if (boardIssue !== undefined) fail("pinterest.board", boardIssue);
+
     optionalText("title", "pinterest.title");
 
     if ((text("title")?.length ?? 0) > 100)

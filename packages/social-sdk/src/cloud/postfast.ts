@@ -197,12 +197,13 @@ const postfastOptionKeys: Partial<Record<Platform, readonly string[]>> = {
 const postfastRules: ManagedPublishRules = {
   platforms: postfastPlatforms,
   optionKeys: postfastOptionKeys,
-  requiredText: (code, value) =>
-    code === "pinterest.board"
-      ? requirePinterestBoard(value)
-      : code === "google_business.location" && value === undefined
+  requiredText: {
+    "pinterest.board": requirePinterestBoard,
+    "google_business.location": (location) =>
+      location === undefined
         ? "PostFast needs the Google Business Profile location ID."
         : undefined,
+  },
 };
 
 interface PostFastCard {

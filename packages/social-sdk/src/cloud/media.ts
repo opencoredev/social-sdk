@@ -83,7 +83,12 @@ export async function storedMedia(
     });
   const record = await store.get(ref.mediaId);
 
-  if (!record || !sameAccount(record.ref, ref))
+  if (
+    !record ||
+    record.ref.backend !== ref.backend ||
+    record.ref.accountId !== ref.accountId ||
+    record.ref.platform !== ref.platform
+  )
     throw new SocialError({
       code: "media_error",
       operation: "media.resolve",
@@ -156,6 +161,7 @@ async function uploadMedia(
 
   const uploadUrl = string(data[spec.uploadUrlField]);
   const publicUrl = string(data[spec.publicUrlField]);
+  const allowHost = options.uploadHostAllowed ?? ((host: string) => host.endsWith(spec.hostSuffix));
 
   await upload({
     url: uploadUrl,
@@ -164,7 +170,7 @@ async function uploadMedia(
       ...definedFields({ size, body: source.kind === "blob" ? source.blob : undefined }),
       open: source.kind === "blob" ? () => source.blob.stream() : source.open,
     },
-    allowHost: options.uploadHostAllowed ?? ((host) => host.endsWith(spec.hostSuffix)),
+    allowHost,
     maxBytes: 5 * 1024 * 1024 * 1024,
     timeoutMs: remainingBudget(context),
     ...definedFields({ fetch: options.fetch, signal: context.signal }),
@@ -206,117 +212,10 @@ function mediaPipeline(
   }
 
   return {
-    store,
     resolve,
-    async upload(
-      item: MediaAttachment,
-      account: ConnectedAccountRef,
-      context: AdapterOperationContext,
-    ): Promise<MediaRef> {
-      accountMatches(account, context);
-
-      if (item.kind === "document")
-        throw new SocialError({
-          code: "unsupported_capability",
-          operation: "media.upload",
-          message: "Managed backends accept image and video media only through this adapter.",
-        });
-
-      if (item.source.kind === "media-ref") {
-        await resolve(item, account, context);
-
-        return item.source.ref;
-      }
-
-      if (!item.mimeType)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "media.upload",
-          message: "Provide the asset MIME type.",
-        });
-      const publicUrl = await resolve(item, account, context);
-
-      const ref: MediaRef = {
-        kind: "media",
-        version: 1,
-        backend: account.backend,
-        platform: account.platform,
-        accountId: account.accountId,
-        mediaId: crypto.randomUUID(),
-      };
-
-      const record: ManagedMediaRecord = {
-        ref,
-        publicUrl,
-        kind: item.kind,
-        mimeType: item.mimeType,
-      };
-
-      await store.put(
-        item.source.kind === "https-url"
-          ? record
-          : {
-              ...record,
-              expiresAt: new Date(
-                (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
-              ).toISOString(),
-              singleUse: spec.singleUse,
-            },
-      );
-
-      return ref;
-    },
-  };
-}
-
-/** Zernio's media pipeline: presigned R2 uploads that stay usable for seven days. */
-export function managedMedia(
-  _provider: "zernio",
-  options: ManagedOptions,
-  presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
-) {
-  const { resolve, upload } = mediaPipeline(
-    {
-      presignBody: ({ filename, mimeType, size }) => ({
-        filename,
-        contentType: mimeType,
-        ...definedFields({ size }),
-      }),
-      uploadUrlField: "uploadUrl",
-      publicUrlField: "publicUrl",
-      hostSuffix: ".r2.cloudflarestorage.com",
-      retentionDays: 7,
-      singleUse: false,
-    },
-    options,
-    presign,
-  );
-
-  return { resolve, upload };
-}
-
-/** Post for Me's media pipeline: single-use Supabase uploads, claimed once on submission. */
-export function postForMeMedia(
-  options: ManagedOptions,
-  presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
-) {
-  const { store, resolve, upload } = mediaPipeline(
-    {
-      presignBody: () => ({}),
-      uploadUrlField: "upload_url",
-      publicUrlField: "media_url",
-      hostSuffix: ".supabase.co",
-      retentionDays: 1,
-      singleUse: true,
-    },
-    options,
-    presign,
-  );
-
-  return {
-    resolve,
-    upload,
     async consume(items: readonly MediaAttachment[]) {
+      if (!spec.singleUse) return;
+
       const claimedIds = new Set<string>();
 
       for (const item of items) {
@@ -354,5 +253,108 @@ export function postForMeMedia(
         claimedIds.add(item.source.ref.mediaId);
       }
     },
+    async upload(
+      item: MediaAttachment,
+      account: ConnectedAccountRef,
+      context: AdapterOperationContext,
+    ): Promise<MediaRef> {
+      accountMatches(account, context);
+
+      if (item.kind === "document")
+        throw new SocialError({
+          code: "unsupported_capability",
+          operation: "media.upload",
+          message: "Managed backends accept image and video media only through this adapter.",
+        });
+
+      if (item.source.kind === "media-ref") {
+        await resolve(item, account, context);
+
+        return item.source.ref;
+      }
+
+      if (!item.mimeType)
+        throw new SocialError({
+          code: "invalid_input",
+          operation: "media.upload",
+          message: "Provide the asset MIME type.",
+        });
+      const publicUrl = await resolve(item, account, context);
+
+      const ref: MediaRef = {
+        kind: "media",
+        version: 1,
+        backend: account.backend,
+        platform: account.platform,
+        accountId: account.accountId,
+        mediaId: crypto.randomUUID(),
+      };
+
+      const uploaded = item.source.kind !== "https-url";
+
+      const record: ManagedMediaRecord = {
+        ref,
+        publicUrl,
+        kind: item.kind,
+        mimeType: item.mimeType,
+      };
+
+      await store.put(
+        uploaded
+          ? {
+              ...record,
+              expiresAt: new Date(
+                (options.clock?.() ?? new Date()).getTime() + spec.retentionDays * 86400_000,
+              ).toISOString(),
+              singleUse: spec.singleUse,
+            }
+          : record,
+      );
+
+      return ref;
+    },
   };
+}
+
+/** Zernio's media pipeline: presigned R2 uploads that stay usable for seven days. */
+export function managedMedia(
+  _provider: "zernio",
+  options: ManagedOptions,
+  presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
+) {
+  return mediaPipeline(
+    {
+      presignBody: ({ filename, mimeType, size }) => ({
+        filename,
+        contentType: mimeType,
+        ...definedFields({ size }),
+      }),
+      uploadUrlField: "uploadUrl",
+      publicUrlField: "publicUrl",
+      hostSuffix: ".r2.cloudflarestorage.com",
+      retentionDays: 7,
+      singleUse: false,
+    },
+    options,
+    presign,
+  );
+}
+
+/** Post for Me's media pipeline: single-use Supabase uploads, claimed once on submission. */
+export function postForMeMedia(
+  options: ManagedOptions,
+  presign: (body: JsonObject, context: AdapterOperationContext) => Promise<JsonValue>,
+) {
+  return mediaPipeline(
+    {
+      presignBody: () => ({}),
+      uploadUrlField: "upload_url",
+      publicUrlField: "media_url",
+      hostSuffix: ".supabase.co",
+      retentionDays: 1,
+      singleUse: true,
+    },
+    options,
+    presign,
+  );
 }

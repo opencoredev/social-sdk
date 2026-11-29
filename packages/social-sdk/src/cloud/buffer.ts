@@ -1683,21 +1683,20 @@ function graphqlFailure(
   });
 }
 
+/** Buffer needs the Pinterest board and takes no TikTok consent, privacy or interaction choices. */
+const bufferRules: ManagedPublishRules = {
+  platforms: bufferPlatforms,
+  optionKeys: { pinterest: ["title"], youtube: ["categoryId"] },
+  withoutTiktokChoices: true,
+  requiredText: { "pinterest.board": requirePinterestBoard },
+};
+
 /**
  * Buffer managed backend. Buffer is a GraphQL scheduling service: you authenticate with
  * a personal API key or an OAuth access token, list connected channels, and create posts
  * that Buffer later delivers. Media must already be a public HTTPS URL; Buffer has no
  * upload endpoint.
  */
-/** Buffer needs the Pinterest board and takes no TikTok consent, privacy or interaction choices. */
-const bufferRules: ManagedPublishRules = {
-  platforms: bufferPlatforms,
-  optionKeys: { pinterest: ["title"], youtube: ["categoryId"] },
-  withoutTiktokChoices: true,
-  requiredText: (code, value) =>
-    code === "pinterest.board" ? requirePinterestBoard(value) : undefined,
-};
-
 export function buffer(options: BufferOptions) {
   if (!options.apiKey.trim())
     throw new SocialError({

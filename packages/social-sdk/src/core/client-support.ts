@@ -86,17 +86,21 @@ export function makeContext(
   options: PublishCallOptions | undefined,
   targetIdempotencyKey?: string,
 ): AdapterOperationContext {
-  return {
+  const context: AdapterOperationContext = {
     backendInstance,
     correlationId,
     retryBudget: options?.retryBudget ?? { maxAttempts: 1, maxElapsedMs: 30_000 },
-    ...definedFields({
-      signal: options?.signal,
-      authorization: options?.authorization,
-      idempotencyKey: targetIdempotencyKey,
-      targetIdempotencyKey,
-    }),
   };
+
+  if (options?.signal !== undefined) Object.assign(context, { signal: options.signal });
+
+  if (options?.authorization !== undefined)
+    Object.assign(context, { authorization: options.authorization });
+
+  if (targetIdempotencyKey !== undefined)
+    Object.assign(context, { idempotencyKey: targetIdempotencyKey, targetIdempotencyKey });
+
+  return context;
 }
 
 /**

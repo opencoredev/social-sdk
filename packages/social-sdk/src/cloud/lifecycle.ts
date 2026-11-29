@@ -129,9 +129,8 @@ function recordLifecycle(fields: RecordFields, request: Request, now: () => stri
     path,
     owned,
     deleteRecord,
-    /** The record behind a schedule that has not come due yet. */
-    async scheduled(ref: ScheduledJobRef, context: AdapterOperationContext): Promise<JsonObject> {
-      const record = await owned(ref, ref.jobId, context);
+    /** Rejects a record whose schedule is not still in the future. */
+    requireFutureSchedule(record: JsonObject): void {
       const scheduledAt = record[fields.scheduledAt];
 
       if (
@@ -143,8 +142,6 @@ function recordLifecycle(fields: RecordFields, request: Request, now: () => stri
         reject(
           "Only a future scheduled record can be cancelled. Reconcile a due or dispatched post.",
         );
-
-      return record;
     },
     async deleteBackendRecord(
       ref: BackendPostRef,
@@ -161,7 +158,17 @@ function recordLifecycle(fields: RecordFields, request: Request, now: () => stri
   };
 }
 
-export function zernioLifecycle(request: Request, now: () => string) {
+/** The lifecycle operations of a backend that keeps one record per post. */
+interface RecordLifecycle {
+  removeFromPlatform?: (ref: PlatformPostRef, context: AdapterOperationContext) => Promise<void>;
+  cancelScheduled(
+    ref: ScheduledJobRef,
+    context: AdapterOperationContext,
+  ): Promise<ScheduleCancellation>;
+  deleteBackendRecord(ref: BackendPostRef, context: AdapterOperationContext): Promise<void>;
+}
+
+export function zernioLifecycle(request: Request, now: () => string): RecordLifecycle {
   const records = recordLifecycle(
     {
       path: "/v1/posts",
@@ -184,7 +191,7 @@ export function zernioLifecycle(request: Request, now: () => string) {
       ref: ScheduledJobRef,
       context: AdapterOperationContext,
     ): Promise<ScheduleCancellation> {
-      await records.scheduled(ref, context);
+      records.requireFutureSchedule(await records.owned(ref, ref.jobId, context));
       await records.deleteRecord(ref.jobId, context);
 
       return { state: "cancelled", backendRecord: "deleted" };
@@ -213,7 +220,7 @@ export function zernioLifecycle(request: Request, now: () => string) {
   };
 }
 
-export function postForMeLifecycle(request: Request, now: () => string) {
+export function postForMeLifecycle(request: Request, now: () => string): RecordLifecycle {
   const records = recordLifecycle(
     {
       path: "/v1/social-posts",
@@ -236,7 +243,8 @@ export function postForMeLifecycle(request: Request, now: () => string) {
       ref: ScheduledJobRef,
       context: AdapterOperationContext,
     ): Promise<ScheduleCancellation> {
-      const record = await records.scheduled(ref, context);
+      const record = await records.owned(ref, ref.jobId, context);
+      records.requireFutureSchedule(record);
 
       // A missing/null scheduled_at means publish immediately. Keep the timestamp.
       const copied: Record<string, JsonValue> = {};
@@ -276,6 +284,6 @@ export function managedLifecycle(
   provider: "zernio" | "post-for-me",
   request: Request,
   now: () => string,
-) {
+): RecordLifecycle {
   return provider === "zernio" ? zernioLifecycle(request, now) : postForMeLifecycle(request, now);
 }

@@ -1567,29 +1567,27 @@ async function bytes(item: MediaAttachment, limit: number, signal?: AbortSignal)
   return new Blob(chunks, { type: string(item.mimeType) });
 }
 
-/**
- * Postiz managed backend, for Postiz Cloud or a self-hosted instance. Posts publish
- * immediately or at `schedule.at`. Media is uploaded to Postiz and referenced by ID and path.
- */
 /** Postiz needs the numeric Pinterest board ID and a Reddit post title. */
 const postizRules: ManagedPublishRules = {
   platforms: postizPlatforms,
   optionKeys: { pinterest: ["title"], x: ["replySettings"], tiktok: tiktokChoiceKeys },
-  requiredText: (code, value) => {
-    if (code === "pinterest.board")
-      return (
-        requirePinterestBoard(value) ??
-        (value === undefined || /^\d+$/.test(value)
-          ? undefined
-          : "Postiz needs the numeric Pinterest board ID, not the board name.")
-      );
-
-    return code === "reddit.title" && (value?.length ?? 0) < 2
-      ? "Postiz requires a Reddit post title of at least two characters."
-      : undefined;
+  requiredText: {
+    "pinterest.board": (board) =>
+      requirePinterestBoard(board) ??
+      (board === undefined || /^\d+$/.test(board)
+        ? undefined
+        : "Postiz needs the numeric Pinterest board ID, not the board name."),
+    "reddit.title": (title) =>
+      (title?.length ?? 0) < 2
+        ? "Postiz requires a Reddit post title of at least two characters."
+        : undefined,
   },
 };
 
+/**
+ * Postiz managed backend, for Postiz Cloud or a self-hosted instance. Posts publish
+ * immediately or at `schedule.at`. Media is uploaded to Postiz and referenced by ID and path.
+ */
 export function postiz(options: PostizOptions) {
   const apiBase = baseUrl(options.baseUrl);
 

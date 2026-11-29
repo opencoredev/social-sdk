@@ -1361,7 +1361,7 @@ const declarePlain = (
   platforms: readonly string[],
   operations: readonly string[],
   notes: (platform: string) => string | undefined,
-): CapabilityDeclaration[] =>
+): (CapabilityDeclaration | { platform: string; operation: string; availability: "available" })[] =>
   platforms.flatMap((platform) =>
     operations.map((operation) => ({
       platform,
@@ -1429,23 +1429,6 @@ interface ZernioWirePost {
   readonly native: JsonObject;
 }
 
-/** String options, and boolean ones marked `true`, copied as-is into `platformSpecificData`. */
-const wireOptions: readonly (readonly [platform: Platform, key: string, flag?: boolean])[] = [
-  ["youtube", "title"],
-  ["youtube", "visibility"],
-  ["youtube", "madeForKids", true],
-  ["instagram", "shareToFeed", true],
-  ["pinterest", "boardId"],
-  ["pinterest", "title"],
-  ["pinterest", "link"],
-  ["reddit", "title"],
-  ["reddit", "flairId"],
-  ["reddit", "nsfw", true],
-  ["discord", "channelId"],
-  ["google-business", "locationId"],
-  ["snapchat", "contentType"],
-];
-
 /**
  * The text and `platformSpecificData` Zernio receives for one target, shared by publishing
  * and the dry-run validators so both see the same post. `media` holds the wire media items.
@@ -1457,7 +1440,6 @@ function zernioWirePost(
 ): ZernioWirePost {
   const config = optionsObject(target);
   const native = { ...data.native };
-  let content = target.content.text ?? "";
 
   if (data.threadItems)
     native["threadItems"] = [
@@ -1480,6 +1462,24 @@ function zernioWirePost(
       })),
     ];
 
+  if (target.account.platform === "youtube") {
+    // Preparation requires these before a publish; a validator sends what it was given.
+    for (const key of ["title", "visibility"] as const) {
+      const value = optionalString(config[key]);
+
+      if (value !== undefined) native[key] = value;
+    }
+
+    const madeForKids = config["madeForKids"];
+
+    if (isBoolean(madeForKids)) native["madeForKids"] = madeForKids;
+  }
+
+  const shareToFeed = config["shareToFeed"];
+
+  if (target.account.platform === "instagram" && isBoolean(shareToFeed))
+    native["shareToFeed"] = shareToFeed;
+
   if (
     target.account.platform === "x" &&
     config["replySettings"] !== undefined &&
@@ -1487,7 +1487,7 @@ function zernioWirePost(
   )
     native["replySettings"] = string(config["replySettings"]);
 
-  // prepareTarget admits only platform-post replies on X (managedReplySupported).
+  // prepareTarget admits only platform-post replies on X (zernioRules.replies).
   if (target.account.platform === "x" && target.replyTo?.kind === "platform-post")
     native["replyToTweetId"] = target.replyTo.postId;
 
@@ -1538,24 +1538,54 @@ function zernioWirePost(
       native["description"] = description ?? target.content.text ?? "";
 
     if (photo && mediaType === "photo") native["mediaType"] = "photo";
-
-    if (photo) content = optionalString(config["title"]) ?? content;
   }
 
-  const subreddit = optionalString(config["subreddit"]);
+  if (target.account.platform === "pinterest")
+    for (const key of ["boardId", "title", "link"] as const) {
+      const value = optionalString(config[key]);
 
-  if (target.account.platform === "reddit" && subreddit !== undefined)
-    native["subreddit"] = subredditName(subreddit);
+      if (value !== undefined) native[key] = value;
+    }
 
-  // Preparation requires some of these before a publish; a validator sends what it was given.
-  for (const [name, key, flag] of wireOptions) {
-    const value = config[key];
+  if (target.account.platform === "reddit") {
+    const subreddit = optionalString(config["subreddit"]);
 
-    if (name === target.account.platform && (flag ? isBoolean : isString)(value))
-      native[key] = value;
+    if (subreddit !== undefined) native["subreddit"] = subredditName(subreddit);
+
+    for (const key of ["title", "flairId"] as const) {
+      const value = optionalString(config[key]);
+
+      if (value !== undefined) native[key] = value;
+    }
+
+    if (isBoolean(config["nsfw"])) native["nsfw"] = config["nsfw"];
   }
 
-  return { content, native };
+  const channelId = optionalString(config["channelId"]);
+
+  if (target.account.platform === "discord" && channelId !== undefined)
+    native["channelId"] = channelId;
+
+  if (target.account.platform === "google-business") {
+    const locationId = optionalString(config["locationId"]);
+
+    if (locationId !== undefined) native["locationId"] = locationId;
+  }
+
+  if (target.account.platform === "snapchat") {
+    const contentType = optionalString(config["contentType"]);
+
+    if (contentType !== undefined) native["contentType"] = contentType;
+  }
+
+  const tiktokPhoto =
+    target.account.platform === "tiktok" &&
+    media.length > 0 &&
+    media.every((item) => item["type"] === "image");
+
+  const tiktokTitle = tiktokPhoto ? optionalString(config["title"]) : undefined;
+
+  return { content: tiktokTitle ?? target.content.text ?? "", native };
 }
 
 /**
