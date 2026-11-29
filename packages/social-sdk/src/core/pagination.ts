@@ -30,22 +30,21 @@ export async function* iterateItems<T>(
   let cursor: string | undefined;
   let count = 0;
 
-  for (let index = 0; index < maxPages; index++) {
+  const throwIfAborted = (): void => {
     if (options.signal?.aborted)
       throw new SocialError({
         code: "cancelled",
         operation: "pagination",
         message: "Iteration was cancelled",
       });
+  };
+
+  for (let index = 0; index < maxPages; index++) {
+    throwIfAborted();
     const page = await read(cursor);
 
     for (const item of page.items) {
-      if (options.signal?.aborted)
-        throw new SocialError({
-          code: "cancelled",
-          operation: "pagination",
-          message: "Iteration was cancelled",
-        });
+      throwIfAborted();
       yield item;
 
       if (++count >= maxItems) return;

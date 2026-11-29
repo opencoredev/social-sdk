@@ -448,21 +448,12 @@ function mergeContent(
   override: PublishRequest["targets"][number]["content"],
 ): PublishContent {
   if (override === undefined) return base;
-  const result: PublishContent = {};
 
-  if (Object.hasOwn(override, "text")) {
-    if (override.text !== undefined) Object.assign(result, { text: override.text });
-  } else if (base.text !== undefined) Object.assign(result, { text: base.text });
-
-  if (Object.hasOwn(override, "media")) {
-    if (override.media !== undefined) Object.assign(result, { media: override.media });
-  } else if (base.media !== undefined) Object.assign(result, { media: base.media });
-
-  if (Object.hasOwn(override, "link")) {
-    if (override.link !== undefined) Object.assign(result, { link: override.link });
-  } else if (base.link !== undefined) Object.assign(result, { link: base.link });
-
-  return result;
+  return definedFields({
+    text: Object.hasOwn(override, "text") ? override.text : base.text,
+    media: Object.hasOwn(override, "media") ? override.media : base.media,
+    link: Object.hasOwn(override, "link") ? override.link : base.link,
+  });
 }
 
 function mediaFingerprintView(content: PublishContent) {
@@ -483,20 +474,19 @@ function mediaFingerprintView(content: PublishContent) {
 }
 
 function publicationStatus(outcomes: readonly DeliveryOutcome[]): PublicationStatus {
-  const pending = new Set(["scheduled", "accepted", "processing"]);
-  const success = new Set(["published"]);
-  const hasPending = outcomes.some((outcome) => pending.has(outcome.state));
-  const hasSuccess = outcomes.some((outcome) => success.has(outcome.state));
-
-  const hasOther = outcomes.some(
-    (outcome) => !pending.has(outcome.state) && !success.has(outcome.state),
+  const statuses = new Set(
+    outcomes.map((outcome): PublicationStatus =>
+      ["scheduled", "accepted", "processing"].includes(outcome.state)
+        ? "pending"
+        : outcome.state === "published"
+          ? "complete"
+          : "partial",
+    ),
   );
 
-  if (hasPending && !hasSuccess && !hasOther) return "pending";
+  if (statuses.has("partial") || statuses.size > 1) return "partial";
 
-  if (!hasPending && !hasOther) return "complete";
-
-  return "partial";
+  return statuses.has("pending") ? "pending" : "complete";
 }
 
 /** `surface` when it implements `key`, so a missing method reads as a missing surface. */
@@ -560,55 +550,37 @@ function outcomeFromError(
   target: PreparedPublishTarget,
   observedAt: string,
 ): DeliveryOutcome {
-  if (error !== undefined) {
-    const candidate = error.operation === "media.upload" ? error.details?.["mediaId"] : undefined;
+  const candidate = error?.operation === "media.upload" ? error.details?.["mediaId"] : undefined;
 
-    const mediaId =
-      isString(candidate) && /^[A-Za-z0-9_-]{1,256}$/.test(candidate) ? candidate : undefined;
+  const base = {
+    targetIndex: target.targetIndex,
+    account: target.account,
+    observedAt,
+    ...definedFields({
+      mediaId:
+        isString(candidate) && /^[A-Za-z0-9_-]{1,256}$/.test(candidate) ? candidate : undefined,
+    }),
+  };
 
-    if (error.code === "cancelled") {
-      return {
-        state: "unknown",
-        targetIndex: target.targetIndex,
-        account: target.account,
-        observedAt,
-        ...definedFields({ mediaId }),
-        reason: "ambiguous-submission",
-        diagnostic: "Cancellation interrupted a dispatched request; reconcile before retrying",
-      };
-    }
-
-    if (error.code === "ambiguous_outcome" || error.code === "timeout") {
-      return {
-        state: "unknown",
-        targetIndex: target.targetIndex,
-        account: target.account,
-        observedAt,
-        ...definedFields({ mediaId }),
-        reason: "ambiguous-submission",
-        diagnostic: "The request outcome is ambiguous; reconcile with the backend before retrying",
-      };
-    }
-
+  if (error !== undefined && !["cancelled", "ambiguous_outcome", "timeout"].includes(error.code))
     return {
       state: "failed",
-      targetIndex: target.targetIndex,
-      account: target.account,
-      observedAt,
-      ...definedFields({ mediaId }),
+      ...base,
       code: error.code,
       message: error.message,
       retryDisposition: error.retryDisposition,
     };
-  }
 
   return {
     state: "unknown",
-    targetIndex: target.targetIndex,
-    account: target.account,
-    observedAt,
+    ...base,
     reason: "ambiguous-submission",
-    diagnostic: "Adapter failed after dispatch; reconcile with the backend before retrying",
+    diagnostic:
+      error === undefined
+        ? "Adapter failed after dispatch; reconcile with the backend before retrying"
+        : error.code === "cancelled"
+          ? "Cancellation interrupted a dispatched request; reconcile before retrying"
+          : "The request outcome is ambiguous; reconcile with the backend before retrying",
   };
 }
 
@@ -636,48 +608,27 @@ export function createSocial(
       : config.backends;
 
   const entries = Object.entries(registry);
-
-  if (entries.length === 0) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "Configure at least one backend",
-    });
-  }
-
   const concurrency = config.concurrency ?? 4;
-
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 100) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "concurrency must be an integer from 1 through 100",
-    });
-  }
-
   const maxQueued = config.maxQueued ?? 100;
-
-  if (!Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 10_000) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "maxQueued must be an integer from 0 through 10000",
-    });
-  }
-
   const mediaStaging = config.mediaStaging;
 
   const extensionIssue =
-    mediaStaging !== undefined &&
-    (!isObjectInput(mediaStaging) ||
-      !(mediaStaging.stage instanceof Function) ||
-      !isNonBlankStringInput(mediaStaging.origin))
-      ? "mediaStaging must come from localMediaStaging(provider)"
-      : config.recovery !== undefined && !(config.recovery instanceof Function)
-        ? "recovery must come from outcomeRecovery()"
-        : config.inbox !== undefined && !(config.inbox instanceof Function)
-          ? "inbox must come from inboxAggregation()"
-          : undefined;
+    entries.length === 0
+      ? "Configure at least one backend"
+      : !Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 100
+        ? "concurrency must be an integer from 1 through 100"
+        : !Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 10_000
+          ? "maxQueued must be an integer from 0 through 10000"
+          : mediaStaging !== undefined &&
+              (!isObjectInput(mediaStaging) ||
+                !(mediaStaging.stage instanceof Function) ||
+                !isNonBlankStringInput(mediaStaging.origin))
+            ? "mediaStaging must come from localMediaStaging(provider)"
+            : config.recovery !== undefined && !(config.recovery instanceof Function)
+              ? "recovery must come from outcomeRecovery()"
+              : config.inbox !== undefined && !(config.inbox instanceof Function)
+                ? "inbox must come from inboxAggregation()"
+                : undefined;
 
   if (extensionIssue !== undefined)
     throw new SocialError({
@@ -864,13 +815,9 @@ export function createSocial(
         targetKey: key,
         account: target.account,
         content,
+        ...definedFields({ options: target.options, schedule: request.schedule, replyTo }),
       };
 
-      if (target.options !== undefined) Object.assign(prepared, { options: target.options });
-
-      if (request.schedule !== undefined) Object.assign(prepared, { schedule: request.schedule });
-
-      if (replyTo !== undefined) Object.assign(prepared, { replyTo });
       targets.push(prepared);
 
       const constraints = declaration.constraints;
@@ -1003,21 +950,22 @@ export function createSocial(
     platform: string,
     backend: string,
   ): void {
-    const aliases =
-      operation === "posts.get"
-        ? [operation, "posts.read"]
-        : operation === "posts.getDelivery"
-          ? [operation, "posts.status"]
-          : [operation];
-
-    const declare = (operations: readonly string[]) =>
+    const declare = (name: string) =>
       adapter.capabilities.capabilities.find(
         (candidate) =>
-          operations.includes(candidate.operation) &&
+          candidate.operation === name &&
           (platform === "*" || candidate.platform === "*" || candidate.platform === platform),
       );
 
-    const declaration = declare([operation]) ?? declare(aliases);
+    const declaration =
+      declare(operation) ??
+      declare(
+        operation === "posts.get"
+          ? "posts.read"
+          : operation === "posts.getDelivery"
+            ? "posts.status"
+            : operation,
+      );
 
     if (declaration?.availability !== "available") unsupported(operation, backend);
   }
@@ -1845,15 +1793,10 @@ export function createSocial(
         decisions.filter((item) => item.allowed).map((item) => targetKey(item.account)),
       );
 
-      const filtered: Page<AccountRecord> = {
+      return {
         items: page.items.filter((item) => allowed.has(targetKey(item.ref))),
+        ...definedFields({ nextCursor: page.nextCursor, metadata: page.metadata }),
       };
-
-      if (page.nextCursor !== undefined) Object.assign(filtered, { nextCursor: page.nextCursor });
-
-      if (page.metadata !== undefined) Object.assign(filtered, { metadata: page.metadata });
-
-      return filtered;
     },
     iterate(
       callOptions?: PublishCallOptions &
@@ -2167,9 +2110,9 @@ export function createSocial(
           targets: item.targets,
           content: item.content,
           idempotencyKey: `${request.idempotencyKey}:${index}`,
+          ...definedFields({ replyTo: item.replyTo }),
         };
 
-        if (item.replyTo !== undefined) Object.assign(publishRequest, { replyTo: item.replyTo });
         const chained = request.replyToPrevious === true && index > 0;
 
         if (chained) {
@@ -2410,11 +2353,12 @@ export function createSocial(
         input.scope ?? "recent",
       ]);
 
-      const providerInput = { ...input };
-
-      if (input.cursor !== undefined) {
-        Object.assign(providerInput, { cursor: decodeCursor(scope, input.cursor) });
-      }
+      const providerInput = {
+        ...input,
+        ...definedFields({
+          cursor: input.cursor === undefined ? undefined : decodeCursor(scope, input.cursor),
+        }),
+      };
 
       const page = await dispatch(account.backend, callOptions?.signal, "search.posts", () =>
         search.posts(
@@ -2846,9 +2790,5 @@ function iterationPageOptions<T extends object>(
   options: T | undefined,
   cursor: string | undefined,
 ) {
-  const result: (T & { cursor?: string }) | { cursor?: string } = { ...options };
-
-  if (cursor !== undefined) result.cursor = cursor;
-
-  return result;
+  return { ...options, ...definedFields({ cursor }) };
 }
