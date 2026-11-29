@@ -1896,6 +1896,7 @@ export function createSocial(
           operation: "profiles.read",
           message: "Profile selector fields must be nonempty strings when provided",
         });
+
       return invoke(
         account,
         "profiles.read",
@@ -1930,6 +1931,7 @@ export function createSocial(
             ? "Relationship kind must be following, followers, blocked, or muted"
             : "Relationship page limit must be a positive integer",
         });
+
       const scope = JSON.stringify([
         account.backend,
         "graph.read",
@@ -2210,12 +2212,7 @@ export function createSocial(
           });
 
         for (const target of plan.targets)
-          await authorizeRef(
-            "posts.publish",
-            target.account,
-            callOptions,
-            nextCorrelationId(),
-          );
+          await authorizeRef("posts.publish", target.account, callOptions, nextCorrelationId());
         prepared.push(publishRequest);
       }
 
@@ -2353,6 +2350,7 @@ export function createSocial(
           operation: "posts.getDelivery",
           message: "Use the version 1 delivery reference returned for this resource.",
         });
+
       return invoke(
         ref,
         "posts.getDelivery",
@@ -2470,6 +2468,7 @@ export function createSocial(
       callOptions?: PublishCallOptions,
     ): Promise<readonly MetricValue[]> {
       validateAccountRef(ref, "analytics.account.read");
+
       return normalizeMetrics(
         await invoke(
           ref,
@@ -2525,6 +2524,7 @@ export function createSocial(
           message:
             "Reports require an ordered YYYY-MM-DD range, at least one metric, and nonempty dimensions.",
         });
+
       return invoke(
         ref,
         "analytics.report.read",
@@ -2752,6 +2752,7 @@ export function createSocial(
           operation: "notifications.seen",
           message: "seenAt must be a valid timestamp",
         });
+
       return invoke(
         account,
         "notifications.seen",
