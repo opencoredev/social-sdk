@@ -1,0 +1,18 @@
+diff --git a/packages/social-sdk/src/cloud/common.ts b/packages/social-sdk/src/cloud/common.ts
+index c9e5447..ebaadfe 100644
+--- a/packages/social-sdk/src/cloud/common.ts
++++ b/packages/social-sdk/src/cloud/common.ts
+@@ -245,8 +245,11 @@ export function managedHttpExchange(
+     for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
+     headers.set(...authHeader(options.apiKey));
+ 
+-    // Zernio documents Idempotency-Key replay protection for create requests.
+-    if (context.targetIdempotencyKey && origin.includes("zernio.com"))
++    // Both providers document Idempotency-Key replay protection for create requests.
++    if (
++      context.targetIdempotencyKey &&
++      (origin.includes("zernio.com") || origin.includes("api.upload-post.com"))
++    )
+       headers.set("Idempotency-Key", context.targetIdempotencyKey);
+ 
+     try {
