@@ -227,6 +227,8 @@ const threadTextLimit: Partial<Record<Platform, number>> = {
   bluesky: 3_000,
 };
 
+type TargetMedia = NonNullable<PreparedPublishTarget["content"]["media"]>;
+
 interface ZernioTargetData {
   readonly issues: readonly PreparationIssue[];
   /** Fields for `platforms[0].platformSpecificData`. */
@@ -372,9 +374,9 @@ function zernioTargetData(target: PreparedPublishTarget): ZernioTargetData {
     });
   }
 
-  if (platform === "instagram") instagramData(reader, target, native);
+  if (platform === "instagram") instagramData(reader, media, native);
 
-  if (platform === "facebook") facebookData(reader, target, native);
+  if (platform === "facebook") facebookData(reader, media, native);
 
   if (platform === "linkedin") {
     const documents = media.filter((item) => item.kind === "document").length;
@@ -400,9 +402,9 @@ function zernioTargetData(target: PreparedPublishTarget): ZernioTargetData {
     });
   }
 
-  if (platform === "pinterest") pinterestData(reader, target, native);
+  if (platform === "pinterest") pinterestData(reader, media, native);
 
-  if (platform === "reddit") redditData(reader, target, native);
+  if (platform === "reddit") redditData(reader, media, native);
 
   if (platform === "telegram")
     assignDefined(native, {
@@ -416,7 +418,7 @@ function zernioTargetData(target: PreparedPublishTarget): ZernioTargetData {
       protectContent: reader.flag("protectContent", "telegram.options"),
     });
 
-  if (platform === "discord") discordData(reader, target, native);
+  if (platform === "discord") discordData(reader, media, native);
 
   if (platform === "google-business") googleBusinessData(reader, native);
 
@@ -598,10 +600,9 @@ function recyclingData(reader: OptionReader, platform: Platform): JsonObject | u
 
 function pinterestData(
   reader: OptionReader,
-  target: PreparedPublishTarget,
+  media: TargetMedia,
   native: Record<string, JsonValue>,
 ): void {
-  const media = target.content.media ?? [];
   const video = media.some((item) => item.kind === "video");
   const section = reader.text("boardSectionId", "pinterest.board_section", 64);
   const coverUrl = reader.url("coverImageUrl", "pinterest.cover");
@@ -625,10 +626,10 @@ function pinterestData(
 
 function redditData(
   reader: OptionReader,
-  target: PreparedPublishTarget,
+  media: TargetMedia,
   native: Record<string, JsonValue>,
 ): void {
-  const video = (target.content.media ?? []).some((item) => item.kind === "video");
+  const video = media.some((item) => item.kind === "video");
   const nativeVideo = reader.flag("nativeVideo", "reddit.video");
   const videoGif = reader.flag("videoGif", "reddit.video");
   const poster = reader.url("videoPosterUrl", "reddit.video");
@@ -652,11 +653,9 @@ function redditData(
 
 function discordData(
   reader: OptionReader,
-  target: PreparedPublishTarget,
+  media: TargetMedia,
   native: Record<string, JsonValue>,
 ): void {
-  const media = target.content.media ?? [];
-
   const embeds = objectList(
     reader,
     "embeds",
@@ -967,11 +966,10 @@ function linkedInPoll(reader: OptionReader): JsonObject | undefined {
 
 function instagramData(
   reader: OptionReader,
-  target: PreparedPublishTarget,
+  media: TargetMedia,
   native: Record<string, JsonValue>,
 ): void {
   const { fail } = reader;
-  const media = target.content.media ?? [];
   const singleVideo = media.length === 1 && media[0]?.kind === "video";
   const placement = reader.config["placement"];
 
@@ -1142,11 +1140,10 @@ function instagramAudio(reader: OptionReader): JsonObject | undefined {
 
 function facebookData(
   reader: OptionReader,
-  target: PreparedPublishTarget,
+  media: TargetMedia,
   native: Record<string, JsonValue>,
 ): void {
   const { fail } = reader;
-  const media = target.content.media ?? [];
   const reel = reader.flag("reel", "facebook.reel");
   const story = reader.flag("story", "facebook.story");
 
