@@ -1654,6 +1654,32 @@ export function linkedin(
     return args[3] ? { body: answer.body, headers: answer.headers } : answer.body;
   }
 
+  /** A public Posts API create; LinkedIn answers 201 with the post URN in x-restli-id. */
+  const createOrganicPost = (
+    account: ConnectedAccountRef,
+    text: string,
+    context: AdapterOperationContext,
+    extra: JsonObject,
+  ) =>
+    exchange(
+      "/rest/posts",
+      context,
+      {
+        author: account.accountId,
+        commentary: escapeCommentary(text),
+        visibility: "PUBLIC",
+        distribution: {
+          feedDistribution: "MAIN_FEED",
+          targetEntities: [],
+          thirdPartyDistributionChannels: [],
+        },
+        lifecycleState: "PUBLISHED",
+        isReshareDisabledByAuthor: false,
+        ...extra,
+      },
+      ["x-restli-id"],
+    );
+
   const readObject = async (path: string, context: AdapterOperationContext) =>
     object(await request(path, context));
 
@@ -5076,30 +5102,15 @@ export function linkedin(
             "A LinkedIn poll needs a question of 1 to 140 characters, 2 to 4 options of 1 to 30 characters, a documented duration, and commentary of at most 3,000 characters.",
           );
 
-        const answer = await exchange(
-          "/rest/posts",
-          context,
-          {
-            author: account.accountId,
-            commentary: escapeCommentary(text),
-            visibility: "PUBLIC",
-            distribution: {
-              feedDistribution: "MAIN_FEED",
-              targetEntities: [],
-              thirdPartyDistributionChannels: [],
-            },
-            lifecycleState: "PUBLISHED",
-            isReshareDisabledByAuthor: false,
-            content: {
-              poll: {
-                question,
-                options: pollOptions.map((option) => ({ text: option })),
-                settings: { duration },
-              },
+        const answer = await createOrganicPost(account, text, context, {
+          content: {
+            poll: {
+              question,
+              options: pollOptions.map((option) => ({ text: option })),
+              settings: { duration },
             },
           },
-          ["x-restli-id"],
-        );
+        });
 
         // A Posts API create answers 201 with the post URN in x-restli-id.
         // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api?view=li-lms-2026-10
@@ -5153,24 +5164,9 @@ export function linkedin(
             "Reshare a urn:li:share or urn:li:ugcPost post with commentary of at most 3,000 characters.",
           );
 
-        const answer = await exchange(
-          "/rest/posts",
-          context,
-          {
-            author: account.accountId,
-            commentary: escapeCommentary(text),
-            visibility: "PUBLIC",
-            distribution: {
-              feedDistribution: "MAIN_FEED",
-              targetEntities: [],
-              thirdPartyDistributionChannels: [],
-            },
-            lifecycleState: "PUBLISHED",
-            isReshareDisabledByAuthor: false,
-            reshareContext: { parent: postId },
-          },
-          ["x-restli-id"],
-        );
+        const answer = await createOrganicPost(account, text, context, {
+          reshareContext: { parent: postId },
+        });
 
         // A Posts API create answers 201 with the post URN in x-restli-id.
         // https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api?view=li-lms-2026-10
@@ -6614,24 +6610,9 @@ export function linkedin(
 
         // Posts API ReferenceContent (Events API "Post an Event", li-lms-2026-10): 201 Created
         // with the post URN in x-restli-id.
-        const answer = await exchange(
-          "/rest/posts",
-          context,
-          {
-            author: account.accountId,
-            commentary: escapeCommentary(text),
-            visibility: "PUBLIC",
-            distribution: {
-              feedDistribution: "MAIN_FEED",
-              targetEntities: [],
-              thirdPartyDistributionChannels: [],
-            },
-            content: { reference: { id: reference } },
-            lifecycleState: "PUBLISHED",
-            isReshareDisabledByAuthor: false,
-          },
-          ["x-restli-id"],
-        );
+        const answer = await createOrganicPost(account, text, context, {
+          content: { reference: { id: reference } },
+        });
 
         return { postId: createdPostUrn(answer, "events.post") };
       },
