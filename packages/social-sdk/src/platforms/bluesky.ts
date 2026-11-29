@@ -25,7 +25,7 @@ import {
   type RelationshipRecord,
   type SocialAdapter,
 } from "../core/index.js";
-import { SocialError } from "../core/errors.js";
+import { SocialError, type SocialErrorCode } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
 import { normalizeComment, normalizeMetrics } from "../core/projections.js";
 import { abortable, createHttp, HttpError, type HttpErrorData } from "../transport/http.js";
@@ -1793,19 +1793,15 @@ function endpoint(service: string, method: string): URL {
   try {
     base = new URL(service);
   } catch {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "bluesky.configure",
-      message: "Bluesky service must be an absolute URL.",
-    });
+    fail("invalid_config", "bluesky.configure", "Bluesky service must be an absolute URL.");
   }
 
   if (base.protocol !== "https:" || base.username || base.password) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "bluesky.configure",
-      message: "Bluesky service must use HTTPS without embedded credentials.",
-    });
+    fail(
+      "invalid_config",
+      "bluesky.configure",
+      "Bluesky service must use HTTPS without embedded credentials.",
+    );
   }
 
   return new URL(`/xrpc/${method}`, base);
@@ -1821,6 +1817,23 @@ function accountMatches(
 
 function authHeaders(auth: BlueskyAuthorization): HeadersInit {
   return auth.accessJwt === undefined ? {} : { Authorization: `Bearer ${auth.accessJwt}` };
+}
+
+function fail(code: SocialErrorCode, operation: string, message: string, cause?: unknown): never {
+  throw new SocialError({ code, operation, message, cause });
+}
+
+function invalid(operation: string, message: string): never {
+  throw new SocialError({ code: "invalid_input", operation, message });
+}
+
+function unconfirmed(operation: string, message: string): never {
+  throw new SocialError({
+    code: "ambiguous_outcome",
+    operation,
+    message,
+    retryDisposition: { kind: "reconcile-first" },
+  });
 }
 
 function operationError(operation: string, cause: unknown, mutation = true): SocialError {
@@ -1997,13 +2010,10 @@ function writtenRef(value: JsonField, operation: string): BlueskyPostRef {
   const cid = optionalString(record["cid"]);
 
   if (!uri || !isCid(cid))
-    throw new SocialError({
-      code: "ambiguous_outcome",
+    unconfirmed(
       operation,
-      message:
-        "Bluesky accepted the record write but returned no URI and CID. Reconcile before retrying.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+      "Bluesky accepted the record write but returned no URI and CID. Reconcile before retrying.",
+    );
 
   return { uri, cid };
 }
@@ -2052,30 +2062,22 @@ function videoServiceOrigin(value: string | undefined): URL {
   try {
     url = new URL(value ?? DEFAULT_VIDEO_SERVICE);
   } catch {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "bluesky.configure",
-      message: "Bluesky video service must be an absolute URL.",
-    });
+    fail("invalid_config", "bluesky.configure", "Bluesky video service must be an absolute URL.");
   }
 
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/")
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "bluesky.configure",
-      message: "Bluesky video service must be an HTTPS origin without credentials or a path.",
-    });
+    fail(
+      "invalid_config",
+      "bluesky.configure",
+      "Bluesky video service must be an HTTPS origin without credentials or a path.",
+    );
 
   return url;
 }
 
 function serviceDid(value: string, operation: string): string {
   if (!/^did:[a-z]+:[A-Za-z0-9._:%-]{1,2000}$/.test(value))
-    throw new SocialError({
-      code: "invalid_config",
-      operation,
-      message: "Bluesky PDS service DID is malformed.",
-    });
+    fail("invalid_config", operation, "Bluesky PDS service DID is malformed.");
 
   return value;
 }
@@ -2098,12 +2100,11 @@ function videoBlob(value: JsonField): JsonObject {
     size <= 0 ||
     size > MAX_VIDEO_BYTES
   )
-    throw new SocialError({
-      code: "media_error",
-      operation: "bluesky.video.job",
-      message: "Bluesky returned a video blob that cannot be embedded.",
-      retryDisposition: { kind: "never" },
-    });
+    fail(
+      "media_error",
+      "bluesky.video.job",
+      "Bluesky returned a video blob that cannot be embedded.",
+    );
 
   return { $type: "blob", ref: { $link: link }, mimeType: "video/mp4", size };
 }
@@ -2115,11 +2116,7 @@ function videoJob(value: JsonField, did: string): BlueskyVideoJob {
   const owner = string(job["did"]);
 
   if (owner !== did)
-    throw new SocialError({
-      code: "unauthorized",
-      operation: "bluesky.video.job",
-      message: "Bluesky video job belongs to a different DID.",
-    });
+    fail("unauthorized", "bluesky.video.job", "Bluesky video job belongs to a different DID.");
 
   const progress = optionalNumber(job["progress"]);
 
@@ -2302,7 +2299,7 @@ function linkFacets(text: string): RichTextFacet[] {
 }
 
 function invalidRichText(message: string, operation = "bluesky.prepare"): never {
-  throw new SocialError({ code: "invalid_input", operation, message });
+  invalid(operation, message);
 }
 
 /** Caller-supplied publish options arrive untyped; this only admits non-array objects. */
@@ -2372,12 +2369,7 @@ function viaRef(
   if (via === undefined) return undefined;
 
   if (!uri.test(via.uri) || !CID.test(via.cid))
-    throw new SocialError({
-      code: "invalid_input",
-      operation,
-      message: `via must be the AT-URI and CID of ${what}.`,
-      retryDisposition: { kind: "never" },
-    });
+    invalid(operation, `via must be the AT-URI and CID of ${what}.`);
 
   return { uri: via.uri, cid: via.cid };
 }
@@ -2408,11 +2400,7 @@ function blobRef(value: JsonField, operation: string): JsonObject {
     !Number.isSafeInteger(size) ||
     size < 0
   )
-    throw new SocialError({
-      code: "upstream_failure",
-      operation,
-      message: "Bluesky returned an invalid blob reference.",
-    });
+    fail("upstream_failure", operation, "Bluesky returned an invalid blob reference.");
 
   return { $type: "blob", ref: { $link: link }, mimeType, size };
 }
@@ -3134,11 +3122,11 @@ function projectPublic(value: JsonField, projection: PublicProjection): JsonObje
 
     if (item !== undefined) {
       if (!isBoolean(item))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.posts.list",
-          message: "Bluesky returned an invalid public boolean field.",
-        });
+        fail(
+          "upstream_failure",
+          "bluesky.posts.list",
+          "Bluesky returned an invalid public boolean field.",
+        );
       result[field] = item;
     }
   }
@@ -3342,11 +3330,7 @@ async function readMedia(
 
     if (source.kind === "blob") {
       if (source.blob.size > MAX_IMAGE_BYTES)
-        throw new SocialError({
-          code: "media_error",
-          operation: "bluesky.uploadBlob",
-          message: "Image exceeds the 2,000,000-byte limit.",
-        });
+        fail("media_error", "bluesky.uploadBlob", "Image exceeds the 2,000,000-byte limit.");
 
       return {
         bytes: await readBinary(source.blob.stream(), MAX_IMAGE_BYTES, controller.signal),
@@ -3364,11 +3348,11 @@ async function readMedia(
       const url = httpsUrl(source.url);
 
       if (!allowMediaHost(url.hostname))
-        throw new SocialError({
-          code: "media_error",
-          operation: "bluesky.uploadBlob",
-          message: "Remote image host is outside the configured egress policy.",
-        });
+        fail(
+          "media_error",
+          "bluesky.uploadBlob",
+          "Remote image host is outside the configured egress policy.",
+        );
 
       const pending = fetchWithoutRedirects(fetcher, url, { signal: controller.signal });
       void pending.then(
@@ -3387,11 +3371,11 @@ async function readMedia(
       ) {
         void response.body?.cancel().catch(() => undefined);
 
-        throw new SocialError({
-          code: "media_error",
-          operation: "bluesky.uploadBlob",
-          message: "Remote image was unavailable or exceeded its byte limit.",
-        });
+        fail(
+          "media_error",
+          "bluesky.uploadBlob",
+          "Remote image was unavailable or exceeded its byte limit.",
+        );
       }
 
       return {
@@ -3402,19 +3386,14 @@ async function readMedia(
       };
     }
 
-    throw new SocialError({
-      code: "media_error",
-      operation: "bluesky.uploadBlob",
-      message: "This image source cannot be uploaded.",
-    });
+    return fail("media_error", "bluesky.uploadBlob", "This image source cannot be uploaded.");
   } catch (error) {
     if (controller.signal.aborted)
-      throw new SocialError({
-        code: context.signal?.aborted ? "cancelled" : "timeout",
-        operation: "bluesky.uploadBlob",
-        message: "Image preparation was interrupted before publication.",
-        retryDisposition: { kind: "never" },
-      });
+      fail(
+        context.signal?.aborted ? "cancelled" : "timeout",
+        "bluesky.uploadBlob",
+        "Image preparation was interrupted before publication.",
+      );
 
     throw error;
   } finally {
@@ -3441,24 +3420,24 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
   if (options.session) {
     if (options.session.did !== auth.did)
-      throw new SocialError({
-        code: "invalid_config",
-        operation: "bluesky.configure",
-        message: "OAuth session DID must match the configured account DID.",
-      });
+      fail(
+        "invalid_config",
+        "bluesky.configure",
+        "OAuth session DID must match the configured account DID.",
+      );
 
     if (auth.accessJwt !== undefined)
-      throw new SocialError({
-        code: "invalid_config",
-        operation: "bluesky.configure",
-        message: "Use OAuth session transport or bearer credentials, not both.",
-      });
+      fail(
+        "invalid_config",
+        "bluesky.configure",
+        "Use OAuth session transport or bearer credentials, not both.",
+      );
   } else if (auth.accessJwt === undefined) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "bluesky.configure",
-      message: "Bluesky authorization requires accessJwt or an OAuth session.",
-    });
+    fail(
+      "invalid_config",
+      "bluesky.configure",
+      "Bluesky authorization requires accessJwt or an OAuth session.",
+    );
   }
 
   const service = auth.service;
@@ -3747,12 +3726,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           answer.body,
         )
       )
-        throw new SocialError({
-          code: "ambiguous_outcome",
-          operation: `bluesky.${method}`,
-          message: "Bluesky received the write but did not confirm it. Reconcile before retrying.",
-          retryDisposition: { kind: "reconcile-first" },
-        });
+        unconfirmed(
+          `bluesky.${method}`,
+          "Bluesky received the write but did not confirm it. Reconcile before retrying.",
+        );
 
       return answer.body;
     } catch (error) {
@@ -3779,12 +3756,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
     // A listener does not replay an earlier abort, so check before sending.
     if (context.signal?.aborted)
-      throw new SocialError({
-        code: "cancelled",
-        operation,
-        message: "The request was cancelled before it was sent.",
-        retryDisposition: { kind: "never" },
-      });
+      fail("cancelled", operation, "The request was cancelled before it was sent.");
 
     const controller = new AbortController();
 
@@ -3824,15 +3796,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (error instanceof SocialError) throw error;
 
       if (controller.signal.aborted)
-        throw new SocialError({
-          code: context.signal?.aborted ? "cancelled" : "timeout",
+        fail(
+          context.signal?.aborted ? "cancelled" : "timeout",
           operation,
-          message: context.signal?.aborted
+          context.signal?.aborted
             ? "The request was cancelled."
             : "The request exceeded its time limit.",
-          retryDisposition: { kind: "never" },
-          cause: error,
-        });
+          error,
+        );
 
       throw operationError(operation, error, false);
     } finally {
@@ -3848,18 +3819,18 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const status = object(await xrpc("com.atproto.server.checkAccountStatus", context));
 
       if (!isBoolean(status["activated"]) || !isBoolean(status["validDid"]))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.accounts.get",
-          message: "Bluesky returned an invalid authenticated account status.",
-        });
+        fail(
+          "upstream_failure",
+          "bluesky.accounts.get",
+          "Bluesky returned an invalid authenticated account status.",
+        );
 
       if (!status["activated"] || !status["validDid"])
-        throw new SocialError({
-          code: "ineligible_account",
-          operation: "bluesky.accounts.get",
-          message: "Bluesky account is inactive or its DID is not valid for this PDS.",
-        });
+        fail(
+          "ineligible_account",
+          "bluesky.accounts.get",
+          "Bluesky account is inactive or its DID is not valid for this PDS.",
+        );
 
       return { did: auth.did, ...definedFields({ handle: options.session.handle }) };
     }
@@ -3868,11 +3839,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const did = string(session["did"]);
 
     if (did !== auth.did)
-      throw new SocialError({
-        code: "unauthorized",
-        operation: "bluesky.accounts.get",
-        message: "The configured credential belongs to a different DID.",
-      });
+      fail(
+        "unauthorized",
+        "bluesky.accounts.get",
+        "The configured credential belongs to a different DID.",
+      );
 
     return { did, ...definedFields({ handle: optionalString(session["handle"]) }) };
   }
@@ -3902,37 +3873,17 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const operation = "bluesky.applyWrites";
 
     if (writes.length === 0 || writes.length > MAX_APPLY_WRITES)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: `applyWrites takes 1 to ${MAX_APPLY_WRITES} writes.`,
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, `applyWrites takes 1 to ${MAX_APPLY_WRITES} writes.`);
 
     const wire = writes.map((write): JsonObject => {
       if (!NSID.test(write.collection))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Each write needs a valid collection NSID.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Each write needs a valid collection NSID.");
 
       if (write.rkey !== undefined && (!RKEY.test(write.rkey) || /^\.{1,2}$/.test(write.rkey)))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Record keys must use the AT Protocol record-key syntax.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Record keys must use the AT Protocol record-key syntax.");
 
       if (write.action !== "delete" && write.value["$type"] !== write.collection)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Each record value needs a $type equal to its collection.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Each record value needs a $type equal to its collection.");
 
       return write.action === "delete"
         ? {
@@ -4016,12 +3967,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         }),
       };
     } catch {
-      throw new SocialError({
-        code: "ambiguous_outcome",
+      unconfirmed(
         operation,
-        message: "Bluesky accepted applyWrites but returned unreadable results. Reconcile first.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+        "Bluesky accepted applyWrites but returned unreadable results. Reconcile first.",
+      );
     }
   }
 
@@ -4197,12 +4146,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const first = results[0];
 
     if (first?.uri !== uri || first.cid === undefined || !first.cid)
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: "bluesky.publish",
-        message: "Bluesky did not confirm the post in the applyWrites result. Reconcile first.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      unconfirmed(
+        "bluesky.publish",
+        "Bluesky did not confirm the post in the applyWrites result. Reconcile first.",
+      );
 
     return { uri, cid: first.cid };
   }
@@ -4289,12 +4236,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const didDoc = session["didDoc"];
 
     if (session["did"] !== auth.did || didDoc === undefined)
-      throw new SocialError({
-        code: "invalid_config",
-        operation: "bluesky.video.upload",
-        message:
-          "The session did not include a DID document for this account. Configure pdsDid for video uploads.",
-      });
+      fail(
+        "invalid_config",
+        "bluesky.video.upload",
+        "The session did not include a DID document for this account. Configure pdsDid for video uploads.",
+      );
 
     const document = object(didDoc);
 
@@ -4305,11 +4251,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     });
 
     if (document["id"] !== auth.did || pds === undefined)
-      throw new SocialError({
-        code: "invalid_config",
-        operation: "bluesky.video.upload",
-        message: "The DID document does not name a PDS for this account. Configure pdsDid.",
-      });
+      fail(
+        "invalid_config",
+        "bluesky.video.upload",
+        "The DID document does not name a PDS for this account. Configure pdsDid.",
+      );
 
     let host: string;
 
@@ -4319,11 +4265,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (url.protocol !== "https:") throw new Error("PDS endpoint must use HTTPS");
       host = url.host;
     } catch {
-      throw new SocialError({
-        code: "invalid_config",
-        operation: "bluesky.video.upload",
-        message: "The DID document names an invalid PDS endpoint. Configure pdsDid.",
-      });
+      fail(
+        "invalid_config",
+        "bluesky.video.upload",
+        "The DID document names an invalid PDS endpoint. Configure pdsDid.",
+      );
     }
 
     return serviceDid(`did:web:${host.replace(":", "%3A")}`, "bluesky.video.upload");
@@ -4450,23 +4396,16 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     assertNativeAccount(input.account, context, operation);
 
     if (!VIDEO_UPLOAD_JOB_ID.test(input.jobId))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Bluesky video upload job ID is malformed.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "Bluesky video upload job ID is malformed.");
 
     return context;
   }
 
   function invalidMultipartInput(operation: string): never {
-    throw new SocialError({
-      code: "invalid_input",
+    invalid(
       operation,
-      message: `Bluesky multipart video upload requires a non-empty video/mp4 of at most ${MAX_VIDEO_BYTES} bytes, a plain file name, and positive integer duration and dimension hints.`,
-      retryDisposition: { kind: "never" },
-    });
+      `Bluesky multipart video upload requires a non-empty video/mp4 of at most ${MAX_VIDEO_BYTES} bytes, a plain file name, and positive integer duration and dimension hints.`,
+    );
   }
 
   /** Validates a normalized video attachment and returns its MP4 bytes without I/O. */
@@ -4477,12 +4416,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       media.mimeType ?? (source.kind === "blob" ? source.blob.type || undefined : undefined);
 
     if (media.kind !== "video" || source.kind !== "blob" || mimeType !== "video/mp4")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "media.upload",
-        message: "Bluesky video upload requires one video/mp4 Blob.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid("media.upload", "Bluesky video upload requires one video/mp4 Blob.");
 
     return source.blob;
   }
@@ -4514,11 +4448,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         const lxm = /^\/xrpc\/([A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+){2,})$/.exec(path)?.[1];
 
         if (lxm === undefined)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "native.request",
-            message: "Bluesky video service raw requests use /xrpc/<nsid> paths.",
-          });
+          invalid("native.request", "Bluesky video service raw requests use /xrpc/<nsid> paths.");
 
         const token = await serviceToken(
           `did:web:${videoOrigin.host.replace(":", "%3A")}`,
@@ -4548,11 +4478,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     operation: string,
   ) => {
     if (!accountMatches(selected, auth, backend) || context.backendInstance !== backend)
-      throw new SocialError({
-        code: "unauthorized",
-        operation,
-        message: "Account reference does not belong to this Bluesky adapter.",
-      });
+      fail("unauthorized", operation, "Account reference does not belong to this Bluesky adapter.");
   };
 
   const pageQuery = (
@@ -4562,11 +4488,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const limit = input.limit ?? 50;
 
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Page size must be between 1 and 100.",
-      });
+      invalid(operation, "Page size must be between 1 and 100.");
 
     return new URLSearchParams({
       limit: String(limit),
@@ -4580,11 +4502,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const key = uri.startsWith(prefix) ? uri.slice(prefix.length) : "";
 
     if (!/^[A-Za-z0-9._~:-]{1,512}$/.test(key) || key === "." || key === "..")
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "bluesky.record.delete",
-        message: "Record URI must belong to this account.",
-      });
+      invalid("bluesky.record.delete", "Record URI must belong to this account.");
 
     return key;
   };
@@ -4596,11 +4514,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
   const feedPage = (response: JsonObject, operation: string): BlueskyFeedPageResult => {
     if (response["feed"] === undefined)
-      throw new SocialError({
-        code: "upstream_failure",
-        operation,
-        message: "Bluesky feed response did not include a feed array.",
-      });
+      fail("upstream_failure", operation, "Bluesky feed response did not include a feed array.");
 
     return {
       feed: array(response["feed"]).map((entry) => object(entry)),
@@ -4618,12 +4532,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const cleaned = values.map((value) => value.trim());
 
     if (cleaned.length === 0 || cleaned.length > max || cleaned.some((value) => !value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: `Provide 1 to ${max} ${what}.`,
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, `Provide 1 to ${max} ${what}.`);
 
     return cleaned;
   };
@@ -4734,11 +4643,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       push = preference["push"];
 
     if ((include !== "all" && include !== "follows") || !isBoolean(push))
-      throw new SocialError({
-        code: "upstream_failure",
+      fail(
+        "upstream_failure",
         operation,
-        message: "Bluesky returned an invalid chat notification preference.",
-      });
+        "Bluesky returned an invalid chat notification preference.",
+      );
 
     return { include, push };
   };
@@ -4787,24 +4696,13 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
   const joinRule = (value: string, operation: string): string => {
     if (value !== "anyone" && value !== "followedByOwner")
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "joinRule must be anyone or followedByOwner.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "joinRule must be anyone or followedByOwner.");
 
     return value;
   };
 
   const memberDid = (value: string, operation: string): string => {
-    if (!DID.test(value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "member must be a DID.",
-        retryDisposition: { kind: "never" },
-      });
+    if (!DID.test(value)) invalid(operation, "member must be a DID.");
 
     return value;
   };
@@ -4813,13 +4711,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   const requiredText = (value: string, operation: string, what: string): string => {
     const trimmed = value.trim();
 
-    if (!trimmed)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: `Provide a ${what}.`,
-        retryDisposition: { kind: "never" },
-      });
+    if (!trimmed) invalid(operation, `Provide a ${what}.`);
 
     return trimmed;
   };
@@ -4837,25 +4729,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   };
 
   const emailAddress = (value: string, operation: string): string => {
-    if (!/^[^\s@]+@[^\s@]+$/.test(value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Provide an email address.",
-        retryDisposition: { kind: "never" },
-      });
+    if (!/^[^\s@]+@[^\s@]+$/.test(value)) invalid(operation, "Provide an email address.");
 
     return value;
   };
 
   const phoneNumber = (value: string, operation: string): string => {
     if (!/^\+[1-9][0-9]{6,14}$/.test(value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Phone numbers must be in E.164 format, such as +12125550123.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "Phone numbers must be in E.164 format, such as +12125550123.");
 
     return value;
   };
@@ -4865,48 +4746,27 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     if (value === undefined) return undefined;
 
     if (!Number.isSafeInteger(value) || value < 1 || value > max)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: `Page size must be between 1 and ${max}.`,
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, `Page size must be between 1 and ${max}.`);
 
     return String(value);
   };
 
   const countryCode = (value: string, operation: string): string => {
     if (!/^[A-Za-z]{2}$/.test(value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "countryCode must be a two-letter ISO 3166-1 code.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "countryCode must be a two-letter ISO 3166-1 code.");
 
     return value.toUpperCase();
   };
 
   const atUri = (value: string, operation: string): string => {
-    if (!/^at:\/\/[^\s/]+(\/[^\s/]+){0,2}$/.test(value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Expected an AT-URI.",
-        retryDisposition: { kind: "never" },
-      });
+    if (!/^at:\/\/[^\s/]+(\/[^\s/]+){0,2}$/.test(value)) invalid(operation, "Expected an AT-URI.");
 
     return value;
   };
 
   const convoId = (value: string, operation: string): string => {
     if (!/^[\x21-\x7e]{1,256}$/.test(value))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Conversation and message IDs are opaque printable strings.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "Conversation and message IDs are opaque printable strings.");
 
     return value;
   };
@@ -4915,12 +4775,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const dids = identifiers(values, max, operation, "member DIDs");
 
     if (dids.some((value) => !/^did:[a-z]+:[A-Za-z0-9._:%-]{1,2000}$/.test(value)))
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Chat members are identified by DID.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "Chat members are identified by DID.");
 
     return dids;
   };
@@ -4932,12 +4787,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       graphemeCount(value) > 50 ||
       new TextEncoder().encode(value).byteLength > 500
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "Group chat names need 1 to 50 graphemes and at most 500 bytes.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "Group chat names need 1 to 50 graphemes and at most 500 bytes.");
 
     return value;
   };
@@ -4992,12 +4842,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     const operation = "bluesky.chat.reaction";
 
     if (!input.value || input.value.length > 64 || graphemeCount(input.value) !== 1)
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "A chat reaction is a single emoji.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid(operation, "A chat reaction is a single emoji.");
 
     return decodedProcedure(
       input.account,
@@ -5235,11 +5080,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           const isValid = entry["isValid"];
 
           if (!isBoolean(isValid))
-            throw new SocialError({
-              code: "upstream_failure",
-              operation: "bluesky.profile.verification",
-              message: "Bluesky returned a verification without isValid.",
-            });
+            fail(
+              "upstream_failure",
+              "bluesky.profile.verification",
+              "Bluesky returned a verification without isValid.",
+            );
 
           return {
             issuer: string(entry["issuer"]),
@@ -5305,13 +5150,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             new TextEncoder().encode(input.description).byteLength > 3000)) ||
         feeds.length > 3
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "A starter pack needs a 1-50 grapheme name, at most a 300 grapheme description, and at most 3 feeds.",
-          retryDisposition: { kind: "never" },
-        });
+          "A starter pack needs a 1-50 grapheme name, at most a 300 grapheme description, and at most 3 feeds.",
+        );
 
       recordKey(input.listUri, "app.bsky.graph.list");
 
@@ -5408,11 +5250,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const rkey = input.repostUri.startsWith(prefix) ? input.repostUri.slice(prefix.length) : "";
 
       if (!RKEY.test(rkey) || /^\.{1,2}$/.test(rkey))
-        throw new SocialError({
-          code: "unauthorized",
-          operation,
-          message: "Repost record must belong to this Bluesky account.",
-        });
+        fail("unauthorized", operation, "Repost record must belong to this Bluesky account.");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({ repo: auth.did, collection: "app.bsky.feed.repost", rkey }),
@@ -5422,12 +5260,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.bookmarks.create";
 
       if (!POST_URI.test(input.post.uri) || !CID.test(input.post.cid))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Bookmarks need a post AT-URI and CID.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Bookmarks need a post AT-URI and CID.");
 
       await voidProcedure(
         input.account,
@@ -5478,12 +5311,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const limit = input.limit ?? 50;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 250)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "queryLabels page size must be between 1 and 250.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "queryLabels page size must be between 1 and 250.");
 
       const query = withParams(new URLSearchParams({ limit: String(limit) }), {
         cursor: input.cursor || undefined,
@@ -5508,11 +5336,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const count = response["count"];
 
       if (!isFiniteNumber(count) || !Number.isSafeInteger(count) || count < 0)
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.notifications.unread",
-          message: "Bluesky returned an invalid unread count.",
-        });
+        fail(
+          "upstream_failure",
+          "bluesky.notifications.unread",
+          "Bluesky returned an invalid unread count.",
+        );
 
       return count;
     },
@@ -5574,12 +5402,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.notifications.subscribe";
 
       if (!/^did:[a-z]+:[A-Za-z0-9._:%-]{1,2000}$/.test(input.subject))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Activity subscriptions need the subject account's DID.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Activity subscriptions need the subject account's DID.");
 
       // The output is `{ subject, activitySubscription? }` for the subject that changed.
       return decodedProcedure(
@@ -5615,12 +5438,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const mimeType = (input.mimeType ?? input.blob.type).toLowerCase();
 
       if (input.blob.size === 0 || !/^[a-z0-9.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(mimeType))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "uploadBlob needs a non-empty Blob and a type/subtype MIME type.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "uploadBlob needs a non-empty Blob and a type/subtype MIME type.");
 
       const response = object(
         await xrpc("com.atproto.repo.uploadBlob", context, {
@@ -5697,12 +5515,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, operation);
 
       if (!POST_URI.test(input.quoteUri))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "quoteUri must be the AT-URI of the post that quotes yours.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "quoteUri must be the AT-URI of the post that quotes yours.");
 
       return upsertGate(
         "app.bsky.feed.postgate",
@@ -5718,12 +5531,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             : previous.filter((uri) => uri !== input.quoteUri);
 
           if (detached.length > 50)
-            throw new SocialError({
-              code: "invalid_input",
-              operation,
-              message: "A postgate can detach at most 50 quoting posts.",
-              retryDisposition: { kind: "never" },
-            });
+            invalid(operation, "A postgate can detach at most 50 quoting posts.");
 
           return {
             ...current,
@@ -5797,11 +5605,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const post = posts.find((value) => object(value)["uri"] === input.uri);
 
       if (post === undefined)
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.getPost",
-          message: "Bluesky post was not found.",
-        });
+        fail("upstream_failure", "bluesky.getPost", "Bluesky post was not found.");
 
       return object(post);
     },
@@ -5817,12 +5621,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         ["parentHeight", input.parentHeight],
       ] as const)
         if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > 1000))
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "bluesky.getPostThread",
-            message: `${name} must be an integer from 0 to 1000.`,
-            retryDisposition: { kind: "never" },
-          });
+          invalid("bluesky.getPostThread", `${name} must be an integer from 0 to 1000.`);
 
       const query = withParams(new URLSearchParams({ uri: input.uri }), {
         depth: input.depth === undefined ? undefined : String(input.depth),
@@ -5837,45 +5636,25 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       const queryText = input.query.trim();
 
-      if (!queryText)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.search.posts",
-          message: "Bluesky search query is required.",
-          retryDisposition: { kind: "never" },
-        });
+      if (!queryText) invalid("bluesky.search.posts", "Bluesky search query is required.");
 
       const limit = input.limit ?? 50;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.search.posts",
-          message: "Bluesky search page size must be between 1 and 100.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid("bluesky.search.posts", "Bluesky search page size must be between 1 and 100.");
 
       if (input.sort !== undefined && input.sort !== "latest" && input.sort !== "top")
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.search.posts",
-          message: "Bluesky search sort must be latest or top.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid("bluesky.search.posts", "Bluesky search sort must be latest or top.");
 
       if (input.scope === "all")
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.search.posts",
-          message: "Bluesky search does not support scope 'all'.",
-        });
+        invalid("bluesky.search.posts", "Bluesky search does not support scope 'all'.");
 
       if (input.context !== undefined && input.context.backendInstance !== backend)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "bluesky.search.posts",
-          message: "Account reference does not belong to this Bluesky adapter.",
-        });
+        fail(
+          "unauthorized",
+          "bluesky.search.posts",
+          "Account reference does not belong to this Bluesky adapter.",
+        );
 
       const query = new URLSearchParams({ q: queryText, limit: String(limit) });
 
@@ -5920,11 +5699,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         !accountMatches(input.account, auth, backend) ||
         (input.context && input.context.backendInstance !== backend)
       )
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "bluesky.reactions.like",
-          message: "Account reference does not belong to this Bluesky adapter.",
-        });
+        fail(
+          "unauthorized",
+          "bluesky.reactions.like",
+          "Account reference does not belong to this Bluesky adapter.",
+        );
 
       if (
         !/^at:\/\/did:[a-z]+:[A-Za-z0-9._:%-]+\/app\.bsky\.feed\.post\/[A-Za-z0-9._~:-]{1,512}$/.test(
@@ -5932,11 +5711,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         ) ||
         !/^[A-Za-z0-9]{1,2048}$/.test(input.post.cid)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.reactions.like",
-          message: "Provide the native post URI and CID returned by a Bluesky read.",
-        });
+        invalid(
+          "bluesky.reactions.like",
+          "Provide the native post URI and CID returned by a Bluesky read.",
+        );
 
       const likeVia = viaRef(input.via, REPOST_URI, "bluesky.reactions.like", "a repost record");
 
@@ -5973,12 +5751,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         !isString(cid) ||
         !cid
       )
-        throw new SocialError({
-          code: "ambiguous_outcome",
-          operation: "bluesky.reactions.like",
-          message: "Bluesky did not return an owned like record. Reconcile before retrying.",
-          retryDisposition: { kind: "reconcile-first" },
-        });
+        unconfirmed(
+          "bluesky.reactions.like",
+          "Bluesky did not return an owned like record. Reconcile before retrying.",
+        );
 
       return { uri, cid };
     },
@@ -5987,11 +5763,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         !accountMatches(input.account, auth, backend) ||
         (input.context && input.context.backendInstance !== backend)
       )
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "bluesky.reactions.unlike",
-          message: "Account reference does not belong to this Bluesky adapter.",
-        });
+        fail(
+          "unauthorized",
+          "bluesky.reactions.unlike",
+          "Account reference does not belong to this Bluesky adapter.",
+        );
 
       const context = input.context ?? {
         correlationId: "bluesky-unlike",
@@ -6004,11 +5780,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const recordKey = input.likeUri.startsWith(prefix) ? input.likeUri.slice(prefix.length) : "";
 
       if (!/^[A-Za-z0-9._~:-]{1,512}$/.test(recordKey) || recordKey === "." || recordKey === "..")
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "bluesky.reactions.unlike",
-          message: "Like record must belong to this Bluesky account.",
-        });
+        fail(
+          "unauthorized",
+          "bluesky.reactions.unlike",
+          "Like record must belong to this Bluesky account.",
+        );
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({ repo: auth.did, collection: "app.bsky.feed.like", rkey: recordKey }),
@@ -6073,11 +5849,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const rkey = input.post.uri.startsWith(prefix) ? input.post.uri.slice(prefix.length) : "";
 
       if (!rkey)
-        throw new SocialError({
-          code: "unauthorized",
-          operation: "bluesky.delete",
-          message: "Post URI does not belong to this account.",
-        });
+        fail("unauthorized", "bluesky.delete", "Post URI does not belong to this account.");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({ repo: auth.did, collection: "app.bsky.feed.post", rkey }),
@@ -6097,12 +5869,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         name.length > 255 ||
         [...name].some((char) => char.charCodeAt(0) < 0x20 || char === "/" || char === "\\")
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.video.upload",
-          message: `Bluesky video upload requires a non-empty video/mp4 Blob of at most ${MAX_VIDEO_BYTES} bytes and a plain file name.`,
-          retryDisposition: { kind: "never" },
-        });
+        invalid(
+          "bluesky.video.upload",
+          `Bluesky video upload requires a non-empty video/mp4 Blob of at most ${MAX_VIDEO_BYTES} bytes and a plain file name.`,
+        );
 
       const token = await serviceToken(
         await pdsAudience(context),
@@ -6133,12 +5903,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, "bluesky.video.job");
 
       if (!/^[\x21-\x7e]{1,256}$/.test(input.jobId))
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.video.job",
-          message: "Bluesky video job ID is malformed.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid("bluesky.video.job", "Bluesky video job ID is malformed.");
 
       const response = object(
         await videoRequest(
@@ -6240,21 +6005,15 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         const parts = videoParts(size, session.partSizeBytes);
 
         if (parts.length !== session.partCount)
-          throw new SocialError({
-            code: "upstream_failure",
+          fail(
+            "upstream_failure",
             operation,
-            message: "Bluesky returned a part plan that does not match the video size.",
-            retryDisposition: { kind: "never" },
-          });
+            "Bluesky returned a part plan that does not match the video size.",
+          );
 
         for (const part of parts) {
           if (context.signal?.aborted === true)
-            throw new SocialError({
-              code: "cancelled",
-              operation,
-              message: "Bluesky multipart video upload was cancelled.",
-              retryDisposition: { kind: "never" },
-            });
+            fail("cancelled", operation, "Bluesky multipart video upload was cancelled.");
 
           if (nowMs() >= current.expiresAt - VIDEO_TOKEN_REFRESH_MARGIN_MS)
             current = await uploadToken(aud, context);
@@ -6320,12 +6079,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         input.part.size <= 0 ||
         input.part.size > MAX_VIDEO_BYTES
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Bluesky video part needs a part number from 1 and a non-empty Blob.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Bluesky video part needs a part number from 1 and a non-empty Blob.");
 
       const { token } = await uploadToken(await pdsAudience(context), context);
 
@@ -6552,12 +6306,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const context = nativeContext(input.context, "bluesky.feeds.feed");
       assertNativeAccount(input.account, context, "bluesky.feeds.feed");
 
-      if (!input.feed.trim())
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.feeds.feed",
-          message: "Feed generator AT-URI is required.",
-        });
+      if (!input.feed.trim()) invalid("bluesky.feeds.feed", "Feed generator AT-URI is required.");
 
       const q = pageQuery(input, "bluesky.feeds.feed");
 
@@ -6588,11 +6337,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, "bluesky.profiles.search");
 
       if (!input.query.trim())
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.profiles.search",
-          message: "Actor search query is required.",
-        });
+        invalid("bluesky.profiles.search", "Actor search query is required.");
 
       const q = pageQuery(input);
       q.set("q", input.query.trim());
@@ -6604,20 +6349,12 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, "bluesky.profiles.search");
 
       if (!input.query.trim())
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.profiles.search",
-          message: "Actor search query is required.",
-        });
+        invalid("bluesky.profiles.search", "Actor search query is required.");
 
       const limit = input.limit ?? 8;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.profiles.search",
-          message: "Page size must be between 1 and 100.",
-        });
+        invalid("bluesky.profiles.search", "Page size must be between 1 and 100.");
 
       const q = new URLSearchParams({ q: input.query.trim(), limit: String(limit) });
 
@@ -6800,11 +6537,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       } while (record === undefined && cursor !== undefined);
 
       if (record === undefined)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.lists.unblock",
-          message: "No list block record was found for this list.",
-        });
+        invalid("bluesky.lists.unblock", "No list block record was found for this list.");
 
       await xrpc("com.atproto.repo.deleteRecord", context, {
         body: JSON.stringify({
@@ -6819,12 +6552,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, "bluesky.moderation.report");
 
       if (input.modTool !== undefined && !input.modTool.name.trim())
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.moderation.report",
-          message: "modTool.name must name the reporting tool.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid("bluesky.moderation.report", "modTool.name must name the reporting tool.");
 
       const body = {
         reasonType: input.reasonType,
@@ -6868,11 +6596,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const limit = input.limit ?? 50;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.notifications.list",
-          message: "Page size must be between 1 and 100.",
-        });
+        invalid("bluesky.notifications.list", "Page size must be between 1 and 100.");
 
       const query = withParams(new URLSearchParams({ limit: String(limit) }), {
         cursor: input.cursor || undefined,
@@ -6907,12 +6631,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, "bluesky.profile.update");
 
       if (input.profile["$type"] !== "app.bsky.actor.profile")
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.profile.update",
-          message: "The profile record needs $type app.bsky.actor.profile.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid("bluesky.profile.update", "The profile record needs $type app.bsky.actor.profile.");
 
       await xrpc("com.atproto.repo.putRecord", context, {
         body: JSON.stringify({
@@ -6974,13 +6693,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             (mimeType, size) => mimeType.startsWith("image/") && size <= MAX_LINK_THUMB_BYTES,
           ))
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "A live status needs an https stream URL, durationMinutes of at least 1, and an optional image thumb of at most 1,000,000 bytes.",
-          retryDisposition: { kind: "never" },
-        });
+          "A live status needs an https stream URL, durationMinutes of at least 1, and an optional image thumb of at most 1,000,000 bytes.",
+        );
 
       return writtenRef(
         await xrpc("com.atproto.repo.putRecord", context, {
@@ -7041,12 +6757,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, operation);
 
       if (!["followers", "mutuals", "none"].includes(input.allowSubscriptions))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "allowSubscriptions must be followers, mutuals, or none.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "allowSubscriptions must be followers, mutuals, or none.");
 
       return putSelfRecord(
         "app.bsky.notification.declaration",
@@ -7087,12 +6798,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         !audiences.includes(input.allowIncoming) ||
         (input.allowGroupInvites !== undefined && !audiences.includes(input.allowGroupInvites))
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "allowIncoming and allowGroupInvites must be all, following, or none.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "allowIncoming and allowGroupInvites must be all, following, or none.");
 
       return putSelfRecord(
         "chat.bsky.actor.declaration",
@@ -7122,11 +6828,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         !isBoolean(canCreateGroups) ||
         !isFiniteNumber(groupMemberLimit)
       )
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.chat.status",
-          message: "Bluesky returned an invalid chat status.",
-        });
+        fail("upstream_failure", "bluesky.chat.status", "Bluesky returned an invalid chat status.");
 
       return { chatDisabled, canCreateGroups, groupMemberLimit };
     },
@@ -7166,12 +6868,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       assertNativeAccount(input.account, context, operation);
 
       if (!LIST_RECORD_URI.test(input.listUri))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "listUri must be a DID-based app.bsky.graph.list AT-URI.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "listUri must be a DID-based app.bsky.graph.list AT-URI.");
 
       return createOwnRecord(
         "app.bsky.graph.referencelistoptout",
@@ -7207,13 +6904,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
               ["image/png", "image/jpeg", "image/webp"].includes(mimeType) && size <= 100_000,
           ))
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "A profile link needs an https URL, a title of at most 40 graphemes, and an optional PNG, JPEG, or WebP icon of at most 100,000 bytes.",
-          retryDisposition: { kind: "never" },
-        });
+          "A profile link needs an https URL, a title of at most 40 graphemes, and an optional PNG, JPEG, or WebP icon of at most 100,000 bytes.",
+        );
 
       return createOwnRecord(
         "app.bsky.actor.link",
@@ -7257,13 +6951,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
               (mimeType === "image/png" || mimeType === "image/jpeg") && size <= 1_000_000,
           ))
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "A feed generator needs a record key, a service DID, a displayName of 1 to 24 graphemes, a description of at most 300, and an optional PNG or JPEG avatar of at most 1,000,000 bytes.",
-          retryDisposition: { kind: "never" },
-        });
+          "A feed generator needs a record key, a service DID, a displayName of 1 to 24 graphemes, a description of at most 300, and an optional PNG or JPEG avatar of at most 1,000,000 bytes.",
+        );
 
       const facets = description === undefined ? [] : richTextFacets(description, []);
 
@@ -7324,13 +7015,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         invalidDefinition ||
         (input.subjectCollections ?? []).some((collection) => !NSID.test(collection))
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "A labeler declaration needs label values, valid label definitions (lowercase identifier, severity, blurs, and at least one locale), and NSID subject collections.",
-          retryDisposition: { kind: "never" },
-        });
+          "A labeler declaration needs label values, valid label definitions (lowercase identifier, severity, blurs, and at least one locale), and NSID subject collections.",
+        );
 
       return putSelfRecord(
         "app.bsky.labeler.service",
@@ -7391,12 +7079,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           return !isString(type) || !type.startsWith("app.bsky.actor.defs#");
         })
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Each preference needs an app.bsky.actor.defs# $type.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Each preference needs an app.bsky.actor.defs# $type.");
 
       await voidProcedure(
         input.account,
@@ -7415,11 +7098,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const limit = input.limit ?? 50;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.feeds.list",
-          message: "Page size must be between 1 and 100.",
-        });
+        invalid("bluesky.feeds.list", "Page size must be between 1 and 100.");
 
       const query = new URLSearchParams({
         limit: String(limit),
@@ -7435,11 +7114,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const limit = input.limit ?? 50;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.chat.list",
-          message: "Page size must be between 1 and 100.",
-        });
+        invalid("bluesky.chat.list", "Page size must be between 1 and 100.");
 
       const query = withParams(new URLSearchParams({ limit: String(limit) }), {
         cursor: input.cursor || undefined,
@@ -7458,11 +7133,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const limit = input.limit ?? 50;
 
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "bluesky.chat.messages",
-          message: "Page size must be between 1 and 100.",
-        });
+        invalid("bluesky.chat.messages", "Page size must be between 1 and 100.");
 
       const query = new URLSearchParams({
         limit: String(limit),
@@ -7494,12 +7165,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.sendBatch";
 
       if (input.items.length === 0 || input.items.length > 100)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "sendMessageBatch takes 1 to 100 messages.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "sendMessageBatch takes 1 to 100 messages.");
 
       const items = input.items.map((item) => ({
         convoId: convoId(item.conversationId, operation),
@@ -7554,11 +7220,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const canChat = response["canChat"];
 
       if (!isBoolean(canChat))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation,
-          message: "Bluesky chat availability is missing canChat.",
-        });
+        fail("upstream_failure", operation, "Bluesky chat availability is missing canChat.");
 
       return {
         canChat,
@@ -7747,11 +7409,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           .filter((line) => line.trim())
           .map((line) => object(parseJson(line)));
       } catch {
-        throw new SocialError({
-          code: "upstream_failure",
+        fail(
+          "upstream_failure",
           operation,
-          message: "Bluesky returned chat export lines that are not JSON objects.",
-        });
+          "Bluesky returned chat export lines that are not JSON objects.",
+        );
       }
     },
     async deleteChatAccount(input) {
@@ -7782,12 +7444,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         if (value === undefined) return undefined;
 
         if ((value.include !== "all" && value.include !== "follows") || !isFlag(value.push))
-          throw new SocialError({
-            code: "invalid_input",
+          invalid(
             operation,
-            message: "Chat notification include must be all or follows, and push a boolean.",
-            retryDisposition: { kind: "never" },
-          });
+            "Chat notification include must be all or follows, and push a boolean.",
+          );
 
         return { include: value.include, push: value.push };
       };
@@ -7797,13 +7457,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         chatRequest: encode(input.chatRequest),
       });
 
-      if (Object.keys(body).length === 0)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Provide chat, chatRequest, or both.",
-          retryDisposition: { kind: "never" },
-        });
+      if (Object.keys(body).length === 0) invalid(operation, "Provide chat, chatRequest, or both.");
 
       return decodedProcedure(
         input.account,
@@ -7830,11 +7484,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         requests = counts["unreadRequestConvos"];
 
       if (!isFiniteNumber(accepted) || !isFiniteNumber(requests))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.chat.unreadCounts",
-          message: "Bluesky returned invalid unread conversation counts.",
-        });
+        fail(
+          "upstream_failure",
+          "bluesky.chat.unreadCounts",
+          "Bluesky returned invalid unread conversation counts.",
+        );
 
       return { unreadAcceptedConvos: accepted, unreadRequestConvos: requests };
     },
@@ -7857,13 +7511,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async listMutualGroups(input) {
       const operation = "bluesky.chat.groups.mutual";
 
-      if (!DID.test(input.subject))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "subject must be a DID.",
-          retryDisposition: { kind: "never" },
-        });
+      if (!DID.test(input.subject)) invalid(operation, "subject must be a DID.");
 
       return page(
         await pagedRead(input, "chat.bsky.group.listMutualGroups", operation, {
@@ -7892,12 +7540,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.chat.joinLinks.edit";
 
       if (input.joinRule === undefined && input.requireApproval === undefined)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Provide joinRule, requireApproval, or both.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Provide joinRule, requireApproval, or both.");
 
       return decodedProcedure(
         input.account,
@@ -8081,13 +7724,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         (input.sort !== undefined && input.sort !== "recent" && input.sort !== "top") ||
         (input.repliesOnly === true && input.excludeReplies === true)
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "Search filters need non-empty values, hashtags of at most 64 graphemes, sort recent or top, and not both repliesOnly and excludeReplies.",
-          retryDisposition: { kind: "never" },
-        });
+          "Search filters need non-empty values, hashtags of at most 64 graphemes, sort recent or top, and not both repliesOnly and excludeReplies.",
+        );
 
       const flag = (value: boolean | undefined) =>
         value === undefined ? undefined : String(value);
@@ -8173,12 +7813,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.embeds.externalView";
 
       if (!/^https?:\/\/[^\s]+$/i.test(input.url) || (input.uris?.length ?? 0) > 4)
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message: "getEmbedExternalView needs an absolute http(s) url and at most 4 uris.",
-          retryDisposition: { kind: "never" },
-        });
+          "getEmbedExternalView needs an absolute http(s) url and at most 4 uris.",
+        );
 
       return viewRead(
         input.account,
@@ -8208,13 +7846,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             (interaction.reqId?.length ?? 0) > 100,
         )
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "Feed interactions need the generator's service DID and at least one interaction with an event, a feedContext of at most 2000 characters, and a reqId of at most 100.",
-          retryDisposition: { kind: "never" },
-        });
+          "Feed interactions need the generator's service DID and at least one interaction with an event, a feedContext of at most 2000 characters, and a reqId of at most 100.",
+        );
 
       await xrpc("app.bsky.feed.sendInteractions", context, {
         headers: { "atproto-proxy": `${input.feedServiceDid}#bsky_fg` },
@@ -8249,11 +7884,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const handleIsCorrect = response["handleIsCorrect"];
 
       if (!isBoolean(handleIsCorrect))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation,
-          message: "Bluesky returned an invalid repository description.",
-        });
+        fail("upstream_failure", operation, "Bluesky returned an invalid repository description.");
 
       return {
         did: string(response["did"]),
@@ -8270,12 +7901,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         if (value === undefined) return undefined;
 
         if (!Number.isSafeInteger(value) || value < 0 || value > max)
-          throw new SocialError({
-            code: "invalid_input",
-            operation,
-            message: "below is 0 to 20 and branchingFactor 0 to 100.",
-            retryDisposition: { kind: "never" },
-          });
+          invalid(operation, "below is 0 to 20 and branchingFactor 0 to 100.");
 
         return String(value);
       };
@@ -8452,12 +8078,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.ageAssurance.begin";
 
       if (!/^[^\s@]+@[^\s@]+$/.test(input.email) || !input.language.trim())
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Age assurance needs an email address and a language.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Age assurance needs an email address and a language.");
 
       return decodedProcedure(
         input.account,
@@ -8505,11 +8126,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       );
 
       if (!DID.test(did))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation,
-          message: "Bluesky resolved the handle to an invalid DID.",
-        });
+        fail("upstream_failure", operation, "Bluesky resolved the handle to an invalid DID.");
 
       return did;
     },
@@ -8546,11 +8163,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const did = string(info["did"]);
 
       if (!DID.test(did))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation,
-          message: "Bluesky returned an invalid identity.",
-        });
+        fail("upstream_failure", operation, "Bluesky returned an invalid identity.");
 
       return { did, handle: string(info["handle"]), didDoc: object(info["didDoc"]) };
     },
@@ -8559,13 +8172,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       const name = input.name.trim();
 
-      if (!name)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "An app password needs a name.",
-          retryDisposition: { kind: "never" },
-        });
+      if (!name) invalid(operation, "An app password needs a name.");
 
       return decodedProcedure(
         input.account,
@@ -8630,12 +8237,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         !/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(handle) ||
         handle.length > 253
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Provide a valid domain-name handle, such as alice.example.com.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Provide a valid domain-name handle, such as alice.example.com.");
 
       await voidProcedure(
         input.account,
@@ -8667,12 +8269,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.account.deactivate";
 
       if (input.deleteAfter !== undefined && Number.isNaN(Date.parse(input.deleteAfter)))
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "deleteAfter must be an ISO 8601 datetime.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "deleteAfter must be an ISO 8601 datetime.");
 
       await voidProcedure(
         input.account,
@@ -8725,11 +8322,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           const tokenRequired = response["tokenRequired"];
 
           if (!isBoolean(tokenRequired))
-            throw new SocialError({
-              code: "upstream_failure",
+            fail(
+              "upstream_failure",
               operation,
-              message: "Bluesky did not say whether an email token is required.",
-            });
+              "Bluesky did not say whether an email token is required.",
+            );
 
           return { tokenRequired };
         },
@@ -8760,13 +8357,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         (input.expiresInSeconds !== undefined &&
           (!Number.isSafeInteger(input.expiresInSeconds) || input.expiresInSeconds < 1))
       )
-        throw new SocialError({
-          code: "invalid_input",
+        invalid(
           operation,
-          message:
-            "getServiceAuth needs a service DID as aud, an NSID lxm, and a positive lifetime.",
-          retryDisposition: { kind: "never" },
-        });
+          "getServiceAuth needs a service DID as aud, an NSID lxm, and a positive lifetime.",
+        );
 
       const query = new URLSearchParams({ aud: input.aud });
 
@@ -8831,13 +8425,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       const size = input.car instanceof Blob ? input.car.size : input.car.byteLength;
 
-      if (size === 0)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "The repository CAR file is empty.",
-          retryDisposition: { kind: "never" },
-        });
+      if (size === 0) invalid(operation, "The repository CAR file is empty.");
 
       await xrpc("com.atproto.repo.importRepo", context, {
         body: input.car,
@@ -8899,12 +8487,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.contacts.import";
 
       if (input.contacts.length === 0 || input.contacts.length > 1000)
-        throw new SocialError({
-          code: "invalid_input",
-          operation,
-          message: "Import 1 to 1000 phone numbers at a time.",
-          retryDisposition: { kind: "never" },
-        });
+        invalid(operation, "Import 1 to 1000 phone numbers at a time.");
 
       return decodedProcedure(
         input.account,
@@ -8926,11 +8509,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
               !Number.isSafeInteger(contactIndex) ||
               contactIndex < 0
             )
-              throw new SocialError({
-                code: "upstream_failure",
-                operation,
-                message: "Bluesky returned an invalid contact index.",
-              });
+              fail("upstream_failure", operation, "Bluesky returned an invalid contact index.");
 
             return { match: object(entry["match"]), contactIndex };
           }),
@@ -8967,11 +8546,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const matchesCount = status["matchesCount"];
 
       if (!isFiniteNumber(matchesCount))
-        throw new SocialError({
-          code: "upstream_failure",
-          operation: "bluesky.contacts.status",
-          message: "Bluesky returned an invalid contact sync status.",
-        });
+        fail(
+          "upstream_failure",
+          "bluesky.contacts.status",
+          "Bluesky returned an invalid contact sync status.",
+        );
 
       return { syncedAt: string(status["syncedAt"]), matchesCount };
     },
@@ -9013,12 +8592,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           .map((value) => object(value))
           .find((value) => value["uri"] === uri);
 
-        if (found === undefined)
-          throw new SocialError({
-            code: "not_found",
-            operation,
-            message: "Bluesky post was not found.",
-          });
+        if (found === undefined) fail("not_found", operation, "Bluesky post was not found.");
 
         return found;
       };
@@ -9050,11 +8624,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         const view = object(gate);
 
         if (view["uri"] !== threadgateUri)
-          throw new SocialError({
-            code: "upstream_failure",
+          fail(
+            "upstream_failure",
             operation,
-            message: "Bluesky returned a threadgate for a different post.",
-          });
+            "Bluesky returned a threadgate for a different post.",
+          );
 
         const record = object(view["record"]);
         existing = {
@@ -9236,11 +8810,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         const uri = viewer["following"];
 
         if (!isString(uri) || !uri)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "graph.unfollow",
-            message: "A follow record URI is required to unfollow.",
-          });
+          invalid("graph.unfollow", "A follow record URI is required to unfollow.");
 
         await native.unfollow({ account, followUri: uri, context });
       },
@@ -9259,11 +8829,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         const uri = viewer["blocking"];
 
         if (!isString(uri) || !uri)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "graph.unblock",
-            message: "A block record URI is required to unblock.",
-          });
+          invalid("graph.unblock", "A block record URI is required to unblock.");
 
         await native.unblock({ account, blockUri: uri, context });
       },
@@ -9398,20 +8964,16 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         context: AdapterOperationContext,
       ): Promise<Page<JsonObject>> {
         if (!accountMatches(account, auth, backend))
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "bluesky.posts.list",
-            message: "The account reference does not belong to this adapter.",
-          });
+          fail(
+            "unauthorized",
+            "bluesky.posts.list",
+            "The account reference does not belong to this adapter.",
+          );
 
         const limit = input.limit ?? 50;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
-            message: "Bluesky author-feed page size must be between 1 and 100.",
-          });
+          invalid("posts.read", "Bluesky author-feed page size must be between 1 and 100.");
 
         const query = new URLSearchParams({
           actor: auth.did,
@@ -9669,11 +9231,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
           if (target.replyTo !== undefined) {
             if (target.replyTo.kind !== "platform-post")
-              throw new SocialError({
-                code: "unsupported_capability",
-                operation: "bluesky.reply",
-                message: "Bluesky replies require a platform post reference.",
-              });
+              fail(
+                "unsupported_capability",
+                "bluesky.reply",
+                "Bluesky replies require a platform post reference.",
+              );
 
             const parent = await native.getPost({
               uri: target.replyTo.native?.["uri"]?.toString() ?? target.replyTo.postId,
@@ -9700,12 +9262,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
           if (video !== undefined) {
             if (video.source.kind !== "media-ref" || content.media?.length !== 1)
-              throw new SocialError({
-                code: "invalid_input",
-                operation: "bluesky.publish",
-                message: "Bluesky video posts require exactly one uploaded video reference.",
-                retryDisposition: { kind: "never" },
-              });
+              invalid(
+                "bluesky.publish",
+                "Bluesky video posts require exactly one uploaded video reference.",
+              );
 
             const ref = video.source.ref;
 
@@ -9890,11 +9450,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       },
       async get(ref, context): Promise<JsonObject> {
         if (ref.backend !== backend || ref.platform !== "bluesky" || ref.accountId !== auth.did)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "bluesky.posts.get",
-            message: "The account reference does not belong to this adapter.",
-          });
+          fail(
+            "unauthorized",
+            "bluesky.posts.get",
+            "The account reference does not belong to this adapter.",
+          );
 
         return native.getPost({ uri: ref.postId, context });
       },
@@ -9910,11 +9470,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             backend,
           )
         )
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "posts.removeFromPlatform",
-            message: "The post reference does not belong to this Bluesky adapter.",
-          });
+          fail(
+            "unauthorized",
+            "posts.removeFromPlatform",
+            "The post reference does not belong to this Bluesky adapter.",
+          );
 
         await native.deletePost({
           account,
@@ -9929,11 +9489,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     comments: {
       async list(post, input, context) {
         if (input.cursor !== undefined)
-          throw new SocialError({
-            code: "unsupported_capability",
-            operation: "comments.read",
-            message: "This adapter does not expose upstream comment pagination.",
-          });
+          fail(
+            "unsupported_capability",
+            "comments.read",
+            "This adapter does not expose upstream comment pagination.",
+          );
 
         const thread = await native.getPostThread({ uri: post.postId, context });
 
@@ -9964,11 +9524,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         );
 
         if (outcome?.state !== "published")
-          throw new SocialError({
-            code: "upstream_failure",
-            operation: "bluesky.comments.reply",
-            message: "Bluesky did not confirm the comment reply.",
-          });
+          fail(
+            "upstream_failure",
+            "bluesky.comments.reply",
+            "Bluesky did not confirm the comment reply.",
+          );
 
         return {
           kind: "comment",
@@ -10017,22 +9577,22 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       async getAccountMetrics(accountRef, context): Promise<readonly MetricValue[]> {
         // https://docs.bsky.app/docs/api/app-bsky-actor-get-profile
         if (!accountMatches(accountRef, auth, backend))
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "bluesky.analytics.account",
-            message: "Account reference does not belong to this Bluesky adapter.",
-          });
+          fail(
+            "unauthorized",
+            "bluesky.analytics.account",
+            "Account reference does not belong to this Bluesky adapter.",
+          );
 
         const profile = object(
           await xrpc(`app.bsky.actor.getProfile?actor=${encodeURIComponent(auth.did)}`, context),
         );
 
         if (profile["did"] !== auth.did)
-          throw new SocialError({
-            code: "unauthorized",
-            operation: "bluesky.analytics.account",
-            message: "Bluesky profile identity does not match the requested DID.",
-          });
+          fail(
+            "unauthorized",
+            "bluesky.analytics.account",
+            "Bluesky profile identity does not match the requested DID.",
+          );
 
         const fetchedAt = nowIso();
 
@@ -10116,12 +9676,7 @@ function sessionFrom(value: JsonValue, operation: string): BlueskySession {
   } catch {
     // The PDS received the request and may have created the session or account, or spent the
     // refresh token, so an unreadable answer is an uncertain outcome.
-    throw new SocialError({
-      code: "ambiguous_outcome",
-      operation,
-      message: "Bluesky returned an invalid session.",
-      retryDisposition: { kind: "reconcile-first" },
-    });
+    unconfirmed(operation, "Bluesky returned an invalid session.");
   }
 }
 
@@ -10173,12 +9728,10 @@ export async function createBlueskySession(
   },
 ): Promise<BlueskySession> {
   if (!input.identifier.trim() || !input.password)
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.com.atproto.server.createSession",
-      message: "An identifier and app password are required.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid(
+      "bluesky.com.atproto.server.createSession",
+      "An identifier and app password are required.",
+    );
 
   return sessionCall(input, "com.atproto.server.createSession", {
     headers: { "Content-Type": "application/json" },
@@ -10202,12 +9755,7 @@ export async function refreshBlueskySession(
   input: SessionRequest & { readonly refreshJwt: string },
 ): Promise<BlueskySession> {
   if (!input.refreshJwt)
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.com.atproto.server.refreshSession",
-      message: "A refresh token is required.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid("bluesky.com.atproto.server.refreshSession", "A refresh token is required.");
 
   return sessionCall(input, "com.atproto.server.refreshSession", {
     headers: { Authorization: `Bearer ${input.refreshJwt}` },
@@ -10223,12 +9771,7 @@ export async function deleteBlueskySession(
   input: SessionRequest & { readonly refreshJwt: string },
 ): Promise<void> {
   if (!input.refreshJwt)
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.com.atproto.server.deleteSession",
-      message: "A refresh token is required.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid("bluesky.com.atproto.server.deleteSession", "A refresh token is required.");
 
   await serverCall(input, "com.atproto.server.deleteSession", {
     headers: { Authorization: `Bearer ${input.refreshJwt}` },
@@ -10265,11 +9808,7 @@ export async function describeBlueskyServer(input: SessionRequest): Promise<{
   } catch (error) {
     if (error instanceof SocialError) throw error;
 
-    throw new SocialError({
-      code: "upstream_failure",
-      operation,
-      message: "Bluesky returned an invalid server description.",
-    });
+    fail("upstream_failure", operation, "Bluesky returned an invalid server description.");
   }
 }
 
@@ -10298,12 +9837,7 @@ export async function createBlueskyAccount(
   const operation = "bluesky.com.atproto.server.createAccount";
 
   if (!input.handle.trim() || (input.did !== undefined && !DID.test(input.did)))
-    throw new SocialError({
-      code: "invalid_input",
-      operation,
-      message: "createAccount needs a handle and, when moving an account, a valid DID.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid(operation, "createAccount needs a handle and, when moving an account, a valid DID.");
 
   return sessionFrom(
     await serverCall(input, "com.atproto.server.createAccount", {
@@ -10337,12 +9871,7 @@ export async function requestBlueskyPasswordReset(
   input: SessionRequest & { readonly email: string },
 ): Promise<void> {
   if (!/^[^\s@]+@[^\s@]+$/.test(input.email))
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.com.atproto.server.requestPasswordReset",
-      message: "Provide an email address.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid("bluesky.com.atproto.server.requestPasswordReset", "Provide an email address.");
 
   await serverCall(input, "com.atproto.server.requestPasswordReset", {
     headers: { "Content-Type": "application/json" },
@@ -10355,12 +9884,10 @@ export async function resetBlueskyPassword(
   input: SessionRequest & { readonly token: string; readonly password: string },
 ): Promise<void> {
   if (!input.token || !input.password)
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.com.atproto.server.resetPassword",
-      message: "A reset token and a new password are required.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid(
+      "bluesky.com.atproto.server.resetPassword",
+      "A reset token and a new password are required.",
+    );
 
   await serverCall(input, "com.atproto.server.resetPassword", {
     headers: { "Content-Type": "application/json" },
@@ -10380,12 +9907,10 @@ export async function deleteBlueskyAccount(
   },
 ): Promise<void> {
   if (!DID.test(input.did) || !input.password || !input.token)
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.com.atproto.server.deleteAccount",
-      message: "Account deletion needs the DID, the account password, and the emailed token.",
-      retryDisposition: { kind: "never" },
-    });
+    invalid(
+      "bluesky.com.atproto.server.deleteAccount",
+      "Account deletion needs the DID, the account password, and the emailed token.",
+    );
 
   await serverCall(input, "com.atproto.server.deleteAccount", {
     headers: { "Content-Type": "application/json" },
@@ -10422,12 +9947,10 @@ async function serverCall(
         answer.body,
       )
     )
-      throw new SocialError({
-        code: "ambiguous_outcome",
-        operation: `bluesky.${method}`,
-        message: "Bluesky received the request but did not confirm it. Reconcile before retrying.",
-        retryDisposition: { kind: "reconcile-first" },
-      });
+      unconfirmed(
+        `bluesky.${method}`,
+        "Bluesky received the request but did not confirm it. Reconcile before retrying.",
+      );
 
     return answer.body;
   } catch (error) {
@@ -10477,31 +10000,24 @@ export function blueskyJetstreamSubscription(
 
   const dids = input.dids ?? [];
 
-  const invalid = (message: string): never => {
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "bluesky.jetstream.subscribe",
-      message,
-      retryDisposition: { kind: "never" },
-    });
-  };
+  const op = "bluesky.jetstream.subscribe";
 
-  if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) invalid("Jetstream host must be a host name.");
+  if (!/^[a-z0-9.-]+(:\d{1,5})?$/i.test(host)) invalid(op, "Jetstream host must be a host name.");
 
   if (
     collections.length > 100 ||
     collections.some((nsid) => !/^[a-zA-Z][a-zA-Z0-9-]*(\.[a-zA-Z0-9-]+)+(\.\*)?$/.test(nsid))
   )
-    invalid("Jetstream accepts up to 100 collection NSIDs or namespace wildcards.");
+    invalid(op, "Jetstream accepts up to 100 collection NSIDs or namespace wildcards.");
 
   if (dids.length > 10_000 || dids.some((did) => !/^did:[a-z]+:[A-Za-z0-9._:%-]+$/.test(did)))
-    invalid("Jetstream accepts up to 10,000 DIDs.");
+    invalid(op, "Jetstream accepts up to 10,000 DIDs.");
 
   if (input.cursor !== undefined && (!Number.isSafeInteger(input.cursor) || input.cursor < 0))
-    invalid("Jetstream cursor must be a non-negative integer.");
+    invalid(op, "Jetstream cursor must be a non-negative integer.");
 
   if (version === 1 && input.kinds !== undefined)
-    invalid("Jetstream v1 has no kinds filter; use version 2.");
+    invalid(op, "Jetstream v1 has no kinds filter; use version 2.");
 
   const v2 = version === 2;
 
@@ -10562,12 +10078,7 @@ function isCommitOperation(value: JsonValue | undefined): value is "create" | "u
  */
 export function parseBlueskyJetstreamEvent(frame: string): BlueskyJetstreamEvent | undefined {
   const malformed = (): never => {
-    throw new SocialError({
-      code: "upstream_failure",
-      operation: "bluesky.jetstream.event",
-      message: "Jetstream sent a malformed event.",
-      retryDisposition: { kind: "never" },
-    });
+    fail("upstream_failure", "bluesky.jetstream.event", "Jetstream sent a malformed event.");
   };
 
   let message: JsonObject;
@@ -10641,12 +10152,7 @@ const FEED_GENERATOR_URI =
   /^at:\/\/did:[a-z]+:[A-Za-z0-9._:%-]+\/app\.bsky\.feed\.generator\/[A-Za-z0-9._~:-]{1,512}$/;
 
 function feedServerError(message: string): never {
-  throw new SocialError({
-    code: "invalid_input",
-    operation: "bluesky.feeds.server",
-    message,
-    retryDisposition: { kind: "never" },
-  });
+  invalid("bluesky.feeds.server", message);
 }
 
 /** What a feed generator service reports from `app.bsky.feed.describeFeedGenerator`. */
@@ -10820,12 +10326,7 @@ export function blueskyLabelStreamUrl(input: {
 
   if (input.cursor !== undefined) {
     if (!Number.isSafeInteger(input.cursor) || input.cursor < 0)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "bluesky.labels.stream",
-        message: "cursor must be a non-negative integer sequence number.",
-        retryDisposition: { kind: "never" },
-      });
+      invalid("bluesky.labels.stream", "cursor must be a non-negative integer sequence number.");
 
     url.searchParams.set("cursor", String(input.cursor));
   }
@@ -10849,11 +10350,11 @@ type CborValue =
   | { readonly [key: string]: CborValue };
 
 function cborFail(): never {
-  throw new SocialError({
-    code: "upstream_failure",
-    operation: "bluesky.labels.stream",
-    message: "The label stream frame is not valid DAG-CBOR.",
-  });
+  fail(
+    "upstream_failure",
+    "bluesky.labels.stream",
+    "The label stream frame is not valid DAG-CBOR.",
+  );
 }
 
 interface CborDecoded {
