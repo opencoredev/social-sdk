@@ -1,0 +1,14 @@
+diff --git a/packages/social-sdk/src/platforms/x-stream.ts b/packages/social-sdk/src/platforms/x-stream.ts
+index b2046a3..0f211c2 100644
+--- a/packages/social-sdk/src/platforms/x-stream.ts
++++ b/packages/social-sdk/src/platforms/x-stream.ts
+@@ -606,7 +606,8 @@ function statusError(
+       ...common,
+       code: "rate_limited",
+       message: `X rate-limited the ${target.name} connection or the connection limit is reached. Close other connections and back off before reconnecting.`,
+-      retryDisposition: { kind: "after-delay", delayMs: delay ?? 60_000 },
++      retryDisposition:
++        delay === undefined ? { kind: "never" } : { kind: "after-delay", delayMs: delay },
+     });
+ 
+   return new SocialError({
