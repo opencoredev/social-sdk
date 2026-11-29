@@ -97,19 +97,15 @@ function cancelled(operation: string): SocialError {
     code: "cancelled",
     operation,
     message: "The operation was cancelled while waiting for backend capacity",
-    retryDisposition: { kind: "never" },
   });
 }
 
 function saturated(operation: string, backend: string | undefined): SocialError {
-  const options: ConstructorParameters<typeof SocialError>[0] = {
+  return new SocialError({
     code: "rate_limited",
     operation,
     message: "Backend concurrency queue is full",
+    backend,
     retryDisposition: { kind: "after-delay", delayMs: 1000 },
-  };
-
-  if (backend !== undefined) Object.assign(options, { backend: backend });
-
-  return new SocialError(options);
+  });
 }
