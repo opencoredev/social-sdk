@@ -193,6 +193,14 @@ try {
   symlinkSync(join(root, "node_modules"), join(mutant, "node_modules"));
   cpSync(join(root, testsDir), join(mutant, testsDir), { recursive: true });
 
+  if (
+    git(mutant, ["add", "--all", "--", testsDir]).code !== 0 ||
+    git(mutant, ["commit", "--quiet", "--no-verify", "--allow-empty", "-m", "score tests"]).code !==
+      0
+  ) {
+    throw new Error("could not stage the tests in the mutant worktree");
+  }
+
   for (const name of files.toSorted()) {
     const short = name.slice(4, 11);
     const subject = eligible.get(short);
@@ -235,21 +243,17 @@ try {
 
     git(mutant, ["add", "--intent-to-add", "--all", "--", srcDir]);
 
-    for (const line of git(mutant, [
-      "status",
-      "--porcelain",
-      "--untracked-files=all",
-      "--",
-      ".",
-      ":(exclude)" + testsDir,
-    ]).out.split("\n")) {
+    for (const line of git(mutant, ["status", "--porcelain", "--untracked-files=all"]).out.split(
+      "\n",
+    )) {
       if (line !== "" && !line.slice(3).startsWith(srcDir + "/"))
         throw new Error(`the revert for ${short} changed ${line.slice(3)}, outside ${srcDir}`);
     }
 
-    const problems = curated
-      ? curatedProblems(git(mutant, ["diff", "HEAD", "--", srcDir]).out, fix)
-      : [];
+    const appliedDiff = git(mutant, ["diff", "HEAD", "--", srcDir]).out;
+    const problems = curated ? curatedProblems(appliedDiff, fix) : [];
+
+    if (appliedDiff.trim() === "") problems.push("the revert changes nothing under " + srcDir);
 
     const reverted = problems.length === 0 ? runTest(mutant, name) : undefined;
 
