@@ -1,3 +1,4 @@
+import { hex } from "./hex.js";
 import type { DeliveryOutcome, JsonValue } from "./types.js";
 
 export interface IdempotencyClaimInput {
@@ -110,20 +111,11 @@ export function stableSerialize<Payload>(value: Payload): string {
   return JSON.stringify(normalizeForJson(value, new Set<object>()));
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let result = "";
-
-  for (const byte of bytes) result += byte.toString(16).padStart(2, "0");
-
-  return result;
-}
-
 /** SHA-256 hex digest of {@link stableSerialize}. */
 export async function fingerprint<Payload>(value: Payload): Promise<string> {
   const bytes = new TextEncoder().encode(stableSerialize(value));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
 
-  return bytesToHex(new Uint8Array(digest));
+  return hex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
 export async function deriveTargetIdempotencyKey(input: {

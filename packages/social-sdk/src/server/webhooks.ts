@@ -1,6 +1,7 @@
 import { parseJson } from "../transport/json.js";
 import { SocialError } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
+import { hex } from "../core/hex.js";
 import {
   array,
   isFiniteNumber,
@@ -203,11 +204,7 @@ export async function decodeWebhook(input: {
       message: "Zernio webhook body must include an event id.",
     });
 
-  const id =
-    providerId ??
-    Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
+  const id = providerId ?? hex(await crypto.subtle.digest("SHA-256", bytes));
 
   const originalType = string(
     input.provider === "zernio" ? payload["event"] : payload["event_type"],
