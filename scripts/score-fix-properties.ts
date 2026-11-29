@@ -1,5 +1,14 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
 
@@ -7,15 +16,23 @@ const testsDir = "packages/social-sdk/tests";
 
 const srcDir = "packages/social-sdk/src";
 
+const failureMarker = "property failed on run";
+
 const decoder = new TextDecoder();
 
-function git(args: readonly string[], input?: string) {
+function git(cwd: string, args: readonly string[], input?: string) {
   const result = Bun.spawnSync(["git", ...args], {
-    cwd: root,
+    cwd,
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
+    timeout: 60_000,
   });
+
+  if (result.exitCode === null || result.exitedDueToTimeout === true) {
+    console.error(`timed out or killed: git ${args.join(" ")}`);
+    process.exit(4);
+  }
 
   return {
     code: result.exitCode,
@@ -23,16 +40,19 @@ function git(args: readonly string[], input?: string) {
   };
 }
 
-function runTest(file: string) {
-  const result = Bun.spawnSync(["bun", "test", "--timeout", "30000", file], {
-    cwd: resolve(root, "packages/social-sdk"),
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 120_000,
-  });
+function runTest(checkout: string, name: string) {
+  const result = Bun.spawnSync(
+    ["bun", "test", "--timeout", "30000", join(checkout, testsDir, name)],
+    {
+      cwd: join(checkout, "packages/social-sdk"),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 120_000,
+    },
+  );
 
   if (result.exitCode === null || result.exitedDueToTimeout === true) {
-    console.error(`timed out or killed: bun test ${file}`);
+    console.error(`timed out or killed: bun test ${name}`);
     process.exit(4);
   }
 
@@ -43,138 +63,91 @@ function runTest(file: string) {
     exitCode: result.exitCode,
     passed: count(/^\s*(\d+) pass/m),
     failed: count(/^\s*(\d+) fail/m),
-    errors:
-      count(/^\s*(\d+) errors?/m) +
-      (result.exitCode !== 0 && count(/^\s*(\d+) fail/m) === 0 ? 1 : 0),
+    errors: count(/^\s*(\d+) errors?/m),
+    propertyFailure: out.includes(failureMarker),
   };
 }
 
-function changedLines(patch: string, sign: "+" | "-"): Set<string> {
-  const lines = new Set<string>();
+function changesByFile(patch: string) {
+  const files = new Map<string, { added: string[]; removed: string[] }>();
+  let current: { added: string[]; removed: string[] } | undefined;
 
   for (const line of patch.split("\n")) {
-    if (line.startsWith(sign + sign + sign)) continue;
+    const header = /^diff --git a\/\S+ b\/(\S+)$/.exec(line);
 
-    if (line.startsWith(sign)) lines.add(line.slice(1).trim());
+    if (header !== null) {
+      current = { added: [], removed: [] };
+      files.set(header[1] ?? "", current);
+      continue;
+    }
+
+    if (current === undefined || line.startsWith("+++") || line.startsWith("---")) continue;
+
+    const text = line.slice(1).trim();
+
+    if (text === "") continue;
+
+    if (line.startsWith("+")) current.added.push(text);
+    else if (line.startsWith("-")) current.removed.push(text);
   }
 
-  return lines;
+  return files;
 }
 
-function patchPaths(patch: string): string[] {
-  return [...patch.matchAll(/^diff --git a\/(\S+) b\/(\S+)$/gm)].flatMap((match) => [
-    match[1] ?? "",
-    match[2] ?? "",
-  ]);
+function excess(lines: readonly string[], allowed: readonly string[]): string[] {
+  const remaining = new Map<string, number>();
+
+  for (const line of allowed) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+
+  const extra: string[] = [];
+
+  for (const line of lines) {
+    const left = remaining.get(line) ?? 0;
+
+    if (left === 0) extra.push(line);
+    else remaining.set(line, left - 1);
+  }
+
+  return extra;
 }
 
-if (git(["diff", "--quiet", "HEAD", "--", srcDir]).code !== 0) {
+function curatedProblems(curated: string, fix: string): string[] {
+  const fixFiles = changesByFile(fix);
+  const problems: string[] = [];
+
+  for (const [path, change] of changesByFile(curated)) {
+    if (!path.startsWith(srcDir + "/")) {
+      problems.push(`${path} is outside ${srcDir}`);
+      continue;
+    }
+
+    const original = fixFiles.get(path) ?? { added: [], removed: [] };
+
+    for (const line of excess(change.added, original.removed))
+      problems.push(`${path} adds a line the fix did not remove: ${line}`);
+
+    for (const line of excess(change.removed, original.added))
+      problems.push(`${path} removes a line the fix did not add: ${line}`);
+  }
+
+  return problems;
+}
+
+if (git(root, ["diff", "--quiet", "HEAD", "--", srcDir]).code !== 0) {
   console.error("refusing to score: packages/social-sdk/src has uncommitted changes");
   process.exit(2);
 }
 
 const eligible = new Map<string, string>();
 
-for (const line of git(["log", "--grep", "^fix", "--format=%H %s"]).out.split("\n")) {
+for (const line of git(root, ["log", "--grep", "^fix", "--format=%H %s"]).out.split("\n")) {
   const sha = line.slice(0, 40);
 
   if (sha.length !== 40) continue;
 
-  if (git(["diff", "--quiet", sha + "^", sha, "--", srcDir]).code === 0) continue;
+  if (git(root, ["diff", "--quiet", sha + "^", sha, "--", srcDir]).code === 0) continue;
+
   eligible.set(sha.slice(0, 7), line.slice(41));
-}
-
-const files = readdirSync(resolve(root, testsDir)).filter((name) =>
-  /^fix-[0-9a-f]{7}-.*\.test\.ts$/.test(name),
-);
-
-let covered = 0;
-
-const rows: string[] = [];
-
-for (const name of files.toSorted()) {
-  const short = name.slice(4, 11);
-  const file = testsDir + "/" + name;
-  const subject = eligible.get(short);
-
-  if (subject === undefined) {
-    rows.push(`SKIP ${short} not an eligible fix commit`);
-    continue;
-  }
-
-  const source = readFileSync(resolve(root, file), "utf8");
-
-  if (!/from "\.\/property\.js"/.test(source) || !/\bcheck\(/.test(source)) {
-    rows.push(`SKIP ${short} ${name} has no property check`);
-    continue;
-  }
-
-  const head = runTest(resolve(root, file));
-
-  if (head.exitCode !== 0 || head.failed > 0 || head.errors > 0 || head.passed === 0) {
-    rows.push(`FAIL ${short} does not pass on HEAD (${JSON.stringify(head)})`);
-    continue;
-  }
-
-  const fix = git(["diff", short + "^", short, "--", srcDir]).out;
-  const curatedPath = resolve(root, testsDir, "fix-reverts", short + ".patch");
-  let revert = "";
-  let reverse = true;
-
-  if (existsSync(curatedPath)) {
-    revert = readFileSync(curatedPath, "utf8");
-    reverse = false;
-    const restored = changedLines(fix, "-");
-    const removed = changedLines(fix, "+");
-    const outside = patchPaths(revert).filter((path) => !path.startsWith(srcDir + "/"));
-
-    const foreignAdds = [...changedLines(revert, "+")].filter(
-      (line) => line !== "" && !restored.has(line),
-    );
-
-    const foreignRemovals = [...changedLines(revert, "-")].filter(
-      (line) => line !== "" && !removed.has(line),
-    );
-
-    if (outside.length > 0 || foreignAdds.length > 0 || foreignRemovals.length > 0) {
-      rows.push(
-        `FAIL ${short} curated revert is not a subset of the fix (${JSON.stringify({ outside, foreignAdds, foreignRemovals }).slice(0, 400)})`,
-      );
-      continue;
-    }
-  } else {
-    revert = fix;
-  }
-
-  const applyArgs = reverse ? ["apply", "-R", "-"] : ["apply", "-"];
-  const applied = git(applyArgs, revert);
-
-  if (applied.code !== 0) {
-    rows.push(`FAIL ${short} revert does not apply: ${applied.out.split("\n")[0] ?? ""}`);
-    continue;
-  }
-
-  let reverted;
-
-  try {
-    reverted = runTest(resolve(root, file));
-  } finally {
-    const undo = git(reverse ? ["apply", "-"] : ["apply", "-R", "-"], revert);
-
-    if (undo.code !== 0 || git(["diff", "--quiet", "HEAD", "--", srcDir]).code !== 0) {
-      console.error("could not restore src after reverting " + short + ": " + undo.out);
-      process.exit(3);
-    }
-  }
-
-  if (reverted.exitCode !== 0 && reverted.failed > 0 && reverted.errors === 0) {
-    covered += 1;
-    rows.push(`PASS ${short} ${subject}`);
-  } else {
-    rows.push(
-      `FAIL ${short} still passes or crashes with the fix reverted (${JSON.stringify(reverted)})`,
-    );
-  }
 }
 
 if (eligible.size === 0) {
@@ -182,8 +155,106 @@ if (eligible.size === 0) {
   process.exit(5);
 }
 
+const files = readdirSync(resolve(root, testsDir)).filter((name) =>
+  /^fix-[0-9a-f]{7}-.*\.test\.ts$/.test(name),
+);
+
+const scratch = mkdtempSync(join(tmpdir(), "score-fix-properties."));
+
+const mutant = join(scratch, "checkout");
+
+const covered = new Set<string>();
+
+const rows: string[] = [];
+
+try {
+  if (git(root, ["worktree", "add", "--detach", "--quiet", mutant, "HEAD"]).code !== 0) {
+    console.error("could not create the mutant worktree");
+    process.exit(6);
+  }
+
+  symlinkSync(join(root, "node_modules"), join(mutant, "node_modules"));
+  cpSync(join(root, testsDir), join(mutant, testsDir), { recursive: true });
+
+  for (const name of files.toSorted()) {
+    const short = name.slice(4, 11);
+    const subject = eligible.get(short);
+
+    if (subject === undefined) {
+      rows.push(`SKIP ${short} not an eligible fix commit`);
+      continue;
+    }
+
+    if (covered.has(short)) {
+      rows.push(`SKIP ${short} ${name} covers a commit already counted`);
+      continue;
+    }
+
+    const source = readFileSync(resolve(root, testsDir, name), "utf8");
+
+    if (!/from "\.\/property\.js"/.test(source) || !/\bcheck\(/.test(source)) {
+      rows.push(`SKIP ${short} ${name} has no property check`);
+      continue;
+    }
+
+    const head = runTest(root, name);
+
+    if (head.exitCode !== 0 || head.failed > 0 || head.errors > 0 || head.passed === 0) {
+      rows.push(`FAIL ${short} does not pass on HEAD (${JSON.stringify(head)})`);
+      continue;
+    }
+
+    const fix = git(root, ["diff", short + "^", short, "--", srcDir]).out;
+    const curatedPath = resolve(root, testsDir, "fix-reverts", short + ".patch");
+    const curated = existsSync(curatedPath);
+    const revert = curated ? readFileSync(curatedPath, "utf8") : fix;
+
+    if (curated) {
+      const problems = curatedProblems(revert, fix);
+
+      if (problems.length > 0) {
+        rows.push(
+          `FAIL ${short} curated revert is not part of the fix: ${problems.slice(0, 3).join("; ")}`,
+        );
+        continue;
+      }
+    }
+
+    const applied = git(mutant, curated ? ["apply", "-"] : ["apply", "-R", "-"], revert);
+
+    if (applied.code !== 0) {
+      rows.push(`FAIL ${short} revert does not apply: ${applied.out.split("\n")[0] ?? ""}`);
+      continue;
+    }
+
+    const reverted = runTest(mutant, name);
+
+    if (git(mutant, ["checkout", "--", srcDir]).code !== 0) {
+      console.error("could not reset the mutant worktree after " + short);
+      process.exit(3);
+    }
+
+    if (
+      reverted.exitCode !== 0 &&
+      reverted.failed > 0 &&
+      reverted.errors === 0 &&
+      reverted.propertyFailure
+    ) {
+      covered.add(short);
+      rows.push(`PASS ${short} ${subject}`);
+    } else {
+      rows.push(
+        `FAIL ${short} does not fail a property with the fix reverted (${JSON.stringify(reverted)})`,
+      );
+    }
+  }
+} finally {
+  git(root, ["worktree", "remove", "--force", mutant]);
+  rmSync(scratch, { recursive: true, force: true });
+}
+
 for (const row of rows) console.log(row);
 
 console.log(`eligible=${String(eligible.size)}`);
 
-console.log(`covered=${String(covered)}`);
+console.log(`covered=${String(covered.size)}`);
