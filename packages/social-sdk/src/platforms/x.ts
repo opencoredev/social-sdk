@@ -4113,12 +4113,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
     input: Parameters<typeof xRead>[0] & {
       readonly cursor?: string | undefined;
       readonly limit?: number | undefined;
-      readonly minLimit: number;
-      readonly maxLimit: number;
+      readonly minLimit?: number;
+      readonly maxLimit?: number;
       readonly cursorParam?: "pagination_token" | "next_token";
     },
   ): Promise<Page<JsonObject>> {
-    const { cursor, limit, minLimit, maxLimit, operation } = input;
+    const { cursor, limit, minLimit = 1, maxLimit = 100, operation } = input;
 
     if (
       limit !== undefined &&
@@ -6414,10 +6414,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async complianceJobs({ account, type, status, context }) {
+      async complianceJobs({ type, status, ...input }) {
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: "/2/compliance/jobs",
           operation: "x.compliance.jobs.list",
           credential: "app",
@@ -6432,14 +6431,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           complianceJob(entry, "x.compliance.jobs.list"),
         );
       },
-      async getComplianceJob({ account, jobId, context }) {
+      async getComplianceJob({ jobId, ...input }) {
         requireId(jobId, "jobId", "x.compliance.jobs.get");
 
         return complianceJob(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/compliance/jobs/${jobId}`,
               operation: "x.compliance.jobs.get",
               credential: "app",
@@ -6682,10 +6680,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async communityNotesWritten({ account, testMode, cursor, limit, context }) {
+      async communityNotesWritten({ testMode, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/notes/search/notes_written",
           operation: "x.notes.written",
           credential: "user",
@@ -6693,19 +6690,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             test_mode: String(testMode),
             "note.fields": "id,info,scoring_status,status,test_result",
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async postsEligibleForNotes({ account, testMode, postSelection, cursor, limit, context }) {
+      async postsEligibleForNotes({ testMode, postSelection, ...input }) {
         if (postSelection !== undefined && !postSelection.trim())
           throw invalid("x.notes.eligible", "postSelection must not be empty.");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/notes/search/posts_eligible_for_notes",
           operation: "x.notes.eligible",
           credential: "user",
@@ -6713,10 +6705,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             test_mode: String(testMode),
             ...definedFields({ post_selection: postSelection }),
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       async searchNews({ account, query, maxAgeHours, limit, newsFields, context }) {
@@ -6743,18 +6731,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             ...definedFields({ max_age_hours: maxAgeHours?.toString() }),
           },
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getNews({ account, newsId, newsFields, context }) {
+      async getNews({ newsId, newsFields, ...input }) {
         requireId(newsId, "newsId", "x.news.get");
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/news/${newsId}`,
               operation: "x.news.get",
               credential: "user-or-app",
@@ -7548,13 +7533,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
 
         return { hidden };
       }),
-      async getPosts({ account, postIds, fields, context }) {
+      async getPosts({ postIds, fields, ...input }) {
         requireIds(postIds, "postIds", "x.posts.lookup");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/tweets",
             operation: "x.posts.lookup",
             credential: "user-or-app",
@@ -7562,75 +7546,55 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async quotePosts({ account, postId, exclude, fields, cursor, limit, context }) {
+      async quotePosts({ postId, exclude, fields, ...input }) {
         requireId(postId, "postId", "x.posts.quotes");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/tweets/${postId}/quote_tweets`,
           operation: "x.posts.quotes",
           credential: "user-or-app",
           query: { ...postFieldQuery(fields), ...definedFields({ exclude: exclude?.join(",") }) },
-          cursor,
-          limit,
           minLimit: 10,
-          maxLimit: 100,
         });
       },
-      async repostedBy({ account, postId, userFields, cursor, limit, context }) {
+      async repostedBy({ postId, userFields, ...input }) {
         requireId(postId, "postId", "x.posts.repostedBy");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/tweets/${postId}/retweeted_by`,
           operation: "x.posts.repostedBy",
           credential: "user-or-app",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async reposts({ account, postId, fields, cursor, limit, context }) {
+      async reposts({ postId, fields, ...input }) {
         requireId(postId, "postId", "x.posts.reposts");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/tweets/${postId}/retweets`,
           operation: "x.posts.reposts",
           credential: "user-or-app",
           query: postFieldQuery(fields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async repostsOfMe({ account, fields, cursor, limit, context }) {
+      async repostsOfMe({ fields, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/users/reposts_of_me",
           operation: "x.posts.repostsOfMe",
           credential: "user",
           query: postFieldQuery(fields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getUsers({ account, userIds, userFields, context }) {
+      async getUsers({ userIds, userFields, ...input }) {
         requireIds(userIds, "userIds", "x.users.lookup");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/users",
             operation: "x.users.lookup",
             credential: "user-or-app",
@@ -7638,13 +7602,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async getUsersByUsernames({ account, usernames, userFields, context }) {
+      async getUsersByUsernames({ usernames, userFields, ...input }) {
         requireIds(usernames, "usernames", "x.users.lookup", /^[A-Za-z0-9_]{1,15}$/);
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/users/by",
             operation: "x.users.lookup",
             credential: "user-or-app",
@@ -7652,7 +7615,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async searchUsers({ account, query, userFields, cursor, limit, context }) {
+      async searchUsers({ query, userFields, ...input }) {
         if (!/^[A-Za-z0-9_' ]{1,50}$/.test(query) || !query.trim())
           throw invalid(
             "x.users.search",
@@ -7660,15 +7623,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/users/search",
           operation: "x.users.search",
           credential: "user",
           query: { query, ...userFieldQuery(userFields) },
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
           cursorParam: "next_token",
         });
@@ -7679,36 +7638,27 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
       async countAllPosts({ account, counts, context }) {
         return postCounts("all", account, counts, context);
       },
-      async affiliates({ account, userId, userFields, cursor, limit, context }) {
+      async affiliates({ userId, userFields, ...input }) {
         requireId(userId, "userId", "x.users.affiliates");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/users/${userId}/affiliates`,
           operation: "x.users.affiliates",
           credential: "user-or-app",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
         });
       },
-      async listFollowers({ account, listId, userFields, cursor, limit, context }) {
+      async listFollowers({ listId, userFields, ...input }) {
         requireId(listId, "listId", "x.lists.followers");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/lists/${listId}/followers`,
           operation: "x.lists.followers",
           credential: "user-or-app",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       async listMemberships({ account, userId, cursor, limit, context }) {
@@ -7728,8 +7678,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           },
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       async bookmarkFolders({ account, cursor, limit, context }) {
@@ -7741,8 +7689,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           credential: "user",
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
 
         return { ...page, items: page.items.map(bookmarkFolder) };
@@ -7786,73 +7732,56 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           credential: "user",
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async spacePosts({ account, spaceId, fields, cursor, limit, context }) {
+      async spacePosts({ spaceId, fields, ...input }) {
         validateSpaceIds([spaceId], "spaceId", 1);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/spaces/${spaceId}/tweets`,
           operation: "x.spaces.posts",
           credential: "user-or-app",
           query: postFieldQuery(fields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async spaceBuyers({ account, spaceId, userFields, cursor, limit, context }) {
+      async spaceBuyers({ spaceId, userFields, ...input }) {
         validateSpaceIds([spaceId], "spaceId", 1);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/spaces/${spaceId}/buyers`,
           operation: "x.spaces.buyers",
           credential: "user",
           query: userFieldQuery(userFields),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getCommunity({ account, communityId, communityFields, context }) {
+      async getCommunity({ communityId, communityFields, ...input }) {
         requireId(communityId, "communityId", "x.communities.lookup");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: `/2/communities/${communityId}`,
           operation: "x.communities.lookup",
           credential: "user-or-app",
           query: definedFields({ "community.fields": communityFields?.join(",") }),
         });
       },
-      async searchCommunities({ account, query, communityFields, cursor, limit, context }) {
+      async searchCommunities({ query, communityFields, ...input }) {
         if (!query.trim() || query.length > 4096)
           throw invalid("x.communities.search", "Community search queries are 1-4096 characters.");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/communities/search",
           operation: "x.communities.search",
           credential: "user",
           query: { query, ...definedFields({ "community.fields": communityFields?.join(",") }) },
-          cursor,
-          limit,
           minLimit: 10,
-          maxLimit: 100,
           cursorParam: "next_token",
         });
       },
-      async trends({ account, woeid, maxTrends, context }) {
+      async trends({ woeid, maxTrends, ...input }) {
         if (!Number.isSafeInteger(woeid) || woeid < 1)
           throw invalid("x.trends", "woeid must be a positive integer WOEID.");
 
@@ -7863,8 +7792,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           throw invalid("x.trends", "maxTrends must be an integer from 1 through 50.");
 
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: `/2/trends/by/woeid/${woeid}`,
           operation: "x.trends",
           credential: "user-or-app",
@@ -7883,10 +7811,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         });
       },
-      async personalizedTrends({ account, context }) {
+      async personalizedTrends({ ...input }) {
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: "/2/users/personalized_trends",
           operation: "x.trends.personalized",
           credential: "user",
@@ -7906,25 +7833,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         });
       },
-      async postUsage({ account, days, usageFields, context }) {
+      async postUsage({ days, usageFields, ...input }) {
         if (days !== undefined && (!Number.isSafeInteger(days) || days < 1 || days > 90))
           throw invalid("x.usage.posts", "days must be an integer from 1 through 90.");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: "/2/usage/tweets",
           operation: "x.usage.posts",
           credential: "app",
           query: definedFields({ days: days?.toString(), "usage.fields": usageFields?.join(",") }),
         });
       },
-      async creditBalance({ account, context }) {
+      async creditBalance({ ...input }) {
         const data = object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/usage/credits",
               operation: "x.usage.credits",
               credential: "user-or-app",
@@ -7955,13 +7880,12 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         };
       },
-      async getMedia({ account, mediaKeys, mediaFields, context }) {
+      async getMedia({ mediaKeys, mediaFields, ...input }) {
         requireIds(mediaKeys, "mediaKeys", "x.media.lookup", /^[0-9]+_[0-9]+$/);
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/media",
             operation: "x.media.lookup",
             credential: "user-or-app",
@@ -8132,14 +8056,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         });
       },
-      async postAnalytics({ account, postIds, startTime, endTime, granularity, fields, context }) {
+      async postAnalytics({ postIds, startTime, endTime, granularity, fields, ...input }) {
         requireIds(postIds, "postIds", "x.analytics.posts");
         requireWindow(startTime, endTime, "x.analytics.posts");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/tweets/analytics",
             operation: "x.analytics.posts",
             credential: "user",
@@ -8152,22 +8075,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async mediaAnalytics({
-        account,
-        mediaKeys,
-        startTime,
-        endTime,
-        granularity,
-        fields,
-        context,
-      }) {
+      async mediaAnalytics({ mediaKeys, startTime, endTime, granularity, fields, ...input }) {
         requireIds(mediaKeys, "mediaKeys", "x.analytics.media", /^[0-9]+_[0-9]+$/);
         requireWindow(startTime, endTime, "x.analytics.media");
 
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/media/analytics",
             operation: "x.analytics.media",
             credential: "user",
@@ -8180,12 +8094,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         );
       },
-      async getDirectMessage({ account, eventId, context }) {
+      async getDirectMessage({ eventId, ...input }) {
         requireId(eventId, "eventId", "messages.read");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: `/2/dm_events/${eventId}`,
           operation: "messages.read",
           credential: "user",
@@ -8261,12 +8174,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "messages.block",
         );
       }),
-      async streamRuleCounts({ account, context }) {
+      async streamRuleCounts({ ...input }) {
         const data = object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/tweets/search/stream/rules/counts",
               operation: "x.streamRules.counts",
               credential: "app",
@@ -8290,11 +8202,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           capPerClientApp: count(data["cap_per_client_app"]),
         };
       },
-      async streamWebhooks({ account, context }) {
+      async streamWebhooks({ ...input }) {
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/tweets/search/webhooks",
             operation: "x.streamWebhooks.list",
             credential: "app",
@@ -8341,10 +8252,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async streamConnections({ account, status, endpoints, cursor, limit, context }) {
+      async streamConnections({ status, endpoints, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/connections",
           operation: "x.connections.list",
           credential: "app",
@@ -8353,10 +8263,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               "id,endpoint_name,client_ip,connected_at,disconnected_at,disconnect_reason",
             ...definedFields({ status, endpoints: endpoints?.join(",") }),
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       terminateStreamConnections: uncertainWrite(
@@ -8437,10 +8343,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           };
         },
       ),
-      async listWebhooks({ account, context }) {
+      async listWebhooks({ ...input }) {
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path: "/2/webhooks",
           operation: "x.webhooks.list",
           credential: "app-or-user",
@@ -8583,19 +8488,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           return created.result;
         },
       ),
-      async listActivitySubscriptions({ account, userId, cursor, limit, context }) {
+      async listActivitySubscriptions({ userId, ...input }) {
         if (userId !== undefined) requireId(userId, "userId", "x.activity.list");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/activity/subscriptions",
           operation: "x.activity.list",
           credential: "user-or-app",
           query: definedFields({ user_id: userId }),
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
         });
       },
@@ -8761,16 +8662,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
         },
       ),
       async chatConversations({
-        account,
         unreadOnly,
         type,
         participantQuery,
         participantIds,
         archived,
         muted,
-        cursor,
-        limit,
-        context,
+        ...input
       }) {
         if (
           participantQuery !== undefined &&
@@ -8788,8 +8686,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           requireIds(participantIds, "participantIds", "x.chat.conversations");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/chat/conversations",
           operation: "x.chat.conversations",
           credential: "user",
@@ -8806,18 +8703,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
               is_muted: muted === undefined ? undefined : String(muted),
             }),
           },
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 1000,
         });
       },
-      async chatEvents({ account, conversationId, cursor, limit, context }) {
+      async chatEvents({ conversationId, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.events", chatConversationPattern);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/chat/conversations/${conversationId}/events`,
           operation: "x.chat.events",
           credential: "user",
@@ -8825,10 +8718,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             "chat_message_event.fields":
               "id,conversation_id,sender_id,created_at,encoded_event,conversation_key_version,message_event_signature,is_trusted,previous_id",
           },
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       sendChatMessage: uncertainWrite(
@@ -8982,14 +8871,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           }),
         };
       }),
-      async getChatConversation({ account, conversationId, context }) {
+      async getChatConversation({ conversationId, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.conversation", chatConversationPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/chat/conversations/${conversationId}`,
               operation: "x.chat.conversation",
               credential: "user",
@@ -9157,7 +9045,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           operation: "x.chat.admins.requests",
           credential: "user",
           cursor,
-          minLimit: 1,
           maxLimit: 1,
         });
       },
@@ -9308,15 +9195,14 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           });
         },
       ),
-      async getChatInvite({ account, conversationId, token, context }) {
+      async getChatInvite({ conversationId, token, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.invite.get", chatGroupPattern);
         requireId(token, "token", "x.chat.invite.get", chatInviteTokenPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/chat/conversations/${conversationId}/invites/${token}`,
               operation: "x.chat.invite.get",
               credential: "user",
@@ -9525,7 +9411,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           operation: "x.chat.pinned",
           credential: "user",
           cursor,
-          minLimit: 1,
           maxLimit: 1,
         });
       },
@@ -9614,14 +9499,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           });
         },
       ),
-      async chatPublicKeys({ account, userIds, context }) {
+      async chatPublicKeys({ userIds, ...input }) {
         requireIds(userIds, "userIds", "x.chat.public_keys");
 
         const [single] = userIds;
 
         const result = await xRead({
-          account,
-          context,
+          ...input,
           path:
             userIds.length === 1 && single !== undefined
               ? `/2/users/${single}/public_keys`
@@ -9754,28 +9638,23 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           operation,
         );
       },
-      async chatMessageRequests({ account, inboxType, cursor, limit, context }) {
+      async chatMessageRequests({ inboxType, ...input }) {
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/chat/message_requests",
           operation: "x.chat.requests",
           credential: "user",
           query: definedFields({ inbox_type: inboxType }),
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 50,
         });
       },
-      async getChatMessageRequest({ account, conversationId, context }) {
+      async getChatMessageRequest({ conversationId, ...input }) {
         requireId(conversationId, "conversationId", "x.chat.requests.get", chatDirectPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/chat/message_requests/${conversationId}`,
               operation: "x.chat.requests.get",
               credential: "user",
@@ -9863,14 +9742,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           return data;
         },
       ),
-      async getCall({ account, callId, context }) {
+      async getCall({ callId, ...input }) {
         requireId(callId, "callId", "x.calls.get", callIdPattern);
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/calls/${callId}`,
               operation: "x.calls.get",
               credential: "user",
@@ -9931,8 +9809,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           credential: "user",
           query: definedFields({ start_time: startTime, end_time: endTime }),
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
       scheduleCall: uncertainWrite("x.scheduleCall", async ({ account, call, context }) => {
@@ -9947,14 +9823,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           body: scheduledCallBody({ ...call, startTime: call.startTime }, 25, operation),
         });
       }),
-      async getScheduledCall({ account, scheduledCallId, context }) {
+      async getScheduledCall({ scheduledCallId, ...input }) {
         requireId(scheduledCallId, "scheduledCallId", "x.calls.scheduled.get");
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/calls/scheduled/${scheduledCallId}`,
               operation: "x.calls.scheduled.get",
               credential: "user",
@@ -10039,15 +9914,9 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             );
         },
       ),
-      async bots({ account, context }) {
+      async bots({ ...input }) {
         return pageFrom(
-          await xRead({
-            account,
-            context,
-            path: "/2/bots",
-            operation: "x.bots.list",
-            credential: "app",
-          }),
+          await xRead({ ...input, path: "/2/bots", operation: "x.bots.list", credential: "app" }),
         );
       },
       createBot: uncertainWrite(
@@ -10142,12 +10011,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           "x.bots.token.revoke",
         );
       }),
-      async developerAccount({ account, context }) {
+      async developerAccount({ ...input }) {
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/account",
               operation: "x.account.developer",
               credential: "user",
@@ -10204,16 +10072,13 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           query: definedFields({ ids: broadcastIds?.join(",") }),
           cursor,
           limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getBroadcast({ account, broadcastId, context }) {
+      async getBroadcast({ broadcastId, ...input }) {
         requireBroadcastId(broadcastId, "x.broadcasts.get");
 
         return xRead({
-          account,
-          context,
+          ...input,
           path: `/2/broadcasts/${broadcastId}`,
           operation: "x.broadcasts.get",
           credential: "user",
@@ -10303,7 +10168,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async scheduledBroadcasts({ account, oldestStartAt, newestStartAt, cursor, limit, context }) {
+      async scheduledBroadcasts({ oldestStartAt, newestStartAt, ...input }) {
         for (const [name, value] of [
           ["oldestStartAt", oldestStartAt],
           ["newestStartAt", newestStartAt],
@@ -10312,8 +10177,7 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             throw invalid("x.broadcasts.scheduled", `${name} must be an ISO 8601 timestamp.`);
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: "/2/broadcasts/scheduled",
           operation: "x.broadcasts.scheduled",
           credential: "user",
@@ -10321,20 +10185,15 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             oldest_start_time: oldestStartAt,
             newest_start_time: newestStartAt,
           }),
-          cursor,
-          limit,
-          minLimit: 1,
-          maxLimit: 100,
         });
       },
-      async getScheduledBroadcast({ account, broadcastId, context }) {
+      async getScheduledBroadcast({ broadcastId, ...input }) {
         requireBroadcastId(broadcastId, "x.broadcasts.scheduled.get");
 
         return object(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: `/2/broadcasts/scheduled/${broadcastId}`,
               operation: "x.broadcasts.scheduled.get",
               credential: "user",
@@ -10383,12 +10242,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async ingestRegion({ account, context }) {
+      async ingestRegion({ ...input }) {
         const region = optionalString(
           (
             await xRead({
-              account,
-              context,
+              ...input,
               path: "/2/region",
               operation: "x.broadcasts.region",
               credential: "user",
@@ -10709,11 +10567,10 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async streamSources({ account, context }) {
+      async streamSources({ ...input }) {
         return pageFrom(
           await xRead({
-            account,
-            context,
+            ...input,
             path: "/2/sources",
             operation: "x.sources.list",
             credential: "user",
@@ -10768,12 +10625,11 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
           );
         },
       ),
-      async broadcastChat({ account, broadcastId, cursor, limit, context }) {
+      async broadcastChat({ broadcastId, ...input }) {
         requireBroadcastId(broadcastId, "x.broadcasts.chat");
 
         return xReadPage({
-          account,
-          context,
+          ...input,
           path: `/2/broadcasts/${broadcastId}/chat`,
           operation: "x.broadcasts.chat",
           credential: "user",
@@ -10781,9 +10637,6 @@ export function x(options: XOptions): import("../core/adapter.js").SocialAdapter
             "broadcast_chat_message.fields":
               "id,text,author_name,author_username,created_at_ms,reply_to",
           },
-          cursor,
-          limit,
-          minLimit: 1,
           maxLimit: 200,
         });
       },
