@@ -3747,6 +3747,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
    * One authenticated GET whose response is text rather than JSON, such as JSON Lines. It uses
    * the same credentials and chat proxy header as `xrpc`, without retries.
    */
+  function send(method: string, context: AdapterOperationContext, body: object) {
+    return send(method, context, body);
+  }
+
+  function repoSend(method: string, context: AdapterOperationContext, fields: object) {
+    return send(`com.atproto.repo.${method}`, context, { repo: auth.did, ...fields });
+  }
+
   async function xrpcText(
     method: string,
     context: AdapterOperationContext,
@@ -3904,12 +3912,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           };
     });
 
-    const raw = await xrpc("com.atproto.repo.applyWrites", context, {
-      body: JSON.stringify({
-        repo: auth.did,
-        writes: wire,
-        ...definedFields({ validate: extra.validate, swapCommit: extra.swapCommit }),
-      }),
+    const raw = await repoSend("applyWrites", context, {
+      writes: wire,
+      ...definedFields({ validate: extra.validate, swapCommit: extra.swapCommit }),
     });
 
     try {
@@ -4025,9 +4030,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     context: AdapterOperationContext,
   ): Promise<BlueskyPostRef> {
     return writtenRef(
-      await xrpc("com.atproto.repo.putRecord", context, {
-        body: JSON.stringify({ repo: auth.did, collection, rkey: "self", record }),
-      }),
+      await repoSend("putRecord", context, { collection, rkey: "self", record }),
       "bluesky.com.atproto.repo.putRecord",
     );
   }
@@ -4039,9 +4042,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     context: AdapterOperationContext,
   ): Promise<BlueskyPostRef> {
     return writtenRef(
-      await xrpc("com.atproto.repo.createRecord", context, {
-        body: JSON.stringify({ repo: auth.did, collection, record }),
-      }),
+      await repoSend("createRecord", context, { collection, record }),
       "bluesky.com.atproto.repo.createRecord",
     );
   }
@@ -4054,9 +4055,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   ): Promise<void> {
     const context = accountContext(input, operation);
 
-    await xrpc("com.atproto.repo.deleteRecord", context, {
-      body: JSON.stringify({ repo: auth.did, collection, rkey: recordKey(input.uri, collection) }),
-    });
+    await repoSend("deleteRecord", context, { collection, rkey: recordKey(input.uri, collection) });
   }
 
   async function upsertOwnRecord(
@@ -4083,17 +4082,12 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
     return writtenRef(
       existing === undefined
-        ? await xrpc("com.atproto.repo.createRecord", context, {
-            body: JSON.stringify({ repo: auth.did, collection, rkey, record }),
-          })
-        : await xrpc("com.atproto.repo.putRecord", context, {
-            body: JSON.stringify({
-              repo: auth.did,
-              collection,
-              rkey,
-              record,
-              swapRecord: existing.cid,
-            }),
+        ? await repoSend("createRecord", context, { collection, rkey, record })
+        : await repoSend("putRecord", context, {
+            collection,
+            rkey,
+            record,
+            swapRecord: existing.cid,
           }),
       existing === undefined
         ? "bluesky.com.atproto.repo.createRecord"
@@ -4606,11 +4600,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   ): Promise<T> => {
     const context = accountContext(input, operation);
 
-    return decodeWrite(
-      await xrpc(method, context, { body: JSON.stringify(body) }),
-      operation,
-      decode,
-    );
+    return decodeWrite(await send(method, context, body), operation, decode);
   };
 
   /** One authenticated procedure call with a JSON body whose output is an object. */
@@ -4631,7 +4621,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   ): Promise<void> => {
     const context = accountContext(input, operation);
 
-    await xrpc(method, context, { body: JSON.stringify(body) });
+    await send(method, context, body);
   };
 
   const chatPreference = (
@@ -5148,23 +5138,20 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       recordKey(input.listUri, "app.bsky.graph.list");
 
       return writtenRef(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.graph.starterpack",
-            record: {
-              $type: "app.bsky.graph.starterpack",
-              name,
-              list: input.listUri,
-              createdAt: nowIso(),
-              ...definedFields({
-                description: input.description,
-                feeds: feeds.length
-                  ? feeds.map((uri) => ({ uri: atUri(uri, operation) }))
-                  : undefined,
-              }),
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.graph.starterpack",
+          record: {
+            $type: "app.bsky.graph.starterpack",
+            name,
+            list: input.listUri,
+            createdAt: nowIso(),
+            ...definedFields({
+              description: input.description,
+              feeds: feeds.length
+                ? feeds.map((uri) => ({ uri: atUri(uri, operation) }))
+                : undefined,
+            }),
+          },
         }),
         operation,
       );
@@ -5173,12 +5160,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.starterPacks.delete";
       const context = accountContext(input, operation);
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.starterpack",
-          rkey: recordKey(input.uri, "app.bsky.graph.starterpack"),
-        }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.graph.starterpack",
+        rkey: recordKey(input.uri, "app.bsky.graph.starterpack"),
       });
     },
     async getStarterPack(input) {
@@ -5240,9 +5224,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (!RKEY.test(rkey) || /^\.{1,2}$/.test(rkey))
         fail("unauthorized", operation, "Repost record must belong to this Bluesky account.");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({ repo: auth.did, collection: "app.bsky.feed.repost", rkey }),
-      });
+      await repoSend("deleteRecord", context, { collection: "app.bsky.feed.repost", rkey });
     },
     async createBookmark(input) {
       const operation = "bluesky.bookmarks.create";
@@ -5514,9 +5496,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const context = accountContext(input, "bluesky.drafts.create");
 
       return decodeWrite(
-        await xrpc("app.bsky.draft.createDraft", context, {
-          body: JSON.stringify({ draft: draftJson(input.draft) }),
-        }),
+        await send("app.bsky.draft.createDraft", context, { draft: draftJson(input.draft) }),
         "bluesky.drafts.create",
         (response) => ({ id: string(response["id"]) }),
       );
@@ -5538,8 +5518,8 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       if (!DRAFT_ID.test(input.id)) invalidRichText("Draft IDs are TIDs.", "bluesky.drafts");
 
-      await xrpc("app.bsky.draft.updateDraft", context, {
-        body: JSON.stringify({ draft: { id: input.id, draft: draftJson(input.draft) } }),
+      await send("app.bsky.draft.updateDraft", context, {
+        draft: { id: input.id, draft: draftJson(input.draft) },
       });
     },
     async deleteDraft(input) {
@@ -5547,9 +5527,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       if (!DRAFT_ID.test(input.id)) invalidRichText("Draft IDs are TIDs.", "bluesky.drafts");
 
-      await xrpc("app.bsky.draft.deleteDraft", context, {
-        body: JSON.stringify({ id: input.id }),
-      });
+      await send("app.bsky.draft.deleteDraft", context, { id: input.id });
     },
     async getPost(input) {
       const context = input.context ?? {
@@ -5686,17 +5664,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       };
 
       const response = object(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.feed.like",
-            record: {
-              $type: "app.bsky.feed.like",
-              subject: { uri: input.post.uri, cid: input.post.cid },
-              createdAt: nowIso(),
-              ...definedFields({ via: likeVia }),
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.feed.like",
+          record: {
+            $type: "app.bsky.feed.like",
+            subject: { uri: input.post.uri, cid: input.post.cid },
+            createdAt: nowIso(),
+            ...definedFields({ via: likeVia }),
+          },
         }),
       );
 
@@ -5747,8 +5722,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
           "Like record must belong to this Bluesky account.",
         );
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({ repo: auth.did, collection: "app.bsky.feed.like", rkey: recordKey }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.feed.like",
+        rkey: recordKey,
       });
     },
     async repostPost(input) {
@@ -5757,17 +5733,14 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const via = viaRef(input.via, REPOST_URI, "bluesky.repost", "a repost record");
 
       const result = object(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.feed.repost",
-            record: {
-              $type: "app.bsky.feed.repost",
-              subject: input.post,
-              createdAt: nowIso(),
-              ...definedFields({ via }),
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.feed.repost",
+          record: {
+            $type: "app.bsky.feed.repost",
+            subject: input.post,
+            createdAt: nowIso(),
+            ...definedFields({ via }),
+          },
         }),
       );
 
@@ -5780,20 +5753,17 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const facets = linkFacets(input.text);
 
       const result = object(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.feed.post",
-            record: {
-              $type: "app.bsky.feed.post",
-              text: input.text,
-              ...definedFields({
-                facets: facets.length ? facets : undefined,
-              }),
-              createdAt: nowIso(),
-              embed: { $type: "app.bsky.embed.record", record: input.post },
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.feed.post",
+          record: {
+            $type: "app.bsky.feed.post",
+            text: input.text,
+            ...definedFields({
+              facets: facets.length ? facets : undefined,
+            }),
+            createdAt: nowIso(),
+            embed: { $type: "app.bsky.embed.record", record: input.post },
+          },
         }),
       );
 
@@ -5809,9 +5779,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (!rkey)
         fail("unauthorized", "bluesky.delete", "Post URI does not belong to this account.");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({ repo: auth.did, collection: "app.bsky.feed.post", rkey }),
-      });
+      await repoSend("deleteRecord", context, { collection: "app.bsky.feed.post", rkey });
     },
     async uploadVideo(input) {
       // https://docs.bsky.app/docs/tutorials/video (recommended method)
@@ -6091,78 +6059,62 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const via = viaRef(input.via, STARTER_PACK_URI, "bluesky.follow", "a starter pack record");
 
       return object(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.graph.follow",
-            record: {
-              $type: "app.bsky.graph.follow",
-              subject: input.did,
-              createdAt: nowIso(),
-              ...definedFields({ via }),
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.graph.follow",
+          record: {
+            $type: "app.bsky.graph.follow",
+            subject: input.did,
+            createdAt: nowIso(),
+            ...definedFields({ via }),
+          },
         }),
       );
     },
     async unfollow(input) {
       const context = accountContext(input, "bluesky.unfollow");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.follow",
-          rkey: recordKey(input.followUri, "app.bsky.graph.follow"),
-        }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.graph.follow",
+        rkey: recordKey(input.followUri, "app.bsky.graph.follow"),
       });
     },
     async block(input) {
       const context = accountContext(input, "bluesky.block");
 
       return object(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.graph.block",
-            record: {
-              $type: "app.bsky.graph.block",
-              subject: input.did,
-              createdAt: nowIso(),
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.graph.block",
+          record: {
+            $type: "app.bsky.graph.block",
+            subject: input.did,
+            createdAt: nowIso(),
+          },
         }),
       );
     },
     async unblock(input) {
       const context = accountContext(input, "bluesky.unblock");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.block",
-          rkey: recordKey(input.blockUri, "app.bsky.graph.block"),
-        }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.graph.block",
+        rkey: recordKey(input.blockUri, "app.bsky.graph.block"),
       });
     },
     async mute(input) {
       const context = accountContext(input, "bluesky.mute");
 
-      await xrpc("app.bsky.graph.muteActor", context, {
-        body: JSON.stringify({
-          actor: input.did,
-          ...definedFields({
-            onlyReposts: input.onlyReposts,
-            onlyQuoteposts: input.onlyQuoteposts,
-          }),
+      await send("app.bsky.graph.muteActor", context, {
+        actor: input.did,
+        ...definedFields({
+          onlyReposts: input.onlyReposts,
+          onlyQuoteposts: input.onlyQuoteposts,
         }),
       });
     },
     async unmute(input) {
       const context = accountContext(input, "bluesky.unmute");
 
-      await xrpc("app.bsky.graph.unmuteActor", context, {
-        body: JSON.stringify({ actor: input.did }),
-      });
+      await send("app.bsky.graph.unmuteActor", context, { actor: input.did });
     },
     async getFollowers(input) {
       const context = accountContext(input, "bluesky.graph.followers");
@@ -6311,9 +6263,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       };
 
       return postRef(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({ repo: auth.did, collection: "app.bsky.graph.list", record }),
-        }),
+        await repoSend("createRecord", context, { collection: "app.bsky.graph.list", record }),
       );
     },
     async updateList(input) {
@@ -6341,54 +6291,42 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         else next["description"] = input.description;
       }
 
-      await xrpc("com.atproto.repo.putRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.list",
-          rkey: recordKey(input.listUri, "app.bsky.graph.list"),
-          record: next,
-          swapRecord: string(existing["cid"]),
-        }),
+      await repoSend("putRecord", context, {
+        collection: "app.bsky.graph.list",
+        rkey: recordKey(input.listUri, "app.bsky.graph.list"),
+        record: next,
+        swapRecord: string(existing["cid"]),
       });
     },
     async deleteList(input) {
       const context = accountContext(input, "bluesky.lists.delete");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.list",
-          rkey: recordKey(input.uri, "app.bsky.graph.list"),
-        }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.graph.list",
+        rkey: recordKey(input.uri, "app.bsky.graph.list"),
       });
     },
     async addListItem(input) {
       const context = accountContext(input, "bluesky.lists.items.add");
 
       return postRef(
-        await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.graph.listitem",
-            record: {
-              $type: "app.bsky.graph.listitem",
-              list: input.listUri,
-              subject: input.subject,
-              createdAt: nowIso(),
-            },
-          }),
+        await repoSend("createRecord", context, {
+          collection: "app.bsky.graph.listitem",
+          record: {
+            $type: "app.bsky.graph.listitem",
+            list: input.listUri,
+            subject: input.subject,
+            createdAt: nowIso(),
+          },
         }),
       );
     },
     async removeListItem(input) {
       const context = accountContext(input, "bluesky.lists.items.remove");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.listitem",
-          rkey: recordKey(input.uri, "app.bsky.graph.listitem"),
-        }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.graph.listitem",
+        rkey: recordKey(input.uri, "app.bsky.graph.listitem"),
       });
     },
     async getList(input) {
@@ -6410,30 +6348,23 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async muteList(input) {
       const context = accountContext(input, "bluesky.lists.mute");
 
-      await xrpc("app.bsky.graph.muteActorList", context, {
-        body: JSON.stringify({ list: input.listUri }),
-      });
+      await send("app.bsky.graph.muteActorList", context, { list: input.listUri });
     },
     async unmuteList(input) {
       const context = accountContext(input, "bluesky.lists.unmute");
 
-      await xrpc("app.bsky.graph.unmuteActorList", context, {
-        body: JSON.stringify({ list: input.listUri }),
-      });
+      await send("app.bsky.graph.unmuteActorList", context, { list: input.listUri });
     },
     async blockList(input) {
       const context = accountContext(input, "bluesky.lists.block");
 
-      await xrpc("com.atproto.repo.createRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.listblock",
-          record: {
-            $type: "app.bsky.graph.listblock",
-            subject: input.listUri,
-            createdAt: nowIso(),
-          },
-        }),
+      await repoSend("createRecord", context, {
+        collection: "app.bsky.graph.listblock",
+        record: {
+          $type: "app.bsky.graph.listblock",
+          subject: input.listUri,
+          createdAt: nowIso(),
+        },
       });
     },
     async unblockList(input) {
@@ -6464,12 +6395,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (record === undefined)
         invalid("bluesky.lists.unblock", "No list block record was found for this list.");
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.graph.listblock",
-          rkey: recordKey(string(record["uri"]), "app.bsky.graph.listblock"),
-        }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.graph.listblock",
+        rkey: recordKey(string(record["uri"]), "app.bsky.graph.listblock"),
       });
     },
     async createModerationReport(input) {
@@ -6496,7 +6424,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       // The output repeats the report with its `id`, `reasonType`, `subject`, `reportedBy`, and
       // `createdAt` (com.atproto.moderation.createReport).
       return decodeWrite(
-        await xrpc("com.atproto.moderation.createReport", context, { body: JSON.stringify(body) }),
+        await send("com.atproto.moderation.createReport", context, body),
         "bluesky.moderation.report",
         (report) => {
           if (
@@ -6533,9 +6461,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
     async markNotificationsSeen(input) {
       const context = accountContext(input, "bluesky.notifications.seen");
 
-      await xrpc("app.bsky.notification.updateSeen", context, {
-        body: JSON.stringify({ seenAt: input.seenAt ?? nowIso() }),
-      });
+      await send("app.bsky.notification.updateSeen", context, { seenAt: input.seenAt ?? nowIso() });
     },
     async getProfile(input) {
       const context = accountContext(input, "bluesky.profile.get");
@@ -6553,14 +6479,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (input.profile["$type"] !== "app.bsky.actor.profile")
         invalid("bluesky.profile.update", "The profile record needs $type app.bsky.actor.profile.");
 
-      await xrpc("com.atproto.repo.putRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.actor.profile",
-          rkey: "self",
-          record: input.profile,
-          ...definedFields({ swapRecord: input.swapRecord }),
-        }),
+      await repoSend("putRecord", context, {
+        collection: "app.bsky.actor.profile",
+        rkey: "self",
+        record: input.profile,
+        ...definedFields({ swapRecord: input.swapRecord }),
       });
     },
     async editProfile(input) {
@@ -6617,29 +6540,26 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         );
 
       return writtenRef(
-        await xrpc("com.atproto.repo.putRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.actor.status",
-            rkey: "self",
-            record: {
-              $type: "app.bsky.actor.status",
-              status: "app.bsky.actor.status#live",
-              embed: {
-                $type: "app.bsky.embed.external",
-                external: {
-                  uri: input.url,
-                  title: input.title ?? "",
-                  description: input.description ?? "",
-                  ...definedFields({
-                    thumb: input.thumb === undefined ? undefined : blobJson(input.thumb),
-                  }),
-                },
+        await repoSend("putRecord", context, {
+          collection: "app.bsky.actor.status",
+          rkey: "self",
+          record: {
+            $type: "app.bsky.actor.status",
+            status: "app.bsky.actor.status#live",
+            embed: {
+              $type: "app.bsky.embed.external",
+              external: {
+                uri: input.url,
+                title: input.title ?? "",
+                description: input.description ?? "",
+                ...definedFields({
+                  thumb: input.thumb === undefined ? undefined : blobJson(input.thumb),
+                }),
               },
-              durationMinutes: input.durationMinutes,
-              createdAt: nowIso(),
             },
-          }),
+            durationMinutes: input.durationMinutes,
+            createdAt: nowIso(),
+          },
         }),
         operation,
       );
@@ -6648,8 +6568,9 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const operation = "bluesky.status.clear";
       const context = accountContext(input, operation);
 
-      await xrpc("com.atproto.repo.deleteRecord", context, {
-        body: JSON.stringify({ repo: auth.did, collection: "app.bsky.actor.status", rkey: "self" }),
+      await repoSend("deleteRecord", context, {
+        collection: "app.bsky.actor.status",
+        rkey: "self",
       });
     },
     async getNotificationDeclaration(input) {
@@ -6861,25 +6782,22 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       const facets = description === undefined ? [] : richTextFacets(description, []);
 
       return writtenRef(
-        await xrpc("com.atproto.repo.putRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.feed.generator",
-            rkey: input.rkey,
-            record: {
-              $type: "app.bsky.feed.generator",
-              did: input.did,
-              displayName: input.displayName,
-              ...definedFields({
-                description,
-                descriptionFacets: facets.length ? facets : undefined,
-                avatar: input.avatar === undefined ? undefined : blobJson(input.avatar),
-                acceptsInteractions: input.acceptsInteractions,
-                contentMode: input.contentMode,
-              }),
-              createdAt: nowIso(),
-            },
-          }),
+        await repoSend("putRecord", context, {
+          collection: "app.bsky.feed.generator",
+          rkey: input.rkey,
+          record: {
+            $type: "app.bsky.feed.generator",
+            did: input.did,
+            displayName: input.displayName,
+            ...definedFields({
+              description,
+              descriptionFacets: facets.length ? facets : undefined,
+              avatar: input.avatar === undefined ? undefined : blobJson(input.avatar),
+              acceptsInteractions: input.acceptsInteractions,
+              contentMode: input.contentMode,
+            }),
+            createdAt: nowIso(),
+          },
         }),
         operation,
       );
@@ -8353,18 +8271,15 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       if (existing === undefined) {
         // Omit `allow`: an absent allow list keeps replies open, an empty one closes them.
-        const created = await xrpc("com.atproto.repo.createRecord", context, {
-          body: JSON.stringify({
-            repo: auth.did,
-            collection: "app.bsky.feed.threadgate",
-            rkey,
-            record: {
-              $type: "app.bsky.feed.threadgate",
-              post: rootUri,
-              createdAt: nowIso(),
-              hiddenReplies: [input.replyUri],
-            },
-          }),
+        const created = await repoSend("createRecord", context, {
+          collection: "app.bsky.feed.threadgate",
+          rkey,
+          record: {
+            $type: "app.bsky.feed.threadgate",
+            post: rootUri,
+            createdAt: nowIso(),
+            hiddenReplies: [input.replyUri],
+          },
         });
 
         return { hidden: true, threadgate: writtenRef(created, operation) };
@@ -8375,14 +8290,11 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         : existing.hiddenReplies.filter((uri) => uri !== input.replyUri);
       // swapRecord makes the PDS reject the write if the threadgate changed since it was read.
 
-      const updated = await xrpc("com.atproto.repo.putRecord", context, {
-        body: JSON.stringify({
-          repo: auth.did,
-          collection: "app.bsky.feed.threadgate",
-          rkey,
-          record: { ...existing.record, hiddenReplies },
-          swapRecord: existing.ref.cid,
-        }),
+      const updated = await repoSend("putRecord", context, {
+        collection: "app.bsky.feed.threadgate",
+        rkey,
+        record: { ...existing.record, hiddenReplies },
+        swapRecord: existing.ref.cid,
       });
 
       return { hidden: input.hidden, threadgate: writtenRef(updated, operation) };
