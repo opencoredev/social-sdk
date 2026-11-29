@@ -537,6 +537,11 @@ function subtitleTracks(value: JsonValue): JsonObject | undefined {
   return { subtitles: tracks };
 }
 
+/** Whether `value` is an integer from `min` to `max`. */
+function integerIn(value: JsonValue | undefined, min: number, max = Infinity): value is number {
+  return isFiniteNumber(value) && Number.isInteger(value) && value >= min && value <= max;
+}
+
 /** Platforms Zernio's RecyclingConfig excludes from reposting. */
 const recyclingExcluded: readonly Platform[] = ["youtube", "tiktok"];
 
@@ -571,14 +576,11 @@ function recyclingData(reader: OptionReader, platform: Platform): JsonObject | u
 
   if (
     Object.keys(value).some((key) => !allowed.includes(key)) ||
-    !isFiniteNumber(gap) ||
-    !Number.isInteger(gap) ||
-    gap < 1 ||
+    !integerIn(gap, 1) ||
     (gapFreq !== undefined && gapFreq !== "week" && gapFreq !== "month") ||
     !isTime(startDate) ||
     !isTime(expireDate) ||
-    (expireCount !== undefined &&
-      (!isFiniteNumber(expireCount) || !Number.isInteger(expireCount) || expireCount < 1)) ||
+    (expireCount !== undefined && !integerIn(expireCount, 1)) ||
     (contentVariations !== undefined &&
       (!isJsonArray(contentVariations) ||
         contentVariations.length < 2 ||
@@ -704,11 +706,7 @@ function discordData(
       name.length < 1 ||
       name.length > 100 ||
       (archive !== undefined && ![60, 1440, 4320, 10080].includes(Number(archive))) ||
-      (slowMode !== undefined &&
-        (!isFiniteNumber(slowMode) ||
-          !Number.isInteger(slowMode) ||
-          slowMode < 0 ||
-          slowMode > 21600))
+      (slowMode !== undefined && !integerIn(slowMode, 0, 21600))
     )
       reader.fail(
         "discord.thread",
@@ -760,8 +758,7 @@ function discordEmbed(entry: JsonObject): JsonObject | undefined {
     Object.keys(entry).length === 0 ||
     (title !== undefined && (!isString(title) || title.length > 256)) ||
     (description !== undefined && (!isString(description) || description.length > 4096)) ||
-    (color !== undefined &&
-      (!isFiniteNumber(color) || !Number.isInteger(color) || color < 0 || color > 0xffffff)) ||
+    (color !== undefined && !integerIn(color, 0, 0xffffff)) ||
     !imageUrl(image) ||
     !imageUrl(thumbnail)
   )
@@ -808,8 +805,7 @@ function discordPoll(reader: OptionReader): JsonObject | undefined {
     texts.length !== answers.length ||
     texts.length < 1 ||
     texts.length > 10 ||
-    (hours !== undefined &&
-      (!isFiniteNumber(hours) || !Number.isInteger(hours) || hours < 1 || hours > 768)) ||
+    (hours !== undefined && !integerIn(hours, 1, 768)) ||
     (multiple !== undefined && !isBoolean(multiple))
   ) {
     reader.fail(
@@ -1071,8 +1067,7 @@ function instagramData(
 
       if (!isString(username) || username.trim() === "") return undefined;
 
-      if (!isFiniteNumber(index) || !Number.isInteger(index) || index < 0 || index >= media.length)
-        return undefined;
+      if (!integerIn(index, 0, media.length - 1)) return undefined;
 
       const point = [x, y].filter((value) => value !== undefined);
 
@@ -1122,8 +1117,7 @@ function instagramAudio(reader: OptionReader): JsonObject | undefined {
   if (value === undefined) return undefined;
 
   const isVolume = (volume: JsonValue | undefined) =>
-    volume === undefined ||
-    (isFiniteNumber(volume) && Number.isInteger(volume) && volume >= 0 && volume <= 100);
+    volume === undefined || integerIn(volume, 0, 100);
 
   const { audioId, audioVolume, videoVolume } = isJsonObject(value) ? value : {};
 
