@@ -5,6 +5,8 @@ import { SocialError, type SocialErrorCode, type SocialErrorOptions } from "../c
 import type {
   AccountRecord,
   AdapterOperationContext,
+  CapabilityAvailability,
+  CapabilityDeclaration,
   CommentRef,
   ConnectedAccountRef,
   JsonObject,
@@ -1678,6 +1680,12 @@ export function linkedin(
     accountId: account.accountId,
     mediaId,
   });
+
+  const capability = (
+    operation: string,
+    availability: CapabilityAvailability,
+    details: Omit<CapabilityDeclaration, "operation" | "platform" | "availability"> = {},
+  ): CapabilityDeclaration => ({ platform: "linkedin", operation, availability, ...details });
 
   const readObject = async (path: string, context: AdapterOperationContext) =>
     object(await request(path, context));
@@ -3724,107 +3732,66 @@ export function linkedin(
       runtime: ["node22", "node24", "bun"],
       capabilities: [
         rawRequestCapability("linkedin", "api.linkedin.com"),
-        {
-          platform: "linkedin",
-          operation: "posts.publish",
-          availability: "available" as const,
-          formats: [
-            "text" as const,
-            "image" as const,
-            "carousel" as const,
-            "video" as const,
-            "document" as const,
-          ],
+        capability("posts.publish", "available", {
+          formats: ["text", "image", "carousel", "video", "document"],
           requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
-          // Mirrors prepareTarget: account-bound media references, at most 20 images per post.
-          constraints: { mediaSources: ["media-ref" as const], maxItems: 20 },
+          constraints: { mediaSources: ["media-ref"], maxItems: 20 },
           notes: isOrg
             ? "Explicit organization author with public visibility, optional targetEntities targeting, annotations and reshare control. Requires product approval and ADMINISTRATOR, CONTENT_ADMIN (ACL CONTENT_ADMINISTRATOR) or DIRECT_SPONSORED_CONTENT_POSTER role. Supports image, multi-image, video and document posts."
             : "Explicit member author with public or connections visibility, annotations and reshare control. Requires w_member_social from Share on LinkedIn; no organization role is needed. Supports image, multi-image, video and document posts.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.schedule",
-          availability: "unsupported-by-platform" as const,
+        }),
+        capability("posts.schedule", "unsupported-by-platform", {
           notes:
             "The Posts API accepts only lifecycleState PUBLISHED on creation and has no publish-time field.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.read",
-          availability: "available" as const,
+        }),
+        capability("posts.read", "available", {
           requiredScopes: [isOrg ? "r_organization_social" : "r_member_social"],
           notes:
             "Member post reads require the closed r_member_social grant, unavailable to new apps. Publication permission does not grant read permission.",
-        },
-        {
-          platform: "linkedin",
-          operation: "accounts.read",
-          availability: "available" as const,
+        }),
+        capability("accounts.read", "available", {
           requiredScopes: isOrg ? ["rw_organization_admin"] : ["openid", "profile"],
           notes: isOrg
             ? "Returns the configured organization only. Reads /rest/organizations/{id}, which LinkedIn restricts to members with an approved ADMINISTRATOR role."
             : "Returns the configured member only. Reads the OpenID Connect userinfo endpoint and checks that sub matches the author URN. Requires the Sign In with LinkedIn using OpenID Connect product.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.multi-image",
-          availability: "available" as const,
-          formats: ["carousel" as const],
+        }),
+        capability("posts.multi-image", "available", {
+          formats: ["carousel"],
           requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "Publishes 2 to 20 registered images through posts.publish as organic MultiImage content. Every image must be owned by the author and AVAILABLE. Sponsored multi-image posts are not supported.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.video",
-          availability: "available" as const,
-          formats: ["video" as const],
+        }),
+        capability("posts.video", "available", {
+          formats: ["video"],
           requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "Upload one MP4 Blob (75 KB to 500 MB, 3 seconds to 30 minutes) with media.upload, then publish the video URN once it is AVAILABLE. Check processing with native videoStatus (one read) or the opt-in native waitForVideo (bounded reads within the operation budget). Publishing reads the status once and never waits; a processing video fails with no post created. The attachment caption becomes the optional video title.",
-        },
-        {
-          platform: "linkedin",
-          operation: "posts.document",
-          availability: "available" as const,
-          formats: ["document" as const],
+        }),
+        capability("posts.document", "available", {
+          formats: ["document"],
           requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "One PDF, PPT, PPTX, DOC or DOCX file up to 100 MB and 300 pages, uploaded through the Documents API. LinkedIn enforces the page limit during processing. Requires a title and AVAILABLE status.",
-        },
-        { platform: "linkedin", operation: "polls.create", availability: "available" as const },
-        {
-          platform: "linkedin",
-          operation: "reactions.write",
-          availability: "available" as const,
+        }),
+        capability("polls.create", "available"),
+        capability("reactions.write", "available", {
           requiredScopes: [isOrg ? "w_organization_social_feed" : "w_member_social_feed"],
-        },
-        { platform: "linkedin", operation: "reshares.write", availability: "available" as const },
-        { platform: "linkedin", operation: "posts.update", availability: "available" as const },
-        { platform: "linkedin", operation: "posts.delete", availability: "available" as const },
-        {
-          platform: "linkedin",
-          operation: "posts.removeFromPlatform",
-          availability: "available" as const,
-        },
-        {
-          platform: "linkedin",
-          operation: "comments.delete",
-          availability: "available" as const,
+        }),
+        capability("reshares.write", "available"),
+        capability("posts.update", "available"),
+        capability("posts.delete", "available"),
+        capability("posts.removeFromPlatform", "available"),
+        capability("comments.delete", "available", {
           requiredScopes: [isOrg ? "w_organization_social_feed" : "w_member_social_feed"],
           notes:
             "Native deleteComment needs the post URN and the complete commentUrn. LinkedIn does not document which comments an actor may delete; expect only the configured author's own comments to succeed.",
-        },
-        {
-          platform: "linkedin",
-          operation: "media.video",
-          availability: "available" as const,
-          formats: ["video" as const],
+        }),
+        capability("media.video", "available", {
+          formats: ["video"],
           requiredScopes: [isOrg ? "w_organization_social" : "w_member_social"],
           notes:
             "Native uploadVideo uploads an MP4 like media.upload, plus an English SRT captions file and templateName/linkbackContext attribution (API version 202602+). A JPEG or PNG media.thumbnail Blob becomes the custom thumbnail on both paths.",
-        },
+        }),
         ...(
           [
             [
@@ -3836,21 +3803,17 @@ export function linkedin(
               "Native listOrganizationNotificationSubscriptions lists the authenticated member's subscriptions for the configured organization.",
             ],
           ] as const
-        ).map(([operation, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: isOrg ? ("approval-dependent" as const) : ("account-ineligible" as const),
-          requiredScopes: ["rw_organization_admin"],
-          notes: `${notes} Needs an approved webhook use case, a validated webhook and an ADMINISTRATOR role; the subscription ends with that member's grant or role.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "posts.read.batch",
-          availability: "available" as const,
+        ).map(([operation, notes]) =>
+          capability(operation, isOrg ? "approval-dependent" : "account-ineligible", {
+            requiredScopes: ["rw_organization_admin"],
+            notes: `${notes} Needs an approved webhook use case, a validated webhook and an ADMINISTRATOR role; the subscription ends with that member's grant or role.`,
+          }),
+        ),
+        capability("posts.read.batch", "available", {
           requiredScopes: [isOrg ? "r_organization_social" : "r_member_social"],
           notes:
             "Native getPosts sends BATCH_GET for up to 100 of the author's posts; native getPost reads one with viewContext READER or AUTHOR. LinkedIn does not allow BATCH_GET in the Development tier.",
-        },
+        }),
         ...(
           [
             [
@@ -3889,92 +3852,61 @@ export function linkedin(
               "Native editComment replaces message text and mention attributes.",
             ],
           ] as const
-        ).map(([operation, access, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "available" as const,
-          requiredScopes: [`${access}_${isOrg ? "organization" : "member"}_social_feed`],
-          notes:
-            access === "r"
-              ? `${notes} LinkedIn restricts member r_member_social_feed to select developers.`
-              : notes,
-        })),
-        {
-          platform: "linkedin",
-          operation: "analytics.organization.read",
-          availability: isOrg ? ("available" as const) : ("account-ineligible" as const),
+        ).map(([operation, access, notes]) =>
+          capability(operation, "available", {
+            requiredScopes: [`${access}_${isOrg ? "organization" : "member"}_social_feed`],
+            notes:
+              access === "r"
+                ? `${notes} LinkedIn restricts member r_member_social_feed to select developers.`
+                : notes,
+          }),
+        ),
+        capability("analytics.organization.read", isOrg ? "available" : "account-ineligible", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Requires the Community Management API product and organization administrator access. Member accounts are not eligible.",
-        },
-        {
-          platform: "linkedin",
-          operation: "articles.create",
-          availability: "available" as const,
+        }),
+        capability("articles.create", "available", {
           notes:
             "Publishes an article-link post through the Posts API. LinkedIn does not scrape article URLs; title and description are required by this adapter. The LinkedIn articleThumbnail option sends an uploaded image URN as the thumbnail.",
-        },
-        {
-          platform: "linkedin",
-          operation: "profile.update",
-          availability: "not-implemented-by-adapter" as const,
+        }),
+        capability("profile.update", "not-implemented-by-adapter", {
           notes:
             "Member profile writes use the Profile Edit API, which LinkedIn restricts to approved developers. This adapter does not implement it.",
-        },
-        {
-          platform: "linkedin",
-          operation: "messages.write",
-          availability: "not-implemented-by-adapter" as const,
+        }),
+        capability("messages.write", "not-implemented-by-adapter", {
           notes:
             "LinkedIn has a restricted partner Messages API. This adapter implements no message send method.",
-        },
-        {
-          platform: "linkedin",
-          operation: "webhooks.verify",
-          availability: "approval-dependent" as const,
+        }),
+        capability("webhooks.verify", "approval-dependent", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "LinkedIn enables webhooks only for apps with an approved webhook use case. Organization social action notifications also need the Community Management API and an organization administrator. Verifies X-LI-Signature (HMAC-SHA256 over hmacsha256= plus the raw body) with the app client secret; answer the GET validation with answerLinkedInWebhookChallenge.",
-        },
-        {
-          platform: "linkedin",
-          operation: "notifications.read",
-          availability: isOrg ? ("available" as const) : ("account-ineligible" as const),
+        }),
+        capability("notifications.read", isOrg ? "available" : "account-ineligible", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Organization social-action notifications from the last 60 days, pulled with offset paging; native listOrganizationNotifications adds action, sourcePost and timeRange filters. Requires the Community Management API product and organization administrator access. LinkedIn has no member notification API.",
-        },
-        {
-          platform: "linkedin",
-          operation: "notifications.seen",
-          availability: "unsupported-by-platform" as const,
+        }),
+        capability("notifications.seen", "unsupported-by-platform", {
           notes: "LinkedIn does not expose a seen or read state for notifications.",
-        },
-        {
-          platform: "linkedin",
-          operation: "analytics.account.read",
-          availability: "available" as const,
+        }),
+        capability("analytics.account.read", "available", {
           requiredScopes: isOrg ? ["rw_organization_admin"] : ["r_member_profileAnalytics"],
           notes: isOrg
             ? "Total followers for the configured organization from networkSizes with COMPANY_FOLLOWED_BY_MEMBER. The provider documents this count for any organization; SDK author binding still applies."
             : "Lifetime follower count for the configured member from memberFollowersCount (q=me). Requires the Community Management r_member_profileAnalytics scope.",
-        },
-        {
-          platform: "linkedin",
-          operation: "analytics.member.posts.read",
-          availability: isOrg ? ("account-ineligible" as const) : ("available" as const),
+        }),
+        capability("analytics.member.posts.read", isOrg ? "account-ineligible" : "available", {
           requiredScopes: ["r_member_postAnalytics"],
           notes:
             "Native getMemberPostAnalytics (memberCreatorPostAnalytics) and getMemberVideoAnalytics (memberCreatorVideoAnalytics) for the configured member. Organization accounts are not eligible.",
-        },
-        {
-          platform: "linkedin",
-          operation: "analytics.member.followers.read",
-          availability: isOrg ? ("account-ineligible" as const) : ("available" as const),
+        }),
+        capability("analytics.member.followers.read", isOrg ? "account-ineligible" : "available", {
           requiredScopes: ["r_member_profileAnalytics"],
           notes:
             "Native getMemberFollowerCount reads memberFollowersCount, lifetime or daily within a dateRange.",
-        },
+        }),
         ...(
           [
             [
@@ -3990,21 +3922,17 @@ export function linkedin(
               "Native listOrganizationRoles uses the organizationAcls organization finder for the configured organization.",
             ],
           ] as const
-        ).map(([operation, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: isOrg ? ("available" as const) : ("account-ineligible" as const),
-          requiredScopes: ["rw_organization_admin"],
-          notes: `${notes} Requires an ADMINISTRATOR role.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "organizations.read",
-          availability: "available" as const,
+        ).map(([operation, notes]) =>
+          capability(operation, isOrg ? "available" : "account-ineligible", {
+            requiredScopes: ["rw_organization_admin"],
+            notes: `${notes} Requires an ADMINISTRATOR role.`,
+          }),
+        ),
+        capability("organizations.read", "available", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Native lookupOrganizations (organizationsLookup), findOrganizationByVanityName (q=vanityName) and listOrganizationBrands (q=parentOrganization). Lookups return non-admin fields; brand discovery returns only brands the member administers.",
-        },
+        }),
         ...(
           [
             [
@@ -4018,21 +3946,17 @@ export function linkedin(
               "Native getReaction reads one reaction by (actor, entity) and returns undefined on 404; getReactions batch gets up to 100 keys.",
             ],
           ] as const
-        ).map(([operation, access, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "available" as const,
-          requiredScopes: [`${access}_${isOrg ? "organization" : "member"}_social_feed`],
-          notes: `${notes} LinkedIn restricts member r_member_social_feed to select developers.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "media.read.batch",
-          availability: "available" as const,
-          formats: ["image" as const, "video" as const, "document" as const],
+        ).map(([operation, access, notes]) =>
+          capability(operation, "available", {
+            requiredScopes: [`${access}_${isOrg ? "organization" : "member"}_social_feed`],
+            notes: `${notes} LinkedIn restricts member r_member_social_feed to select developers.`,
+          }),
+        ),
+        capability("media.read.batch", "available", {
+          formats: ["image", "video", "document"],
           notes:
             "Native mediaStatuses reads up to 100 of the author's images, videos and documents with one images?ids=List, videos?ids=List or documents?ids=List request per type. Scopes match media.read.",
-        },
+        }),
         ...(
           [
             [
@@ -4046,96 +3970,69 @@ export function linkedin(
               "Native getEvent and listEvents (q=eventsByOrganizer with excludeCancelled, timeBasedFilter, entryCriteria and sortOrder). Events are readable only after they are posted.",
             ],
           ] as const
-        ).map(([operation, scope, notes]) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "approval-dependent" as const,
-          requiredScopes: [scope],
-          notes: `${notes} LinkedIn grants the Events API separately from the Marketing API program; organization organizers need an ADMINISTRATOR or CONTENT_ADMINISTRATOR role.`,
-        })),
-        {
-          platform: "linkedin",
-          operation: "analytics.video.read",
-          availability: isOrg ? ("available" as const) : ("account-ineligible" as const),
+        ).map(([operation, scope, notes]) =>
+          capability(operation, "approval-dependent", {
+            requiredScopes: [scope],
+            notes: `${notes} LinkedIn grants the Events API separately from the Marketing API program; organization organizers need an ADMINISTRATOR or CONTENT_ADMINISTRATOR role.`,
+          }),
+        ),
+        capability("analytics.video.read", isOrg ? "available" : "account-ineligible", {
           requiredScopes: ["r_organization_social"],
           notes:
             "Native getOrganizationVideoAnalytics reads videoAnalytics (VIDEO_VIEW, VIEWER, TIME_WATCHED, TIME_WATCHED_FOR_VIDEO_VIEWS) for one ugcPost video with DAY, WEEK or ALL aggregation and an optional timeRange. Member accounts use getMemberVideoAnalytics.",
-        },
-        {
-          platform: "linkedin",
-          operation: "organizations.authorizations.read",
-          availability: "available" as const,
+        }),
+        capability("organizations.authorizations.read", "available", {
           requiredScopes: ["rw_organization_admin"],
           notes:
             "Native getOrganizationAuthorization, getOrganizationAuthorizations (BATCH_GET) and findOrganizationAuthorizations (bq=authorizationActionsAndImpersonator) ask LinkedIn whether a member may take an action, such as ORGANIC_SHARE_CREATE or UPDATE_ANALYTICS_READ, for an organization.",
-        },
-        {
-          platform: "linkedin",
-          operation: "profile.read",
-          availability: "approval-dependent" as const,
+        }),
+        capability("profile.read", "approval-dependent", {
           requiredScopes: ["r_liteprofile"],
           notes:
             "Native getProfile (GET /v2/me, member authors only) and getPeople (GET /v2/people/(id:...) or /v2/people?ids=List(...), up to 50) with optional projections. LinkedIn restricts the Profile API to approved developers; r_basicprofile adds headline and vanityName. Store other members' profile data only as LinkedIn's terms allow.",
-        },
-        {
-          platform: "linkedin",
-          operation: "mentions.resolve",
-          availability: isOrg ? ("approval-dependent" as const) : ("account-ineligible" as const),
+        }),
+        capability("mentions.resolve", isOrg ? "approval-dependent" : "account-ineligible", {
           requiredScopes: ["r_organization_followers"],
           notes:
             "Native resolveMemberVanityUrl maps a follower's profile URL to a person URN with vanityUrl q=vanityUrlAsOrganization. LinkedIn restricts the People Typeahead endpoints to select developers; keyword search (peopleTypeahead) is not implemented.",
-        },
+        }),
         ...["analytics.followers.read", "analytics.page.read", "analytics.shares.read"].map(
-          (operation) => ({
-            platform: "linkedin" as const,
-            operation,
-            availability: isOrg ? ("available" as const) : ("account-ineligible" as const),
-            requiredScopes: ["rw_organization_admin"],
-            notes:
-              "Community Management API product and organization administrator access are required. Member accounts are not eligible.",
-          }),
+          (operation) =>
+            capability(operation, isOrg ? "available" : "account-ineligible", {
+              requiredScopes: ["rw_organization_admin"],
+              notes:
+                "Community Management API product and organization administrator access are required. Member accounts are not eligible.",
+            }),
         ),
-        {
-          platform: "linkedin",
-          operation: "posts.list",
-          availability: "available" as const,
+        capability("posts.list", "available", {
           requiredScopes: [isOrg ? "r_organization_social" : "r_member_social"],
           notes: "Author-feed pagination uses the returned offset cursor.",
-        },
-        {
-          platform: "linkedin",
-          operation: "media.upload",
-          availability: "available" as const,
-          formats: ["image" as const, "video" as const, "document" as const],
-        },
-        {
-          platform: "linkedin",
-          operation: "media.read",
-          availability: "available" as const,
-          formats: ["image" as const, "video" as const, "document" as const],
+        }),
+        capability("media.upload", "available", { formats: ["image", "video", "document"] }),
+        capability("media.read", "available", {
+          formats: ["image", "video", "document"],
           notes:
             "Reads the configured author's uploaded media status through native helpers. Scopes vary by API and cannot be expressed as one required-scopes list. Videos: w_member_social or w_organization_social for the configured author (ads permissions are also documented). Images: rw_ads, w_organization_social, or w_power_creators; w_member_social alone cannot GET versioned images. Documents: the API lists w_member_social, r_member_social, w_organization_social, r_organization_social, rw_ads, and r_ads, without a GET-specific scope mapping. Provider ownership and organization role checks still apply.",
-        },
-        ...["comments.read", "comments.write", "analytics.read"].map((operation) => ({
-          platform: "linkedin" as const,
-          operation,
-          availability: "available" as const,
-          requiredScopes: [
-            isOrg
-              ? operation === "comments.write"
-                ? "w_organization_social_feed"
-                : "r_organization_social_feed"
-              : operation === "comments.write"
-                ? "w_member_social_feed"
-                : "r_member_social_feed",
-            isOrg ? "r_organization_social" : "r_member_social",
-            ...(operation === "comments.write"
-              ? [isOrg ? "r_organization_social_feed" : "r_member_social_feed"]
-              : []),
-          ],
-          notes:
-            "Community Management product permissions and author post read access required. Member r_member_social is a closed grant unavailable to new apps. Analytics contains returned social-action counts only.",
-        })),
+        }),
+        ...["comments.read", "comments.write", "analytics.read"].map((operation) =>
+          capability(operation, "available", {
+            requiredScopes: [
+              isOrg
+                ? operation === "comments.write"
+                  ? "w_organization_social_feed"
+                  : "r_organization_social_feed"
+                : operation === "comments.write"
+                  ? "w_member_social_feed"
+                  : "r_member_social_feed",
+              isOrg ? "r_organization_social" : "r_member_social",
+              ...(operation === "comments.write"
+                ? [isOrg ? "r_organization_social_feed" : "r_member_social_feed"]
+                : []),
+            ],
+            notes:
+              "Community Management product permissions and author post read access required. Member r_member_social is a closed grant unavailable to new apps. Analytics contains returned social-action counts only.",
+          }),
+        ),
       ],
     },
     accounts: {
