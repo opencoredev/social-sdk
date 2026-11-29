@@ -1,4 +1,4 @@
-import { SocialError } from "./errors.js";
+import { fail } from "./client-support.js";
 import type { Page } from "./types.js";
 
 export interface IterationOptions {
@@ -21,31 +21,17 @@ export async function* iterateItems<T>(
     !Number.isSafeInteger(maxItems) ||
     maxItems < 1
   )
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "pagination",
-      message: "Iteration bounds must be positive safe integers",
-    });
+    fail("invalid_input", "pagination", "Iteration bounds must be positive safe integers");
   const seen = new Set<string>();
   let cursor: string | undefined;
   let count = 0;
 
   for (let index = 0; index < maxPages; index++) {
-    if (options.signal?.aborted)
-      throw new SocialError({
-        code: "cancelled",
-        operation: "pagination",
-        message: "Iteration was cancelled",
-      });
+    if (options.signal?.aborted) fail("cancelled", "pagination", "Iteration was cancelled");
     const page = await read(cursor);
 
     for (const item of page.items) {
-      if (options.signal?.aborted)
-        throw new SocialError({
-          code: "cancelled",
-          operation: "pagination",
-          message: "Iteration was cancelled",
-        });
+      if (options.signal?.aborted) fail("cancelled", "pagination", "Iteration was cancelled");
       yield item;
 
       if (++count >= maxItems) return;
@@ -54,11 +40,11 @@ export async function* iterateItems<T>(
     if (page.nextCursor === undefined) return;
 
     if (!page.nextCursor || seen.has(page.nextCursor))
-      throw new SocialError({
-        code: "upstream_failure",
-        operation: "pagination",
-        message: "Backend returned an empty or repeated pagination cursor",
-      });
+      fail(
+        "upstream_failure",
+        "pagination",
+        "Backend returned an empty or repeated pagination cursor",
+      );
     seen.add(page.nextCursor);
     cursor = page.nextCursor;
   }
@@ -78,20 +64,12 @@ export function encodeCursor(
   limits: CursorLimits = defaultLimits,
 ): string {
   if (!value || value.length > limits.maxValueLength)
-    throw new SocialError({
-      code: "upstream_failure",
-      operation: "pagination",
-      message: "Backend returned an invalid cursor",
-    });
+    fail("upstream_failure", "pagination", "Backend returned an invalid cursor");
 
   const encoded = `social-v1.${encodeURIComponent(JSON.stringify([scope, value]))}`;
 
   if (encoded.length > limits.maxEncodedLength)
-    throw new SocialError({
-      code: "upstream_failure",
-      operation: "pagination",
-      message: "Backend returned an invalid cursor",
-    });
+    fail("upstream_failure", "pagination", "Backend returned an invalid cursor");
 
   return encoded;
 }
@@ -126,10 +104,10 @@ export function decodeCursor(
 
     return parsed[1];
   } catch {
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "pagination",
-      message: "Cursor does not belong to this backend, tenant, and query",
-    });
+    fail(
+      "invalid_input",
+      "pagination",
+      "Cursor does not belong to this backend, tenant, and query",
+    );
   }
 }

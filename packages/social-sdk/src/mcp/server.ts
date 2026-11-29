@@ -1,5 +1,5 @@
+import { fail } from "../core/client-support.js";
 import type { SocialToolkit } from "../ai/toolkit.js";
-import { SocialError } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
 import type { AuthorizationContext, JsonObject, JsonValue } from "../core/types.js";
 import { isJsonArray, isJsonObject, isString } from "../transport/validation.js";
@@ -211,11 +211,11 @@ export function integerOption(input: {
   const value = input.value ?? input.fallback;
 
   if (!Number.isSafeInteger(value) || value < input.min)
-    throw new SocialError({
-      code: "invalid_config",
-      operation: input.operation,
-      message: `${input.name} must be an integer of at least ${input.min}`,
-    });
+    fail(
+      "invalid_config",
+      input.operation,
+      `${input.name} must be an integer of at least ${input.min}`,
+    );
 
   return value;
 }

@@ -1,5 +1,4 @@
-import { SocialError } from "./core/errors.js";
-import { isObjectInput, preparationIssue } from "./core/client-support.js";
+import { fail, isObjectInput, preparationIssue } from "./core/client-support.js";
 import type { MediaStaging, StageTargetInput, StagedTarget } from "./core/extensions.js";
 import type { MediaStagingProvider } from "./core/media.js";
 import { DEFAULT_STAGING_ORIGIN, needsStaging } from "./core/media-validation.js";
@@ -21,11 +20,11 @@ function stagingOrigin(provider: MediaStagingProvider): string {
   }
 
   if (origin === undefined || origin.href !== `${origin.origin}/` || origin.search !== "")
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "mediaStaging.origin must be a public HTTPS origin without a path",
-    });
+    fail(
+      "invalid_config",
+      "createSocial",
+      "mediaStaging.origin must be a public HTTPS origin without a path",
+    );
 
   return origin.origin;
 }
@@ -68,11 +67,7 @@ function stagingFailure(
  */
 export function localMediaStaging(provider: MediaStagingProvider): MediaStaging {
   if (!isObjectInput(provider) || !(provider.stageMedia instanceof Function))
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "mediaStaging must provide a stageMedia function",
-    });
+    fail("invalid_config", "createSocial", "mediaStaging must provide a stageMedia function");
 
   const origin = stagingOrigin(provider);
 

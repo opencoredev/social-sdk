@@ -12,6 +12,7 @@ import type {
 } from "./extensions.js";
 import {
   executionOperationFor,
+  fail,
   implementsMethod,
   inboxSourceScope,
   isNonBlankStringInput,
@@ -499,11 +500,8 @@ function publicationStatus(outcomes: readonly DeliveryOutcome[]): PublicationSta
 }
 
 function unsupported(operation: string, backend: string): never {
-  throw new SocialError({
-    code: "unsupported_capability",
-    operation,
+  fail("unsupported_capability", operation, `${backend} does not implement ${operation}`, {
     backend,
-    message: `${backend} does not implement ${operation}`,
   });
 }
 
@@ -607,33 +605,18 @@ export function createSocial(
 
   const entries = Object.entries(registry);
 
-  if (entries.length === 0) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "Configure at least one backend",
-    });
-  }
+  if (entries.length === 0)
+    fail("invalid_config", "createSocial", "Configure at least one backend");
 
   const concurrency = config.concurrency ?? 4;
 
-  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 100) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "concurrency must be an integer from 1 through 100",
-    });
-  }
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 100)
+    fail("invalid_config", "createSocial", "concurrency must be an integer from 1 through 100");
 
   const maxQueued = config.maxQueued ?? 100;
 
-  if (!Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 10_000) {
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: "maxQueued must be an integer from 0 through 10000",
-    });
-  }
+  if (!Number.isSafeInteger(maxQueued) || maxQueued < 0 || maxQueued > 10_000)
+    fail("invalid_config", "createSocial", "maxQueued must be an integer from 0 through 10000");
 
   const mediaStaging = config.mediaStaging;
 
@@ -649,12 +632,7 @@ export function createSocial(
           ? "inbox must come from inboxAggregation()"
           : undefined;
 
-  if (extensionIssue !== undefined)
-    throw new SocialError({
-      code: "invalid_config",
-      operation: "createSocial",
-      message: extensionIssue,
-    });
+  if (extensionIssue !== undefined) fail("invalid_config", "createSocial", extensionIssue);
 
   const limiters = new Map<string, ReturnType<typeof createConcurrencyLimiter>>(
     entries.map(([backend]) => [
@@ -671,21 +649,13 @@ export function createSocial(
   ): Promise<T> {
     const limiter = limiters.get(backend);
 
-    if (limiter === undefined) {
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: `Unknown backend instance: ${backend}`,
-      });
-    }
+    if (limiter === undefined)
+      fail("invalid_input", operation, `Unknown backend instance: ${backend}`);
 
     return limiter(signal, operation, work).catch((cause: unknown) => {
       if (cause instanceof SocialError) throw cause;
-      throw new SocialError({
-        code: "upstream_failure",
-        operation,
+      fail("upstream_failure", operation, "The adapter failed while processing the request", {
         backend,
-        message: "The adapter failed while processing the request",
         cause,
       });
     });
@@ -907,15 +877,13 @@ export function createSocial(
 
     const decision = decisions.find((candidate) => candidate.allowed !== true) ?? decisions[0];
 
-    if (decision?.allowed !== true) {
-      throw new SocialError({
-        code: "unauthorized",
+    if (decision?.allowed !== true)
+      fail(
+        "unauthorized",
         operation,
-        message: decision?.reason ?? "The account is not authorized for this operation",
-        account,
-        correlationId,
-      });
-    }
+        decision?.reason ?? "The account is not authorized for this operation",
+        { account, correlationId },
+      );
   }
 
   function validateAccountRef(account: ConnectedAccountRef, operation: string): void {
@@ -927,11 +895,7 @@ export function createSocial(
       !account.platform ||
       !isNonBlankStringInput(account.accountId)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "A valid connected account reference is required",
-      });
+      fail("invalid_input", operation, "A valid connected account reference is required");
   }
 
   function validDateOnly(value: string): boolean {
@@ -949,23 +913,17 @@ export function createSocial(
     ref: { readonly backend: string; readonly kind?: string; readonly version?: number },
     operation: string,
   ): SocialAdapter<unknown> {
-    if (ref.kind !== undefined && (ref.kind === "" || ref.version !== 1)) {
-      throw new SocialError({
-        code: "invalid_input",
+    if (ref.kind !== undefined && (ref.kind === "" || ref.version !== 1))
+      fail(
+        "invalid_input",
         operation,
-        message: "Reference kind/version does not match the Social SDK contract",
-      });
-    }
+        "Reference kind/version does not match the Social SDK contract",
+      );
 
     const adapter = registry[ref.backend];
 
-    if (adapter === undefined) {
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: `Unknown backend instance: ${ref.backend}`,
-      });
-    }
+    if (adapter === undefined)
+      fail("invalid_input", operation, `Unknown backend instance: ${ref.backend}`);
 
     return adapter;
   }
@@ -1034,14 +992,10 @@ export function createSocial(
     options: PublishCallOptions | undefined,
     correlationId: string,
   ): Promise<void> {
-    if (options?.signal?.aborted) {
-      throw new SocialError({
-        code: "cancelled",
-        operation,
-        message: "Publishing was cancelled before authorization",
+    if (options?.signal?.aborted)
+      fail("cancelled", operation, "Publishing was cancelled before authorization", {
         correlationId,
       });
-    }
 
     if (config.authorization === undefined) return;
 
@@ -1056,15 +1010,13 @@ export function createSocial(
         (candidate) => targetKey(candidate.account) === targetKey(target.account),
       );
 
-      if (decision?.allowed !== true) {
-        throw new SocialError({
-          code: "unauthorized",
+      if (decision?.allowed !== true)
+        fail(
+          "unauthorized",
           operation,
-          message: decision?.reason ?? "A target is not authorized for this operation",
-          account: target.account,
-          correlationId,
-        });
-      }
+          decision?.reason ?? "A target is not authorized for this operation",
+          { account: target.account, correlationId },
+        );
     }
   }
 
@@ -1082,15 +1034,13 @@ export function createSocial(
     const executionOperation = executionOperationFor(request);
     const plan = prepareWith(request, mode === "recovery");
 
-    if (mode === "recovery" ? plan.targets.length !== request.targets.length : !plan.ok) {
-      throw new SocialError({
-        code: "invalid_input",
-        operation: executionOperation,
-        message: "Publication preparation failed; no targets were dispatched",
-        correlationId,
-        issues: plan.issues,
-      });
-    }
+    if (mode === "recovery" ? plan.targets.length !== request.targets.length : !plan.ok)
+      fail(
+        "invalid_input",
+        executionOperation,
+        "Publication preparation failed; no targets were dispatched",
+        { correlationId, issues: plan.issues },
+      );
 
     if (mode === "execute") {
       for (const target of plan.targets) {
@@ -1543,12 +1493,12 @@ export function createSocial(
       baseBudget !== undefined &&
       (!Number.isFinite(baseBudget.maxElapsedMs) || baseBudget.maxElapsedMs <= 0)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation: executionOperation,
-        message: "retryBudget.maxElapsedMs must be a finite positive number.",
-        correlationId,
-      });
+      fail(
+        "invalid_input",
+        executionOperation,
+        "retryBudget.maxElapsedMs must be a finite positive number.",
+        { correlationId },
+      );
 
     await authorizeRequest(request, executionOperation, options, correlationId);
     const plan = await planPublication(request, options, correlationId, "execute");
@@ -1562,14 +1512,13 @@ export function createSocial(
         targetKeys: plan.targets.map((target) => target.targetKey),
       });
 
-      if (claim.kind === "conflict") {
-        throw new SocialError({
-          code: "idempotency_conflict",
-          operation: executionOperation,
-          message: "The idempotency key was already used with a different target or payload",
-          correlationId,
-        });
-      }
+      if (claim.kind === "conflict")
+        fail(
+          "idempotency_conflict",
+          executionOperation,
+          "The idempotency key was already used with a different target or payload",
+          { correlationId },
+        );
     }
 
     const warnings: PublishWarning[] = [];
@@ -1710,11 +1659,11 @@ export function createSocial(
   });
 
   const notInstalled = (operation: string, install: string, from: string): never => {
-    throw new SocialError({
-      code: "invalid_config",
+    fail(
+      "invalid_config",
       operation,
-      message: `${operation} needs createSocial({ ${install} }) from ${from}`,
-    });
+      `${operation} needs createSocial({ ${install} }) from ${from}`,
+    );
   };
 
   const reconcile = async (request: PublishRequest, options?: PublishCallOptions) =>
@@ -1744,11 +1693,11 @@ export function createSocial(
       const correlationId = `social-${++correlationSequence}`;
 
       if (entries.length > 1 && callOptions?.backend === undefined)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "accounts.read",
-          message: "Select a backend instance when listing accounts from a mixed registry.",
-        });
+        fail(
+          "invalid_input",
+          "accounts.read",
+          "Select a backend instance when listing accounts from a mixed registry.",
+        );
 
       const first =
         callOptions?.backend === undefined
@@ -1837,11 +1786,11 @@ export function createSocial(
         (input.profileId !== undefined && !isNonBlankStringInput(input.profileId)) ||
         (input.handle !== undefined && !isNonBlankStringInput(input.handle))
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "profiles.read",
-          message: "Profile selector fields must be nonempty strings when provided",
-        });
+        fail(
+          "invalid_input",
+          "profiles.read",
+          "Profile selector fields must be nonempty strings when provided",
+        );
       const correlationId = `social-${++correlationSequence}`;
       await authorizeRef("profiles.read", account, callOptions, correlationId);
       const adapter = selected(account, "profiles.read");
@@ -1871,13 +1820,13 @@ export function createSocial(
         !["following", "followers", "blocked", "muted"].includes(input.kind) ||
         (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1))
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "graph.read",
-          message: !["following", "followers", "blocked", "muted"].includes(input?.kind)
+        fail(
+          "invalid_input",
+          "graph.read",
+          !["following", "followers", "blocked", "muted"].includes(input?.kind)
             ? "Relationship kind must be following, followers, blocked, or muted"
             : "Relationship page limit must be a positive integer",
-        });
+        );
       const correlationId = `social-${++correlationSequence}`;
       await authorizeRef("graph.read", account, callOptions, correlationId);
       const adapter = selected(account, "graph.read");
@@ -1969,11 +1918,7 @@ export function createSocial(
       !isNonBlankStringInput(target.accountId) ||
       !isNonBlankStringInput(target.profileId)
     )
-      throw new SocialError({
-        code: "invalid_input",
-        operation,
-        message: "A valid profile reference is required",
-      });
+      fail("invalid_input", operation, "A valid profile reference is required");
 
     const account: ConnectedAccountRef = {
       kind: "connected-account",
@@ -2003,11 +1948,11 @@ export function createSocial(
     callOptions: PublishCallOptions | undefined,
   ) {
     if (ref.kind !== expectedKind || ref.version !== 1 || !ref.accountId || !ref.platform)
-      throw new SocialError({
-        code: "invalid_input",
+      fail(
+        "invalid_input",
         operation,
-        message: "Use the account-scoped reference returned for this resource kind.",
-      });
+        "Use the account-scoped reference returned for this resource kind.",
+      );
     const correlationId = `social-${++correlationSequence}`;
     await authorizeRef(
       operation,
@@ -2144,18 +2089,10 @@ export function createSocial(
       callOptions?: PublishCallOptions,
     ): Promise<PublishSequenceResult> {
       if (request.items.length === 0)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "posts.publishSequence",
-          message: "A sequence requires at least one item",
-        });
+        fail("invalid_input", "posts.publishSequence", "A sequence requires at least one item");
 
       if (!isNonBlankStringInput(request.idempotencyKey))
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "posts.publishSequence",
-          message: "A nonempty idempotencyKey is required",
-        });
+        fail("invalid_input", "posts.publishSequence", "A nonempty idempotencyKey is required");
 
       const prepared: KeyedPublishRequest[] = [];
 
@@ -2183,12 +2120,11 @@ export function createSocial(
                 target.replyTo !== undefined || !parentKeys.has(targetKey(target.account)),
             )
           )
-            throw new SocialError({
-              code: "invalid_input",
-              operation: "posts.publishSequence",
-              message:
-                "replyToPrevious requires every target to publish to an account from the previous item, without its own replyTo",
-            });
+            fail(
+              "invalid_input",
+              "posts.publishSequence",
+              "replyToPrevious requires every target to publish to an account from the previous item, without its own replyTo",
+            );
         }
 
         const plan = prepare(
@@ -2201,12 +2137,12 @@ export function createSocial(
         );
 
         if (!plan.ok)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.publishSequence",
-            message: "Publication preparation failed; no targets were dispatched",
-            issues: plan.issues,
-          });
+          fail(
+            "invalid_input",
+            "posts.publishSequence",
+            "Publication preparation failed; no targets were dispatched",
+            { issues: plan.issues },
+          );
 
         for (const target of plan.targets)
           await authorizeRef(
@@ -2362,11 +2298,11 @@ export function createSocial(
       callOptions?: PublishCallOptions,
     ): Promise<DeliveryOutcome> {
       if (ref.kind !== "delivery" || ref.version !== 1)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "posts.getDelivery",
-          message: "Use the version 1 delivery reference returned for this resource.",
-        });
+        fail(
+          "invalid_input",
+          "posts.getDelivery",
+          "Use the version 1 delivery reference returned for this resource.",
+        );
       const correlationId = `social-${++correlationSequence}`;
 
       const account = {
@@ -2411,12 +2347,11 @@ export function createSocial(
           Date.parse(input.startTime) > Date.parse(input.endTime)) ||
         (input.scope !== undefined && input.scope !== "recent" && input.scope !== "all")
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "search.posts",
-          message:
-            "Search requires an account reference, a nonempty query, and a positive page limit.",
-        });
+        fail(
+          "invalid_input",
+          "search.posts",
+          "Search requires an account reference, a nonempty query, and a positive page limit.",
+        );
 
       const correlationId = `social-${++correlationSequence}`;
       await authorizeRef("search.posts", account, callOptions, correlationId);
@@ -2569,12 +2504,11 @@ export function createSocial(
           (!Array.isArray(query.dimensions) ||
             query.dimensions.some((dimension) => !isNonBlankStringInput(dimension))))
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "analytics.report.read",
-          message:
-            "Reports require an ordered YYYY-MM-DD range, at least one metric, and nonempty dimensions.",
-        });
+        fail(
+          "invalid_input",
+          "analytics.report.read",
+          "Reports require an ordered YYYY-MM-DD range, at least one metric, and nonempty dimensions.",
+        );
       const correlationId = `social-${++correlationSequence}`;
       await authorizeRef("analytics.report.read", ref, callOptions, correlationId);
       const adapter = selected(ref, "analytics.getReport");
@@ -2602,11 +2536,7 @@ export function createSocial(
         callOptions?.limit !== undefined &&
         (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "comments.read",
-          message: "Comment page limit must be a positive integer",
-        });
+        fail("invalid_input", "comments.read", "Comment page limit must be a positive integer");
 
       const account = {
         kind: "connected-account" as const,
@@ -2689,11 +2619,7 @@ export function createSocial(
         callOptions?.limit !== undefined &&
         (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "messages.read",
-          message: "Message page limit must be a positive integer",
-        });
+        fail("invalid_input", "messages.read", "Message page limit must be a positive integer");
       await authorizeRef("messages.read", account, callOptions, correlationId);
       const adapter = selected(account, "messages.listConversations");
       requireCapability(adapter, "messages.read", account.platform, account.backend);
@@ -2738,11 +2664,7 @@ export function createSocial(
         callOptions?.limit !== undefined &&
         (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "messages.read",
-          message: "Message page limit must be a positive integer",
-        });
+        fail("invalid_input", "messages.read", "Message page limit must be a positive integer");
 
       const account = {
         kind: "connected-account" as const,
@@ -2844,11 +2766,11 @@ export function createSocial(
         callOptions?.limit !== undefined &&
         (!Number.isSafeInteger(callOptions.limit) || callOptions.limit < 1)
       )
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "notifications.read",
-          message: "Notification page limit must be a positive integer",
-        });
+        fail(
+          "invalid_input",
+          "notifications.read",
+          "Notification page limit must be a positive integer",
+        );
       const correlationId = `social-${++correlationSequence}`;
       await authorizeRef("notifications.read", account, callOptions, correlationId);
       const adapter = selected(account, "notifications.list");
@@ -2898,11 +2820,7 @@ export function createSocial(
       validateAccountRef(account, "notifications.seen");
 
       if (!isObjectInput(input) || (input.seenAt !== undefined && !validTimestamp(input.seenAt)))
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "notifications.seen",
-          message: "seenAt must be a valid timestamp",
-        });
+        fail("invalid_input", "notifications.seen", "seenAt must be a valid timestamp");
       const correlationId = `social-${++correlationSequence}`;
       await authorizeRef("notifications.seen", account, callOptions, correlationId);
       const adapter = selected(account, "notifications.markSeen");
@@ -2938,38 +2856,25 @@ export function createSocial(
       Object.fromEntries(entries.map(([key, adapter]) => [key, adapter.capabilities])),
     adapter: (backend, acknowledgement) => {
       if (acknowledgement?.acknowledgeUnsafe !== true)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "native",
-          message:
-            "Raw adapter access bypasses client authorization. Explicit acknowledgeUnsafe: true is required.",
-        });
+        fail(
+          "invalid_input",
+          "native",
+          "Raw adapter access bypasses client authorization. Explicit acknowledgeUnsafe: true is required.",
+        );
       const selected = registry[String(backend)];
 
       if (selected === undefined)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "adapter",
-          message: `Unknown backend: ${String(backend)}`,
-        });
+        fail("invalid_input", "adapter", `Unknown backend: ${String(backend)}`);
 
       return selected;
     },
     native: (backend, acknowledgement) => {
       if (acknowledgement?.acknowledgeUnsafe !== true)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "native",
-          message: "Native access requires acknowledgeUnsafe: true",
-        });
+        fail("invalid_input", "native", "Native access requires acknowledgeUnsafe: true");
       const selected = registry[String(backend)];
 
       if (selected === undefined)
-        throw new SocialError({
-          code: "invalid_input",
-          operation: "native",
-          message: `Unknown backend: ${String(backend)}`,
-        });
+        fail("invalid_input", "native", `Unknown backend: ${String(backend)}`);
 
       return selected.native;
     },

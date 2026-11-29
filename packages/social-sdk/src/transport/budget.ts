@@ -1,3 +1,4 @@
+import { fail } from "../core/client-support.js";
 import type { AdapterOperationContext } from "../core/types.js";
 import { SocialError } from "../core/errors.js";
 
@@ -10,11 +11,7 @@ export function remainingBudget(context: AdapterOperationContext, now = performa
   const duration = context.retryBudget.maxElapsedMs;
 
   if (!Number.isFinite(duration) || duration <= 0)
-    throw new SocialError({
-      code: "invalid_input",
-      operation: "transport",
-      message: "Elapsed request budget must be positive and finite.",
-    });
+    fail("invalid_input", "transport", "Elapsed request budget must be positive and finite.");
   let deadline = deadlines.get(context);
 
   if (deadline === undefined) {

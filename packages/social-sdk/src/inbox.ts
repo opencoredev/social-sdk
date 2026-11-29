@@ -3,6 +3,7 @@ import { definedFields } from "./core/fields.js";
 import { fingerprint } from "./core/idempotency.js";
 import { decodeCursor, encodeCursor } from "./core/pagination.js";
 import {
+  fail,
   isNonBlankStringInput,
   isObjectInput,
   inboxSourceScope,
@@ -56,7 +57,7 @@ export function inboxAggregation(): InboxAggregation {
   }) => ({
     async list(input: InboxListInput, callOptions?: PublishCallOptions): Promise<InboxPage> {
       const invalid = (message: string): never => {
-        throw new SocialError({ code: "invalid_input", operation: "inbox.list", message });
+        fail("invalid_input", "inbox.list", message);
       };
 
       if (!isObjectInput(input)) invalid("Inbox input must be an object");
