@@ -1198,6 +1198,16 @@ const reject = (operation: string, message: string): never => {
   throw new SocialError({ code: "invalid_input", operation, message });
 };
 
+function accountOf(ref: BufferPostRef): ConnectedAccountRef {
+  return {
+    kind: "connected-account",
+    version: 1,
+    backend: ref.backend,
+    platform: ref.platform,
+    accountId: ref.accountId,
+  };
+}
+
 function postRecordId(ref: BufferPostRef): string {
   switch (ref.kind) {
     case "delivery":
@@ -1243,34 +1253,31 @@ function originUrl(value: string, operation: string): URL {
   return url;
 }
 
+/** Token endpoint statuses that reject the request outright. */
+const tokenRejections = new Map<number | undefined, readonly [SocialErrorCode, string]>([
+  [401, ["invalid_config", "Buffer rejected the OAuth client."]],
+  [
+    400,
+    [
+      "invalid_input",
+      "Buffer rejected the authorization grant. It may be expired, used, or issued to another client. Start the authorization again.",
+    ],
+  ],
+  [429, ["rate_limited", "Buffer rate limited the token request."]],
+]);
+
 function tokenError(error: HttpError, operation: string): SocialError {
-  if (error.status === 401)
-    return new SocialError({
-      code: "invalid_config",
-      operation,
-      message: "Buffer rejected the OAuth client.",
-      upstreamStatus: 401,
-    });
+  const rejection = tokenRejections.get(error.status);
 
-  if (error.status === 400)
+  if (rejection)
     return new SocialError({
-      code: "invalid_input",
+      code: rejection[0],
       operation,
-      message:
-        "Buffer rejected the authorization grant. It may be expired, used, or issued to another client. Start the authorization again.",
-      upstreamStatus: 400,
-    });
-
-  if (error.status === 429)
-    return new SocialError({
-      code: "rate_limited",
-      operation,
-      message: "Buffer rate limited the token request.",
-      upstreamStatus: 429,
-      retryDisposition:
-        error.retryAfterMs === undefined
-          ? { kind: "never" }
-          : { kind: "after-delay", delayMs: error.retryAfterMs },
+      message: rejection[1],
+      upstreamStatus: error.status,
+      ...(error.status === 429 && error.retryAfterMs !== undefined
+        ? { retryDisposition: { kind: "after-delay", delayMs: error.retryAfterMs } }
+        : {}),
     });
 
   const ambiguous =
@@ -1342,6 +1349,18 @@ async function requestToken(
   return readToken(response, operation);
 }
 
+/** `operation`, after checking the OAuth client ID is configured. */
+function clientOperation(options: { readonly clientId: string }, operation: string): string {
+  if (!options.clientId.trim())
+    throw new SocialError({
+      code: "invalid_config",
+      operation,
+      message: "Configure the Buffer OAuth client ID.",
+    });
+
+  return operation;
+}
+
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
 
@@ -1396,14 +1415,7 @@ export function bufferAuthorizationUrl(options: BufferAuthorizationUrlOptions): 
 export async function exchangeBufferCode(
   options: BufferCodeExchangeOptions,
 ): Promise<BufferAccessToken> {
-  const operation = "buffer.exchangeCode";
-
-  if (!options.clientId.trim())
-    throw new SocialError({
-      code: "invalid_config",
-      operation,
-      message: "Configure the Buffer OAuth client ID.",
-    });
+  const operation = clientOperation(options, "buffer.exchangeCode");
 
   if (!options.code.trim() || !options.codeVerifier.trim())
     reject(
@@ -1431,14 +1443,7 @@ export async function exchangeBufferCode(
 export async function refreshBufferToken(
   options: BufferRefreshOptions,
 ): Promise<BufferAccessToken> {
-  const operation = "buffer.refreshToken";
-
-  if (!options.clientId.trim())
-    throw new SocialError({
-      code: "invalid_config",
-      operation,
-      message: "Configure the Buffer OAuth client ID.",
-    });
+  const operation = clientOperation(options, "buffer.refreshToken");
 
   if (!options.refreshToken.trim()) reject(operation, "Pass the current Buffer refresh token.");
 
@@ -1473,6 +1478,28 @@ const graphqlMessages = {
   upstream_failure: "Buffer returned a GraphQL error.",
 } as const satisfies Partial<Record<SocialErrorCode, string>>;
 
+/** Buffer `MutationError` type names and the error each states; the key with a space is a sent mutation's `UnexpectedError`. */
+const payloadErrors = new Map<string, readonly [SocialErrorCode, string]>([
+  [
+    "UnauthorizedError",
+    ["missing_permission", "Buffer does not allow this credential to make the change."],
+  ],
+  ["NotFoundError", ["not_found", "Buffer could not find the resource this change addresses."]],
+  [
+    "LimitReachedError",
+    ["billing_required", "The Buffer organization reached a plan limit for this change."],
+  ],
+  ["UnexpectedError", ["upstream_failure", "Buffer reported an unexpected error."]],
+  [
+    "UnexpectedError mutation",
+    [
+      "ambiguous_outcome",
+      "Buffer reported an unexpected error after the change was sent. Reconcile before retrying.",
+    ],
+  ],
+  ["InvalidInputError", ["invalid_input", "Buffer rejected the request input."]],
+]);
+
 /**
  * A Buffer mutation payload that states an error instead of the changed resource. Returns
  * undefined when the payload states nothing. Only the recognized `__typename` survives.
@@ -1497,65 +1524,18 @@ function payloadRejection(input: {
     correlationId: context.correlationId,
   };
 
-  switch (typename) {
-    case "UnauthorizedError":
-      return new SocialError({
-        ...base,
-        code: "missing_permission",
-        upstreamCode: typename,
-        message: "Buffer does not allow this credential to make the change.",
-        retryDisposition: { kind: "never" },
-      });
-    case "NotFoundError":
-      return new SocialError({
-        ...base,
-        code: "not_found",
-        upstreamCode: typename,
-        message: "Buffer could not find the resource this change addresses.",
-        retryDisposition: { kind: "never" },
-      });
-    case "LimitReachedError":
-      return new SocialError({
-        ...base,
-        code: "billing_required",
-        upstreamCode: typename,
-        message: "The Buffer organization reached a plan limit for this change.",
-        retryDisposition: { kind: "never" },
-      });
-    case "UnexpectedError":
-      return kind === "mutation"
-        ? new SocialError({
-            ...base,
-            code: "ambiguous_outcome",
-            upstreamCode: typename,
-            message:
-              "Buffer reported an unexpected error after the change was sent. Reconcile before retrying.",
-            retryDisposition: { kind: "reconcile-first" },
-          })
-        : new SocialError({
-            ...base,
-            code: "upstream_failure",
-            upstreamCode: typename,
-            message: "Buffer reported an unexpected error.",
-            retryDisposition: { kind: "never" },
-          });
-    case "InvalidInputError":
-      return new SocialError({
-        ...base,
-        code: "invalid_input",
-        upstreamCode: typename,
-        message: "Buffer rejected the request input.",
-        retryDisposition: { kind: "never" },
-      });
-    default:
-      // A stated error without a recognized type is still a definite rejection.
-      return new SocialError({
-        ...base,
-        code: "invalid_input",
-        message: "Buffer rejected the request.",
-        retryDisposition: { kind: "never" },
-      });
-  }
+  const known = payloadErrors.get(
+    kind === "mutation" && typename === "UnexpectedError" ? "UnexpectedError mutation" : typename,
+  );
+
+  // A stated error without a recognized type is still a definite rejection.
+  return new SocialError({
+    ...base,
+    code: known?.[0] ?? "invalid_input",
+    upstreamCode: known && typename,
+    message: known?.[1] ?? "Buffer rejected the request.",
+    retryDisposition: { kind: known?.[0] === "ambiguous_outcome" ? "reconcile-first" : "never" },
+  });
 }
 
 function transportError(
@@ -1762,7 +1742,6 @@ export function buffer(options: BufferOptions) {
         backend: context.backendInstance,
         correlationId: context.correlationId,
         message: "Buffer returned no GraphQL data.",
-        retryDisposition: { kind: "never" },
       });
     }
 
@@ -1774,9 +1753,32 @@ export function buffer(options: BufferOptions) {
     query: string,
     variables: JsonObject,
     context: AdapterOperationContext,
-    kind: "query" | "mutation",
   ): Promise<JsonObject> =>
-    payloadData(await send(operation, query, variables, context, kind), operation, context, kind);
+    payloadData(
+      await send(operation, query, variables, context, "query"),
+      operation,
+      context,
+      "query",
+    );
+
+  /** Check a page size from 1 to 100 and a cursor Buffer returned. */
+  const page = (operation: string, limit: number, cursor: string | undefined) => {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      reject(operation, "Use a page size from 1 to 100.");
+
+    if (cursor !== undefined && (!cursor || /[\s@]/.test(cursor)))
+      reject(operation, "Use the cursor Buffer returned from the previous page.");
+  };
+
+  /** The `nextCursor` of a GraphQL connection's `pageInfo`, when it reports another page. */
+  const nextCursor = (connection: JsonObject) => {
+    const pageInfo = isJsonObject(connection["pageInfo"]) ? connection["pageInfo"] : {};
+
+    return definedFields({
+      nextCursor:
+        pageInfo["hasNextPage"] === true ? optionalString(pageInfo["endCursor"]) : undefined,
+    });
+  };
 
   /**
    * Run a mutation and decode its answer inside the uncertain-write boundary: once Buffer
@@ -1809,7 +1811,6 @@ export function buffer(options: BufferOptions) {
       `,
       {},
       context,
-      "query",
     );
 
     return array(object(data["account"])["organizations"]).map((value) =>
@@ -1860,7 +1861,6 @@ export function buffer(options: BufferOptions) {
         `,
         { input: { organizationId: org } },
         context,
-        "query",
       );
 
       for (const value of array(data["channels"])) {
@@ -1946,7 +1946,6 @@ export function buffer(options: BufferOptions) {
       }`,
       { input: { id: postId } },
       context,
-      "query",
     );
 
     const row = postRow(data["post"], operation, context);
@@ -2036,14 +2035,13 @@ export function buffer(options: BufferOptions) {
     const id = string(row["id"]);
     const status = optionalString(row["status"]) ?? "unknown";
 
-    const delivery: DeliveryRef = {
-      kind: "delivery",
-      version: 1,
+    const owner = {
       backend: target.backend,
       platform: target.platform,
       accountId: target.accountId,
-      deliveryId: id,
     };
+
+    const delivery: DeliveryRef = { kind: "delivery", version: 1, ...owner, deliveryId: id };
 
     const base = {
       targetIndex,
@@ -2058,14 +2056,7 @@ export function buffer(options: BufferOptions) {
         return {
           ...base,
           state: "scheduled",
-          job: {
-            kind: "scheduled-job",
-            version: 1,
-            backend: target.backend,
-            platform: target.platform,
-            accountId: target.accountId,
-            jobId: id,
-          },
+          job: { kind: "scheduled-job", version: 1, ...owner, jobId: id },
         };
       case "draft":
       case "needs_approval":
@@ -2091,9 +2082,7 @@ export function buffer(options: BufferOptions) {
           post: {
             kind: "platform-post",
             version: 1,
-            backend: target.backend,
-            platform: target.platform,
-            accountId: target.accountId,
+            ...owner,
             postId: id,
             native: { backendRecordId: id },
           },
@@ -2406,18 +2395,12 @@ export function buffer(options: BufferOptions) {
         try {
           await ownedChannel(target.account, context, "posts.publish");
         } catch (error) {
-          if (error instanceof SocialError && error.code === "cancelled")
+          if (
+            error instanceof SocialError &&
+            (error.code === "cancelled" || error.code === "timeout")
+          )
             return {
-              state: "cancelled",
-              targetIndex: target.targetIndex,
-              account: target.account,
-              observedAt: now(),
-              reason: "before-submission",
-            };
-
-          if (error instanceof SocialError && error.code === "timeout")
-            return {
-              state: "not-submitted",
+              state: error.code === "cancelled" ? "cancelled" : "not-submitted",
               targetIndex: target.targetIndex,
               account: target.account,
               observedAt: now(),
@@ -2641,11 +2624,7 @@ export function buffer(options: BufferOptions) {
         const owned = await ownedChannel(account, context, "posts.list");
         const limit = input.limit ?? 20;
 
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          reject("posts.list", "Use a page size from 1 to 100.");
-
-        if (input.cursor !== undefined && (!input.cursor || /[\s@]/.test(input.cursor)))
-          reject("posts.list", "Use the cursor Buffer returned from the previous page.");
+        page("posts.list", limit, input.cursor);
 
         const data = await graphql(
           "posts.list",
@@ -2672,7 +2651,6 @@ export function buffer(options: BufferOptions) {
             ...definedFields({ after: input.cursor }),
           },
           context,
-          "query",
         );
 
         const connection = object(data["posts"]);
@@ -2705,13 +2683,7 @@ export function buffer(options: BufferOptions) {
       async getDelivery(ref: DeliveryRef, context: AdapterOperationContext) {
         return outcome(
           await readPost(ref.deliveryId, ref, context, "posts.status"),
-          {
-            kind: "connected-account",
-            version: 1,
-            backend: ref.backend,
-            platform: ref.platform,
-            accountId: ref.accountId,
-          },
+          accountOf(ref),
           0,
         );
       },
@@ -2801,7 +2773,6 @@ export function buffer(options: BufferOptions) {
             },
           },
           context,
-          "query",
         );
 
         const values = postMetrics(object(data["aggregatedPostMetrics"]), account.platform);
@@ -2903,9 +2874,7 @@ export function buffer(options: BufferOptions) {
           }`,
           { input },
           context,
-          (data) => {
-            return actionOutcome(object(data["editPost"]), ref, input.id, "posts.update", context);
-          },
+          (data) => actionOutcome(object(data["editPost"]), ref, input.id, "posts.update", context),
         );
       },
 
@@ -2922,11 +2891,7 @@ export function buffer(options: BufferOptions) {
 
         if (query.accounts.length === 0) reject(operation, "Pass at least one channel.");
 
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          reject(operation, "Use a page size from 1 to 100.");
-
-        if (query.cursor !== undefined && (!query.cursor || /[\s@]/.test(query.cursor)))
-          reject(operation, "Use the cursor Buffer returned from the previous page.");
+        page(operation, limit, query.cursor);
 
         const statuses = ["draft", "error", "needs_approval", "scheduled", "sending", "sent"];
 
@@ -3051,11 +3016,9 @@ export function buffer(options: BufferOptions) {
             ...definedFields({ after: query.cursor }),
           },
           context,
-          "query",
         );
 
         const connection = object(data["posts"]);
-        const pageInfo = isJsonObject(connection["pageInfo"]) ? connection["pageInfo"] : {};
 
         // Keep only the requested channels, even if Buffer widened the filter.
         const items = array(connection["edges"]).flatMap((edge) => {
@@ -3066,13 +3029,7 @@ export function buffer(options: BufferOptions) {
           return [publicPost(node)];
         });
 
-        return {
-          items,
-          ...definedFields({
-            nextCursor:
-              pageInfo["hasNextPage"] === true ? optionalString(pageInfo["endCursor"]) : undefined,
-          }),
-        };
+        return { items, ...nextCursor(connection) };
       },
 
       /** `movePostInQueue` (beta): move a queued post to the `top` or `bottom` of its queue. */
@@ -3106,15 +3063,14 @@ export function buffer(options: BufferOptions) {
           }`,
           { input: { id: string(row["id"]), position } },
           context,
-          (data) => {
-            return actionOutcome(
+          (data) =>
+            actionOutcome(
               object(data["movePostInQueue"]),
               ref,
               string(row["id"]),
               "posts.schedule",
               context,
-            );
-          },
+            ),
         );
       },
 
@@ -3158,7 +3114,6 @@ export function buffer(options: BufferOptions) {
             },
           },
           context,
-          "query",
         );
 
         return array(data["dailyPostingLimits"]).map((value) => {
@@ -3358,7 +3313,6 @@ export function buffer(options: BufferOptions) {
             input: { organizationId: bufferId(string(organization), "ideas.read", "organization") },
           },
           context,
-          "query",
         );
 
         return array(data["ideaGroups"]).map((value) => {
@@ -3384,11 +3338,7 @@ export function buffer(options: BufferOptions) {
         if (organization === undefined)
           reject(operation, "Pass the Buffer organization that owns the ideas.");
 
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          reject(operation, "Use a page size from 1 to 100.");
-
-        if (query.cursor !== undefined && (!query.cursor || /[\s@]/.test(query.cursor)))
-          reject(operation, "Use the cursor Buffer returned from the previous page.");
+        page(operation, limit, query.cursor);
 
         if (query.groupIds !== undefined && query.membership !== undefined)
           reject(operation, "Filter by groupIds or membership, not both.");
@@ -3463,11 +3413,9 @@ export function buffer(options: BufferOptions) {
             ...definedFields({ after: query.cursor }),
           },
           context,
-          "query",
         );
 
         const connection = object(data["ideas"]);
-        const pageInfo = isJsonObject(connection["pageInfo"]) ? connection["pageInfo"] : {};
 
         // Buffer reports idea times as Unix seconds.
         const time = (value: JsonField) =>
@@ -3514,13 +3462,7 @@ export function buffer(options: BufferOptions) {
           };
         });
 
-        return {
-          items,
-          ...definedFields({
-            nextCursor:
-              pageInfo["hasNextPage"] === true ? optionalString(pageInfo["endCursor"]) : undefined,
-          }),
-        };
+        return { items, ...nextCursor(connection) };
       },
 
       /**
@@ -3598,7 +3540,6 @@ export function buffer(options: BufferOptions) {
               },
             },
             context,
-            "query",
           );
 
           for (const value of array(data["channels"])) {
@@ -3677,7 +3618,6 @@ export function buffer(options: BufferOptions) {
           `,
           {},
           context,
-          "query",
         );
 
         return array(object(data["account"])["organizations"]).flatMap((value) => {
@@ -3725,7 +3665,6 @@ export function buffer(options: BufferOptions) {
           `,
           {},
           context,
-          "query",
         );
 
         const row = object(data["account"]);
@@ -3792,7 +3731,6 @@ export function buffer(options: BufferOptions) {
             },
           },
           context,
-          "query",
         );
 
         const result = object(data["configuration"]);
@@ -3849,11 +3787,7 @@ export function buffer(options: BufferOptions) {
         if (input.account !== undefined && input.organizationId !== undefined)
           reject(operation, "Scope team members by organizationId or account, not both.");
 
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          reject(operation, "Use a page size from 1 to 100.");
-
-        if (input.cursor !== undefined && (!input.cursor || /[\s@]/.test(input.cursor)))
-          reject(operation, "Use the cursor Buffer returned from the previous page.");
+        page(operation, limit, input.cursor);
 
         let scope: JsonObject;
 
@@ -3900,11 +3834,9 @@ export function buffer(options: BufferOptions) {
             ...definedFields({ after: input.cursor }),
           },
           context,
-          "query",
         );
 
         const connection = object(data["selectableTeamMembers"]);
-        const pageInfo = isJsonObject(connection["pageInfo"]) ? connection["pageInfo"] : {};
 
         return {
           items: array(connection["edges"]).map((edge) => {
@@ -3917,10 +3849,7 @@ export function buffer(options: BufferOptions) {
               ...definedFields({ name: optionalString(node["name"]) }),
             };
           }),
-          ...definedFields({
-            nextCursor:
-              pageInfo["hasNextPage"] === true ? optionalString(pageInfo["endCursor"]) : undefined,
-          }),
+          ...nextCursor(connection),
         };
       },
 
@@ -3972,7 +3901,6 @@ export function buffer(options: BufferOptions) {
             },
           },
           context,
-          "query",
         );
 
         const result = object(data["searchInstagramAudio"]);
@@ -4040,14 +3968,7 @@ export function buffer(options: BufferOptions) {
     context: AdapterOperationContext,
   ): DeliveryOutcome {
     const post = result["post"];
-
-    const account: ConnectedAccountRef = {
-      kind: "connected-account",
-      version: 1,
-      backend: ref.backend,
-      platform: ref.platform,
-      accountId: ref.accountId,
-    };
+    const account = accountOf(ref);
 
     if (isJsonObject(post)) return outcome(confirmedPost(post, account, expectedId), account, 0);
 
