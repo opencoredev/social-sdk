@@ -29,7 +29,7 @@ No. The SDK is server-only because credentials and connected-account references 
 
 Yes, in two ways. Provider-native scheduling hands the post to a route that stores it and publishes it later. Among direct adapters, only YouTube and Facebook Pages do this; the others reject `schedule` during preparation, and the scheduling guide gives each platform's reason. The managed backends (Zernio, Post for Me, PostFast, Postiz, and Buffer) schedule on the provider side. See [native scheduling](/publishing#native-scheduling-on-direct-adapters).
 
-SDK-managed scheduling covers every route: [`SocialScheduler`](/publishing#schedule-with-socialscheduler) from `@opencoredev/social-sdk/server` (in npm 0.6.0) keeps jobs in a schedule store you provide, such as a SQL table. Call `scheduler.runDue()` on a timer or from a cron route; it sends the posts that are due. The SDK never starts background jobs itself. You can also run the publish from a job runner such as [Trigger.dev](/integrations/trigger-dev), [Inngest](/integrations/inngest), or [Restate](/integrations/restate).
+For routes that can publish on demand, use [`SocialScheduler`](/publishing#schedule-with-socialscheduler) from `@opencoredev/social-sdk/server` (in npm 0.6.0). It keeps jobs in a schedule store you provide, such as a SQL table, hands eligible single posts to providers that schedule natively, and sends the rest when your app calls `scheduler.runDue()` on a timer or from a cron route. The SDK never starts background jobs itself. You can also run the publish from a job runner such as [Trigger.dev](/integrations/trigger-dev), [Inngest](/integrations/inngest), or [Restate](/integrations/restate).
 
 ## Why did my publish return processing or unknown?
 
