@@ -5,7 +5,7 @@ description: Common questions about Social SDK hosting, pricing, runtimes, sched
 
 ## Is there a hosted Social SDK service?
 
-No. Social SDK is a library. It provides no hosted service, database, queue, credential proxy, scheduler worker, or billing layer. Direct integrations call platforms with your credentials. Optional managed backends call Zernio, Post for Me, PostFast, Postiz, or Buffer with your own provider account; Postiz can be Postiz Cloud or an instance you host yourself.
+No. Social SDK is a library. It provides no hosted service, database, credential proxy, background worker, or billing layer. Its scheduler, `SocialScheduler`, runs inside your own server against a store you provide; your app calls `runDue` on a timer to send due posts. Direct integrations call platforms with your credentials. Optional managed backends call Zernio, Post for Me, PostFast, Postiz, or Buffer with your own provider account; Postiz can be Postiz Cloud or an instance you host yourself.
 
 ## What does it cost?
 
@@ -23,13 +23,13 @@ Node 22.12+, Node 24, and Bun are the tested targets. The package is ESM-only; C
 
 ## Does it work in the browser or React?
 
-No. The SDK is server-only because credentials and connected-account references are server secrets. There is no React dependency. Your frontend talks to your own server routes, which call the SDK.
+No. The SDK is server-only because credentials and connected-account references are server secrets. This answer is about OpenCore's `@opencoredev/social-sdk` package. Discord Social SDK and the social.plus SDK are separate products. There is no React dependency. Your frontend talks to your own server routes, which call the SDK.
 
 ## Can it schedule posts?
 
-Only where the route stores the post and publishes it later. Among direct adapters, only YouTube and Facebook Pages do; the others reject `schedule` during preparation, and the scheduling guide gives each platform's reason. The managed backends (Zernio, Post for Me, PostFast, Postiz, and Buffer) schedule on the provider side. See [native scheduling](/publishing#native-scheduling-on-direct-adapters).
+Yes, in two ways. Provider-native scheduling hands the post to a route that stores it and publishes it later. Among direct adapters, only YouTube and Facebook Pages do this; the others reject `schedule` during preparation, and the scheduling guide gives each platform's reason. The managed backends (Zernio, Post for Me, PostFast, Postiz, and Buffer) schedule on the provider side. See [native scheduling](/publishing#native-scheduling-on-direct-adapters).
 
-The SDK never runs background jobs itself. To publish later on other routes, run the publish from a job runner such as [Trigger.dev](/integrations/trigger-dev), [Inngest](/integrations/inngest), or [Restate](/integrations/restate).
+SDK-managed scheduling covers every route: [`SocialScheduler`](/publishing#schedule-with-socialscheduler) from `@opencoredev/social-sdk/server` (in npm 0.6.0) keeps jobs in a schedule store you provide, such as a SQL table. Call `scheduler.runDue()` on a timer or from a cron route; it sends the posts that are due. The SDK never starts background jobs itself. You can also run the publish from a job runner such as [Trigger.dev](/integrations/trigger-dev), [Inngest](/integrations/inngest), or [Restate](/integrations/restate).
 
 ## Why did my publish return processing or unknown?
 
