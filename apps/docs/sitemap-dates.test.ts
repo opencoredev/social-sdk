@@ -153,7 +153,12 @@ test("dates the guides index by guide metadata, not guide bodies", () => {
 });
 
 test("dates every tool page from its own modules and the shared tool shell", () => {
-  for (const path of ["/tools", "/tools/api-cost-calculator", "/tools/platform-limits"]) {
+  for (const path of [
+    "/tools",
+    "/tools/api-cost-calculator",
+    "/tools/platform-limits",
+    "/tools/bluesky-facets",
+  ]) {
     const source = pageSources.get(path);
 
     assert.ok(source?.files.includes("_tools/tools.ts"), path);
@@ -168,6 +173,7 @@ test("dates every tool page from its own modules and the shared tool shell", () 
   assert.ok(pageSources.get("/tools/api-cost-calculator")?.files.includes("_tools/cost.ts"));
   assert.ok(pageSources.get("/tools/platform-limits")?.files.includes("_tools/preflight.ts"));
   assert.ok(pageSources.get("/tools/platform-limits")?.files.includes("_tools/media-input.ts"));
+  assert.ok(pageSources.get("/tools/bluesky-facets")?.files.includes("_tools/facets.ts"));
   assert.ok(
     pageSources
       .get("/tools/platform-limits")
