@@ -270,7 +270,13 @@ async function uploadRequest(
 }
 
 /** videos.insert parts whose writable properties the upload metadata may carry. */
-const uploadParts = ["snippet", "status", "recordingDetails", "localizations"] as const;
+const uploadParts = [
+  "snippet",
+  "status",
+  "recordingDetails",
+  "localizations",
+  "paidProductPlacementDetails",
+] as const;
 
 export async function beginYouTubeUpload(
   input: {
@@ -308,7 +314,7 @@ export async function beginYouTubeUpload(
       code: "invalid_input",
       operation: "youtube.upload",
       message:
-        "Upload metadata may contain only snippet, status, recordingDetails and localizations.",
+        "Upload metadata may contain only snippet, status, recordingDetails, localizations and paidProductPlacementDetails.",
     });
 
   const notify =

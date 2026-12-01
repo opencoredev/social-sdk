@@ -1005,6 +1005,7 @@ interface UploadExtras {
   readonly status: JsonObject;
   readonly recordingDetails?: JsonObject;
   readonly localizations?: JsonObject;
+  readonly paidProductPlacementDetails?: JsonObject;
   readonly notifySubscribers?: boolean;
 }
 
@@ -1127,6 +1128,14 @@ function uploadExtras(config: JsonObject): UploadExtrasResult {
     else localizations = map;
   }
 
+  const paidProductPlacement = config["paidProductPlacement"];
+
+  if (paidProductPlacement !== undefined && !isBoolean(paidProductPlacement))
+    issues.push({
+      code: "youtube.paidProductPlacement",
+      message: "paidProductPlacement must be a boolean.",
+    });
+
   const notifySubscribers = config["notifySubscribers"];
 
   if (notifySubscribers !== undefined && !isBoolean(notifySubscribers))
@@ -1145,6 +1154,9 @@ function uploadExtras(config: JsonObject): UploadExtrasResult {
       ...definedFields({
         recordingDetails,
         localizations,
+        paidProductPlacementDetails: isBoolean(paidProductPlacement)
+          ? { hasPaidProductPlacement: paidProductPlacement }
+          : undefined,
         notifySubscribers: isBoolean(notifySubscribers) ? notifySubscribers : undefined,
       }),
     },
@@ -2432,6 +2444,7 @@ export function youtube(
               ...definedFields({
                 recordingDetails: extras.value.recordingDetails,
                 localizations: extras.value.localizations,
+                paidProductPlacementDetails: extras.value.paidProductPlacementDetails,
               }),
             },
             ...definedFields({ notifySubscribers: extras.value.notifySubscribers }),

@@ -293,6 +293,34 @@
     }
   },
   {
+    "id": "youtube.publish.paidProductPlacementDetails",
+    "provider": "youtube",
+    "area": "publish",
+    "title": "Paid product placement declaration (paidProductPlacementDetails.hasPaidProductPlacement); undeclared when unset since 2026-11-16",
+    "access": "public",
+    "scope": "core",
+    "source": {
+      "url": "https://developers.google.com/youtube/v3/revision_history#november_16_2026",
+      "checked": "2026-12-01",
+      "apiVersion": "v3"
+    },
+    "sdk": "implemented",
+    "docs": "documented",
+    "gap": null,
+    "effort": "S",
+    "probe": {
+      "src": [
+        "\\bhasPaidProductPlacement\\b"
+      ],
+      "test": [
+        "feature:youtube\\.publish\\.paidProductPlacementDetails\\b"
+      ],
+      "docs": [
+        "### Upload a video(?:(?!\\n### )[\\s\\S])*\\bhasPaidProductPlacement\\b"
+      ]
+    }
+  },
+  {
     "id": "youtube.publish.recordingDetails.recordingDate",
     "provider": "youtube",
     "area": "publish",
