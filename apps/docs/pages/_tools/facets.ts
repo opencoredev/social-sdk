@@ -96,7 +96,7 @@ const handlePattern =
 function mentions(text: string): DetectedFacet[] {
   const found: DetectedFacet[] = [];
 
-  for (const match of text.matchAll(/(^|\s|\()@([a-zA-Z0-9.-]+)/g)) {
+  for (const match of text.matchAll(/(^|\s|\()@([a-zA-Z0-9.-]+)(?!\w)/g)) {
     const handle = (match[2] ?? "").replace(/[.-]+$/, "");
 
     if (handle.length > 253 || !handlePattern.test(handle)) continue;
@@ -232,7 +232,10 @@ const identifier = process.env["BLUESKY_HANDLE"];
 const password = process.env["BLUESKY_APP_PASSWORD"];
 if (!identifier || !password) throw new Error("Set BLUESKY_HANDLE and BLUESKY_APP_PASSWORD");
 
-const login = await fetch("https://bsky.social/xrpc/com.atproto.server.createSession", {
+// bsky.social serves accounts Bluesky hosts. For a self-hosted account, use its PDS URL.
+const service = "https://bsky.social";
+
+const login = await fetch(\`\${service}/xrpc/com.atproto.server.createSession\`, {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ identifier, password }),
@@ -247,7 +250,7 @@ if (
 
 const social = createSocial({
   backend: bluesky({
-    auth: { service: "https://bsky.social", did: session.did, accessJwt: session.accessJwt },
+    auth: { service, did: session.did, accessJwt: session.accessJwt },
   }),
 });
 const account = connectedAccountRef({ backend: "default", platform: "bluesky", accountId: session.did });

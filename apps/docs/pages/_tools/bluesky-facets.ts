@@ -82,8 +82,8 @@ function builder(report: FacetReport): string {
             <h2 id="post-heading">Your post</h2>
             <div class="field">
               <label for="post-text">Post text</label>
-              <p class="hint">Links need http:// or https://. Mentions are full handles, such as @alice.bsky.social. Your text stays in your browser and is never sent to a server (<a href="/privacy">privacy</a>).</p>
-              <textarea id="post-text" spellcheck="true">${escapeHtml(SAMPLE_POST)}</textarea>
+              <p class="hint" id="post-hint">Links need http:// or https://. Mentions are full handles, such as @alice.bsky.social. Your text stays in your browser and is never sent to a server (<a href="/privacy">privacy</a>).</p>
+              <textarea id="post-text" spellcheck="true" aria-describedby="post-hint">${escapeHtml(SAMPLE_POST)}</textarea>
             </div>
           </form>
           <div class="panel" aria-labelledby="facets-heading">
@@ -135,7 +135,7 @@ export function renderBlueskyFacets(): string {
             <ul>
               <li><b>Offsets are UTF-8 bytes.</b> A facet's <code>byteStart</code> and <code>byteEnd</code> count bytes of the UTF-8 text, with an inclusive start and an exclusive end. JavaScript's <code>indexOf</code> and <code>slice</code> count UTF-16 code units, so they drift as soon as the text holds an emoji or an accented letter. Each facet above shows both, so you can see the gap.</li>
               <li><b>Links</b> are http:// and https:// URLs, without trailing punctuation or an unmatched closing parenthesis. Bluesky doesn't link a URL that has no link facet.</li>
-              <li><b>Hashtags</b> start with # after a space or at the start of the text, need at least one character that isn't a digit or punctuation, and hold at most 64 characters. A hashtag inside a link isn't tagged.</li>
+              <li><b>Hashtags</b> start with # (or the full-width ＃) after whitespace or at the start of the text and need at least one character that isn't a digit or punctuation. Like the SDK, the builder skips a tag longer than 64 JavaScript characters, and a hashtag inside a link isn't tagged.</li>
               <li><b>Mentions</b> are an @ followed by a full handle, which is a domain name such as alice.bsky.social. The facet stores the account's DID, not the handle, so resolve each handle before you post. Facets can't overlap.</li>
               <li><b>Length</b> is counted in graphemes, what a reader sees as one character, so a family emoji is 1. A post holds 300 graphemes and must also fit in 3,000 UTF-8 bytes.</li>
             </ul>

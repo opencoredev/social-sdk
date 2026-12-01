@@ -28,6 +28,16 @@ test("finds links, hashtags, and mentions with UTF-8 byte offsets", () => {
   assert.equal(mention.byteStart, 20);
 });
 
+test("only mentions a complete handle", () => {
+  assert.deepEqual(
+    detectFacets("@bsky.app_extra (@bsky.app) @bsky.app.").map((item) => [item.kind, item.text]),
+    [
+      ["mention", "@bsky.app"],
+      ["mention", "@bsky.app"],
+    ],
+  );
+});
+
 test("trims trailing punctuation and unmatched parentheses from links", () => {
   const [link] = detectFacets("(see https://en.wikipedia.org/wiki/Foo_(bar)).");
 
