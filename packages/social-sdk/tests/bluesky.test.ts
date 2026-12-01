@@ -361,6 +361,113 @@ describe("Bluesky adapter", () => {
     assert.deepEqual(object(facets[0])["index"], { byteStart: 5, byteEnd: 24 });
   });
 
+  for (const [label, text, uri] of [
+    ["straight double quotes", 'See "https://example.com" for details', "https://example.com"],
+    ["straight single quotes", "See 'https://example.com/a' now", "https://example.com/a"],
+    [
+      "curly double quotes",
+      "See \u201chttps://example.com\u201d for details",
+      "https://example.com",
+    ],
+    [
+      "curly single quotes",
+      "See \u2018https://example.com/path\u2019.",
+      "https://example.com/path",
+    ],
+    ["guillemets", "Voir \u00abhttps://example.com\u00bb.", "https://example.com"],
+    [
+      "curly quotes around a path ending in an apostrophe",
+      "See \u201chttps://example.com/files/rockin'\u201d",
+      "https://example.com/files/rockin'",
+    ],
+    [
+      "curly quotes followed by a dash",
+      "See \u201chttps://example.com\u201d\u2014details below",
+      "https://example.com",
+    ],
+    [
+      "straight single quotes around a path with an apostrophe",
+      "See 'https://example.com/it's' now",
+      "https://example.com/it's",
+    ],
+    [
+      "curly single quotes followed by a word with an apostrophe",
+      "\u2018https://example.com\u2019\u2014don\u2019t miss it",
+      "https://example.com",
+    ],
+    [
+      "a quotation that continues past a path apostrophe",
+      "He wrote 'https://example.com/it's a great read'.",
+      "https://example.com/it's",
+    ],
+    [
+      "straight single quotes followed by a word with an apostrophe",
+      "See 'https://example.com'\u2014it's here",
+      "https://example.com",
+    ],
+    [
+      "curly double quotes followed by Japanese text",
+      "See \u201chttps://example.com\u201d\u3092\u3054\u89a7\u304f\u3060\u3055\u3044",
+      "https://example.com",
+    ],
+    [
+      "straight single quotes around a path with an apostrophe before a slash",
+      "See 'https://example.com/rockin'/live' now",
+      "https://example.com/rockin'/live",
+    ],
+    [
+      "straight single quotes around a path with an apostrophe before a letter",
+      "See 'https://example.com/l'\u00e9t\u00e9' now",
+      "https://example.com/l'\u00e9t\u00e9",
+    ],
+    [
+      "quotes after a closing parenthesis",
+      "(see \u201chttps://example.com/a_(b)\u201d)",
+      "https://example.com/a_(b)",
+    ],
+  ] as const) {
+    it(`trims ${label} that wrap a link facet`, async () => {
+      let requestBody: JsonObject | undefined;
+
+      const adapter = bluesky({
+        backend: "direct",
+        auth: { service: "https://bsky.example", did: "did:plc:test", accessJwt: "jwt" },
+        fetch: async (_input, init) => {
+          const parsed: unknown = JSON.parse(String(init?.body));
+          assert.ok(isJsonValue(parsed), "Request body must be JSON");
+          requestBody = object(parsed);
+
+          return response({ uri: "at://did:plc:test/app.bsky.feed.post/one", cid: "bafyreione" });
+        },
+      });
+
+      const target: PreparedPublishTarget = {
+        targetIndex: 0,
+        targetKey: "direct:bluesky:did:plc:test",
+        account: connectedAccountRef({
+          backend: "direct",
+          platform: "bluesky",
+          accountId: "did:plc:test",
+        }),
+        content: { text },
+      };
+
+      const outcome = await adapter.posts?.publishTarget(target, context());
+      assert.equal(outcome?.state, "published");
+
+      const facet = object(array(object(requestBody?.["record"])["facets"])[0]);
+      const index = object(facet["index"]);
+      const bytes = new TextEncoder().encode(text);
+
+      const covered = new TextDecoder().decode(
+        bytes.slice(Number(index["byteStart"]), Number(index["byteEnd"])),
+      );
+
+      assert.equal(covered, uri);
+      assert.equal(object(array(facet["features"])[0])["uri"], uri);
+    });
+  }
+
   it("uploads images and preserves native uri/cid for a strong reply reference", async () => {
     const requests: string[] = [];
     let createCount = 0;
