@@ -31,7 +31,7 @@ test("finds links, hashtags, and mentions with UTF-8 byte offsets", () => {
 test("only mentions a complete handle", () => {
   assert.deepEqual(
     detectFacets(
-      "@bsky.app_extra @bsky.app.extra_more @bsky.app-extra_more (@bsky.app) @bsky.app.",
+      "@bsky.app_extra @bsky.app.extra_more @bsky.app-extra_more @bsky.app- (@bsky.app) @bsky.app.",
     ).map((item) => [item.kind, item.text]),
     [
       ["mention", "@bsky.app"],
