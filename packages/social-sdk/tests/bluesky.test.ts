@@ -391,6 +391,21 @@ describe("Bluesky adapter", () => {
       "https://example.com/it's",
     ],
     [
+      "curly single quotes followed by a word with an apostrophe",
+      "\u2018https://example.com\u2019\u2014don\u2019t miss it",
+      "https://example.com",
+    ],
+    [
+      "a quotation that continues past a path apostrophe",
+      "He wrote 'https://example.com/it's a great read'.",
+      "https://example.com/it's",
+    ],
+    [
+      "straight single quotes followed by a word with an apostrophe",
+      "See 'https://example.com'\u2014it's here",
+      "https://example.com",
+    ],
+    [
       "quotes after a closing parenthesis",
       "(see \u201chttps://example.com/a_(b)\u201d)",
       "https://example.com/a_(b)",
