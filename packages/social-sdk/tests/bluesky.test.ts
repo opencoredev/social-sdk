@@ -416,6 +416,11 @@ describe("Bluesky adapter", () => {
       "https://example.com/rockin'/live",
     ],
     [
+      "straight single quotes around a path with an apostrophe before a letter",
+      "See 'https://example.com/l'\u00e9t\u00e9' now",
+      "https://example.com/l'\u00e9t\u00e9",
+    ],
+    [
       "quotes after a closing parenthesis",
       "(see \u201chttps://example.com/a_(b)\u201d)",
       "https://example.com/a_(b)",

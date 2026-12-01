@@ -2298,11 +2298,8 @@ function trimLinkEnd(value: string): string {
 function closingQuoteIndex(url: string, quote: string): number {
   if (quote !== '"' && quote !== "'") return url.indexOf(quote);
 
-  for (let index = url.indexOf(quote); index > 0; index = url.indexOf(quote, index + 1)) {
-    const next = url.charAt(index + 1);
-
-    if (next === "" || next.charCodeAt(0) > 0x7f || /[\s.,;:!?)]/u.test(next)) return index;
-  }
+  for (let index = url.indexOf(quote); index > 0; index = url.indexOf(quote, index + 1))
+    if (/^(?:$|[\s.,;:!?)]|(?![\p{L}\p{N}])\P{ASCII})/u.test(url.slice(index + 1))) return index;
 
   return -1;
 }
