@@ -2267,25 +2267,39 @@ interface MentionInput {
   readonly did: string;
 }
 
+const closingQuotes = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ["\u201c", "\u201d"],
+  ["\u2018", "\u2019"],
+  ["\u00ab", "\u00bb"],
+]);
+
+function trimLinkEnd(value: string): string {
+  let trimmed = value.replace(/[.,;:!?]*$/u, "");
+
+  while (
+    trimmed.endsWith(")") &&
+    (trimmed.match(/\)/g)?.length ?? 0) > (trimmed.match(/\(/g)?.length ?? 0)
+  )
+    trimmed = trimmed.slice(0, -1).replace(/[.,;:!?]*$/u, "");
+
+  return trimmed;
+}
+
 function linkFacets(text: string): RichTextFacet[] {
   const facets: RichTextFacet[] = [];
 
   const urlPattern = /https?:\/\/[^\s<>]+/g;
 
   for (const match of text.matchAll(urlPattern)) {
-    let value = match[0]?.replace(/[.,;:!?]*$/u, "");
-
-    if (value !== undefined) {
-      while (
-        value.endsWith(")") &&
-        (value.match(/\)/g)?.length ?? 0) > (value.match(/\(/g)?.length ?? 0)
-      )
-        value = value.slice(0, -1).replace(/[.,;:!?]*$/u, "");
-    }
-
     const start = match.index;
 
-    if (start === undefined || value === undefined) continue;
+    if (start === undefined || match[0] === undefined) continue;
+
+    const closingQuote = closingQuotes.get(text.charAt(start - 1));
+    const quoteEnd = closingQuote === undefined ? -1 : match[0].lastIndexOf(closingQuote);
+    const value = trimLinkEnd(quoteEnd > 0 ? match[0].slice(0, quoteEnd) : match[0]);
 
     const end = start + value.length;
 
