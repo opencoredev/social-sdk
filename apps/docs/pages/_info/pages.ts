@@ -48,6 +48,11 @@ export const about: InfoPage = {
             telemetry. Your application decides which platform calls happen, and your server holds
             the tokens.
           </p>
+          <p>
+            It is also not Discord's Social SDK or the social.plus SDK. Social SDK is OpenCore's
+            server-only <code>@opencoredev/social-sdk</code> package: browser code calls a route on
+            your server, and the server uses the SDK.
+          </p>
         </section>
         <section>
           <h2>Who builds it</h2>

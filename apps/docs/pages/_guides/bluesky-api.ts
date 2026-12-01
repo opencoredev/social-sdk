@@ -181,7 +181,8 @@ export const blueskyApi: Guide = {
             go wrong as soon as the text contains an emoji or an accented letter. Encode with
             <code>TextEncoder</code> first, or let a library build the facets. A mention facet
             needs the mentioned account's DID, so resolve the handle before posting. Facets
-            can't overlap.
+            can't overlap. To see the byte offsets for your own post, paste it into the
+            <a href="/tools/bluesky-facets">Bluesky facets builder</a>.
           </p>
 
           <h2 id="media">Images and video</h2>
