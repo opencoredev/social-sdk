@@ -406,6 +406,16 @@ describe("Bluesky adapter", () => {
       "https://example.com",
     ],
     [
+      "curly double quotes followed by Japanese text",
+      "See \u201chttps://example.com\u201d\u3092\u3054\u89a7\u304f\u3060\u3055\u3044",
+      "https://example.com",
+    ],
+    [
+      "straight single quotes around a path with an apostrophe before a slash",
+      "See 'https://example.com/rockin'/live' now",
+      "https://example.com/rockin'/live",
+    ],
+    [
       "quotes after a closing parenthesis",
       "(see \u201chttps://example.com/a_(b)\u201d)",
       "https://example.com/a_(b)",
