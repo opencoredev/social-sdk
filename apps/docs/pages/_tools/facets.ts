@@ -96,7 +96,7 @@ const handlePattern =
 function mentions(text: string): DetectedFacet[] {
   const found: DetectedFacet[] = [];
 
-  for (const match of text.matchAll(/(^|\s|\()@([a-zA-Z0-9.-]+)(?!\w)/g)) {
+  for (const match of text.matchAll(/(^|\s|\()@([a-zA-Z0-9.-]+)(?![\w.-])/g)) {
     const handle = (match[2] ?? "").replace(/[.-]+$/, "");
 
     if (handle.length > 253 || !handlePattern.test(handle)) continue;
