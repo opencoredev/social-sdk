@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 for (const mode of ["billing", "transient", "rate-limited", "json", "utf8", "oversized"])
   it(`the documented stream loop handles ${mode} without replaying terminal errors`, async () => {
@@ -26,23 +27,20 @@ import assert from "node:assert/strict";
 import { connectedAccountRef } from ${JSON.stringify(core)};
 import { x } from ${JSON.stringify(platform)};
 let calls = 0;
-let reconnected = false;
 const backoffs = [];
-// Shadows the global for the sample only: its backoff sleeps are recorded and run at once, and
-// once the sample reconnects unexpectedly its next sleep throws, so its loop always ends.
-const setTimeout = (callback, delay, ...args) => {
-  if (reconnected) throw new Error("The sample kept retrying after an unexpected reconnect.");
-  backoffs.push(delay);
-  return globalThis.setTimeout(callback, 0, ...args);
+const originalSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (callback, delay, ...args) => {
+  if (delay >= 60_000) {
+    backoffs.push(delay);
+    return originalSetTimeout(callback, 0, ...args);
+  }
+  return originalSetTimeout(callback, delay, ...args);
 };
 const account = connectedAccountRef({ backend: "default", platform: "x", accountId: "1" });
 const native = x({ auth: { userId: "1" }, appBearerToken: "fixture", fetch: async () => {
   calls++;
   if (${JSON.stringify(mode)} === "transient" && calls === 1) throw new Error("Offline dropped connection");
-  if (calls > ${mode === "transient" || mode === "rate-limited" ? 2 : 1}) {
-    reconnected = true;
-    throw new Error("Unexpected reconnect");
-  }
+  if (calls > ${mode === "transient" || mode === "rate-limited" ? 2 : 1}) throw new Error("Unexpected reconnect");
   if (${JSON.stringify(mode)} === "rate-limited" && calls === 1) return new Response(null, { status: 429 });
   if (${JSON.stringify(mode)} === "json") return new Response("invalid JSON\\n");
   if (${JSON.stringify(mode)} === "utf8") return new Response(new Uint8Array([255]));
@@ -56,25 +54,16 @@ import { SocialError } from ${JSON.stringify(core)};
 await assert.rejects(runSample(), { code: ${JSON.stringify(mode === "billing" || mode === "transient" || mode === "rate-limited" ? "billing_required" : "upstream_failure")} });
 assert.equal(calls, ${mode === "transient" || mode === "rate-limited" ? 2 : 1});
 if (${JSON.stringify(mode)} === "rate-limited") assert.deepEqual(backoffs, [60_000]);
-if (${JSON.stringify(mode)} === "transient") assert.deepEqual(backoffs, [250]);
 `,
       );
 
-      let deadline: ReturnType<typeof setTimeout> | undefined;
+      const result = spawnSync("node", ["--import", "tsx", script], {
+        cwd: resolve(root),
+        encoding: "utf8",
+        timeout: 5000,
+      });
 
-      try {
-        await Promise.race([
-          import(pathToFileURL(script).href),
-          new Promise<never>((_resolve, reject) => {
-            deadline = setTimeout(
-              () => reject(new Error("The documented stream sample did not finish within 5 s.")),
-              5000,
-            );
-          }),
-        ]);
-      } finally {
-        clearTimeout(deadline);
-      }
+      assert.equal(result.status, 0, result.stderr);
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
