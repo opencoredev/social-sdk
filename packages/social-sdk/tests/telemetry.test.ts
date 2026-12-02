@@ -562,7 +562,10 @@ globalThis.fetch = (url, init) => original(String(url).replace("https://y.social
 // Records the bound the CLI asks for, then fires it as soon as the endpoint
 // holds a stalled connection instead of after waiting it out in real time.
 const { appendFileSync, existsSync } = await import("node:fs");
+const nativeTimeout = AbortSignal.timeout;
 AbortSignal.timeout = (ms) => {
+  // The native call rejects an invalid bound the same way the real CLI run would.
+  nativeTimeout.call(AbortSignal, ms);
   appendFileSync(${JSON.stringify(bounds)}, ms + "\\n");
   const controller = new AbortController();
   const poll = setInterval(() => {

@@ -26,9 +26,11 @@ import assert from "node:assert/strict";
 import { connectedAccountRef } from ${JSON.stringify(core)};
 import { x } from ${JSON.stringify(platform)};
 let calls = 0;
+let reconnected = false;
 const backoffs = [];
 const originalSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (callback, delay, ...args) => {
+  if (reconnected) throw new Error("The sample kept retrying after an unexpected reconnect.");
   if (delay === 250 || delay >= 60_000) {
     backoffs.push(delay);
     return originalSetTimeout(callback, 0, ...args);
@@ -39,7 +41,10 @@ const account = connectedAccountRef({ backend: "default", platform: "x", account
 const native = x({ auth: { userId: "1" }, appBearerToken: "fixture", fetch: async () => {
   calls++;
   if (${JSON.stringify(mode)} === "transient" && calls === 1) throw new Error("Offline dropped connection");
-  if (calls > ${mode === "transient" || mode === "rate-limited" ? 2 : 1}) throw new Error("Unexpected reconnect");
+  if (calls > ${mode === "transient" || mode === "rate-limited" ? 2 : 1}) {
+    reconnected = true;
+    throw new Error("Unexpected reconnect");
+  }
   if (${JSON.stringify(mode)} === "rate-limited" && calls === 1) return new Response(null, { status: 429 });
   if (${JSON.stringify(mode)} === "json") return new Response("invalid JSON\\n");
   if (${JSON.stringify(mode)} === "utf8") return new Response(new Uint8Array([255]));
@@ -61,7 +66,23 @@ if (${JSON.stringify(mode)} === "transient") assert.deepEqual(backoffs, [250]);
 `,
       );
 
-      await import(pathToFileURL(script).href);
+      const realSetTimeout = globalThis.setTimeout;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        await Promise.race([
+          import(pathToFileURL(script).href),
+          new Promise<never>((_resolve, reject) => {
+            deadline = realSetTimeout(
+              () => reject(new Error("The documented stream sample did not finish within 5 s.")),
+              5000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(deadline);
+        globalThis.setTimeout = realSetTimeout;
+      }
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }

@@ -5,6 +5,7 @@ import { SocialError } from "../src/core/errors.js";
 import { definedFields } from "../src/core/fields.js";
 import { facebook } from "../src/platforms/facebook.js";
 import { instagram } from "../src/platforms/instagram.js";
+import { settled } from "./fake-clock.js";
 
 // Offline regressions for Meta writes whose answer is lost, unreadable or malformed after
 // dispatch. Each must surface ambiguous_outcome with reconcile-first, never a silent success,
@@ -278,21 +279,21 @@ describe("Instagram resumable upload outcomes", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
 
     try {
-      let settled = false;
+      let done = false;
 
       const outcome = assert.rejects(upload(fetch, context(50)), uncertain).finally(() => {
-        settled = true;
+        done = true;
       });
 
-      await dispatch;
+      await settled(Promise.race([dispatch, outcome]));
 
-      for (let step = 0; !settled && step < 1000; step++) {
+      for (let step = 0; !done && step < 1000; step++) {
         now += 1;
         mock.timers.tick(1);
         await new Promise((resolve) => setImmediate(resolve));
       }
 
-      await outcome;
+      await settled(outcome);
     } finally {
       mock.timers.reset();
       mock.restoreAll();

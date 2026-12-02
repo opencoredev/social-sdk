@@ -4,6 +4,7 @@ import { createSocial, connectedAccountRef } from "../src/index.js";
 import { definedFields } from "../src/core/fields.js";
 import { SocialError } from "../src/core/errors.js";
 import { tiktok } from "../src/platforms/tiktok.js";
+import { settled } from "./fake-clock.js";
 import type {
   AdapterOperationContext,
   JsonValue,
@@ -912,13 +913,13 @@ for (const transport of ["custom", "default"]) {
 
       const originalFetch = globalThis.fetch;
 
-      if (transport === "default") globalThis.fetch = fetch;
-      // The budget clock and the request deadline timer move together, only when the test says so.
-      let now = performance.now();
-      mock.method(performance, "now", () => now);
-      mock.timers.enable({ apis: ["setTimeout"] });
-
       try {
+        if (transport === "default") globalThis.fetch = fetch;
+        // The budget clock and the request deadline timer move together, only when the test says so.
+        let now = performance.now();
+        mock.method(performance, "now", () => now);
+        mock.timers.enable({ apis: ["setTimeout"] });
+
         const adapter = tiktok({
           auth: { accessToken: "test", openId: "creator1" },
           verifiedMediaOrigins: [],
@@ -927,7 +928,7 @@ for (const transport of ["custom", "default"]) {
 
         assert.ok(adapter.native);
 
-        let settled = false;
+        let done = false;
 
         const outcome = assert
           .rejects(
@@ -950,18 +951,18 @@ for (const transport of ["custom", "default"]) {
             },
           )
           .finally(() => {
-            settled = true;
+            done = true;
           });
 
-        if (bodyKind === "stalled") await stall;
+        if (bodyKind === "stalled") await settled(stall);
 
-        for (let step = 0; !settled && step < 1000; step++) {
+        for (let step = 0; !done && step < 1000; step++) {
           now += 1;
           mock.timers.tick(1);
           await new Promise((resolve) => setImmediate(resolve));
         }
 
-        await outcome;
+        await settled(outcome);
         now += 30;
         mock.timers.tick(30);
         await new Promise((resolve) => setImmediate(resolve));
