@@ -2267,25 +2267,56 @@ interface MentionInput {
   readonly did: string;
 }
 
+function closingQuoteFor(opening: string): string | undefined {
+  switch (opening) {
+    case '"':
+    case "'":
+      return opening;
+    case "\u201c":
+      return "\u201d";
+    case "\u2018":
+      return "\u2019";
+    case "\u00ab":
+      return "\u00bb";
+    default:
+      return undefined;
+  }
+}
+
+function trimLinkEnd(value: string): string {
+  let trimmed = value.replace(/[.,;:!?]*$/u, "");
+
+  while (
+    trimmed.endsWith(")") &&
+    (trimmed.match(/\)/g)?.length ?? 0) > (trimmed.match(/\(/g)?.length ?? 0)
+  )
+    trimmed = trimmed.slice(0, -1).replace(/[.,;:!?]*$/u, "");
+
+  return trimmed;
+}
+
+function closingQuoteIndex(url: string, quote: string): number {
+  if (quote !== '"' && quote !== "'") return url.indexOf(quote);
+
+  for (let index = url.indexOf(quote); index > 0; index = url.indexOf(quote, index + 1))
+    if (/^(?:$|[\s.,;:!?)]|(?![\p{L}\p{N}])\P{ASCII})/u.test(url.slice(index + 1))) return index;
+
+  return -1;
+}
+
 function linkFacets(text: string): RichTextFacet[] {
   const facets: RichTextFacet[] = [];
 
   const urlPattern = /https?:\/\/[^\s<>]+/g;
 
   for (const match of text.matchAll(urlPattern)) {
-    let value = match[0]?.replace(/[.,;:!?]*$/u, "");
-
-    if (value !== undefined) {
-      while (
-        value.endsWith(")") &&
-        (value.match(/\)/g)?.length ?? 0) > (value.match(/\(/g)?.length ?? 0)
-      )
-        value = value.slice(0, -1).replace(/[.,;:!?]*$/u, "");
-    }
-
     const start = match.index;
 
-    if (start === undefined || value === undefined) continue;
+    if (start === undefined || match[0] === undefined) continue;
+
+    const closingQuote = closingQuoteFor(text.charAt(start - 1));
+    const quoteEnd = closingQuote === undefined ? -1 : closingQuoteIndex(match[0], closingQuote);
+    const value = trimLinkEnd(quoteEnd > 0 ? match[0].slice(0, quoteEnd) : match[0]);
 
     const end = start + value.length;
 

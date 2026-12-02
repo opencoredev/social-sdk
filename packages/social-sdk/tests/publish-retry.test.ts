@@ -14,6 +14,7 @@ import {
 } from "../src/index.js";
 import { MemoryIdempotencyStore } from "../src/testing/index.js";
 import { localMediaStaging } from "../src/media-staging.js";
+import { fakeClock, settled, until } from "./fake-clock.js";
 
 const manifest: CapabilityManifest = {
   schemaVersion: 1,
@@ -170,7 +171,8 @@ it("stops waiting when the caller aborts during the retry delay", async () => {
   assert.equal(contexts.length, 1);
 });
 
-it("does not dispatch a retry after the shared deadline expires while waiting in the concurrency queue", async () => {
+it("does not dispatch a retry after the shared deadline expires while waiting in the concurrency queue", async (t) => {
+  const delays = fakeClock(t);
   let calls = 0;
   let blocker: Promise<unknown> | undefined;
   let social: ReturnType<typeof createSocial> | undefined;
@@ -226,12 +228,22 @@ it("does not dispatch a retry after the shared deadline expires while waiting in
 
   social = createSocial({ backend: adapter, concurrency: 1 });
 
-  const result = await social.posts.publish(request, {
+  const publishing = social.posts.publish(request, {
     retry: { maxAttempts: 2 },
     retryBudget: { maxAttempts: 1, maxElapsedMs: 50 },
   });
 
-  await blocker;
+  // The first attempt was rate limited, so its 1 ms retry wait began.
+  await until(() => delays.includes(1));
+  t.mock.timers.tick(1);
+  // The retry queues behind accounts.get with 49 ms left of the shared 50 ms budget.
+  await until(() => delays.includes(49));
+  t.mock.timers.tick(49);
+  const result = await settled(publishing);
+
+  assert.ok(blocker);
+  t.mock.timers.tick(50);
+  await settled(blocker);
 
   assert.equal(calls, 1);
   assert.equal(result.outcomes[0]?.state, "failed");
@@ -759,7 +771,9 @@ it("does not replay a target with an uploaded media reference after the adapter 
   assert.strictEqual(result.outcomes[0], firstFailure);
 });
 
-it("preserves the previous outcome when retry media staging is aborted or times out", async () => {
+it("preserves the previous outcome when retry media staging is aborted or times out", async (t) => {
+  const delays = fakeClock(t);
+
   for (const mode of ["abort", "deadline"] as const) {
     let stages = 0;
     let calls = 0;
@@ -790,18 +804,26 @@ it("preserves the previous outcome when retry media staging is aborted or times 
     const blocker = social.accounts.get(account);
     await held;
 
+    const scheduledBefore = delays.length;
+
     const pending = social.posts.publish(await mediaRequest(), {
       signal: controller.signal,
       retry: { maxAttempts: 2, capacityDelayMs: 100 },
       retryBudget: { maxAttempts: 1, maxElapsedMs: 400 },
     });
 
-    // Free the slot only after the first attempt was rejected for capacity.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Free the slot only after the first attempt was rejected for capacity: its retry wait began.
+    await until(() => delays.slice(scheduledBefore).includes(100));
+    t.mock.timers.tick(50);
     release();
-    await blocker;
+    await settled(blocker);
+    t.mock.timers.tick(50);
 
-    const result = await pending;
+    // The retry stages media in the free slot. Abort fires 5 ms into staging; the deadline
+    // leaves staging the 300 ms remaining of the 400 ms budget.
+    await until(() => stages === 1);
+    t.mock.timers.tick(mode === "abort" ? 5 : 300);
+    const result = await settled(pending);
 
     assert.equal(stages, 1);
     assert.equal(calls, 0);
@@ -812,7 +834,8 @@ it("preserves the previous outcome when retry media staging is aborted or times 
   }
 });
 
-it("reports a staging failure on a retry instead of the earlier capacity outcome", async () => {
+it("reports a staging failure on a retry instead of the earlier capacity outcome", async (t) => {
+  const delays = fakeClock(t);
   let calls = 0;
 
   const { adapter, held, release } = slotHolder(async (target) => {
@@ -839,12 +862,13 @@ it("reports a staging failure on a retry instead of the earlier capacity outcome
     retryBudget: { maxAttempts: 1, maxElapsedMs: 5_000 },
   });
 
-  // Free the slot only after the first attempt was rejected for capacity.
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Free the slot only after the first attempt was rejected for capacity: its retry wait began.
+  await until(() => delays.includes(100));
+  t.mock.timers.tick(50);
   release();
-  await blocker;
-
-  const result = await pending;
+  await settled(blocker);
+  t.mock.timers.tick(50);
+  const result = await settled(pending);
   const outcome = result.outcomes[0];
 
   assert.equal(calls, 0);

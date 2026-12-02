@@ -3,14 +3,12 @@ title: Pinterest
 description: Create image, carousel, and video Pins on a board with the Pinterest API v5, with explicit processing outcomes for video.
 seo:
   title: Create Pinterest Pins with TypeScript
-  description: Create image, carousel and video Pins from Node.js or Bun with the Pinterest API v5, including boards, the sandbox host, video processing and Pin deletion.
+  description: Create image, carousel and video Pins from Node.js or Bun with the Pinterest API v5. The Social SDK adapter is unreleased; npm 0.6.0 lacks it.
 ---
 
 To create a Pin from a server, call `POST /v5/pins` with a board ID and a media source, using a user access token with the `pins:write` scope. Video Pins take three steps first: register the upload with `POST /v5/media`, upload the file to the URL Pinterest returns, and wait until `GET /v5/media/{media_id}` reports `succeeded`. The Social SDK Pinterest adapter runs these steps through `social.posts.publish` and returns `published` with the Pin ID, or `processing` while Pinterest is still preparing a video.
 
-```package-install
-@opencoredev/social-sdk
-```
+The Pinterest adapter is unreleased: it is in the repository but not in a published npm version yet. The current npm version, 0.6.0, has no `@opencoredev/social-sdk/pinterest` export, so the examples on this page need a build from the repository source or a later npm release that includes the adapter. Every other direct adapter on the [platforms page](/platforms) is in 0.6.0.
 
 ```ts
 import { createSocial, connectedAccountRef } from "@opencoredev/social-sdk";

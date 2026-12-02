@@ -6,6 +6,7 @@ import type { JsonObject, MediaAttachment, MediaRef } from "../src/core/types.js
 import { definedFields } from "../src/core/fields.js";
 import { parseJson } from "../src/transport/json.js";
 import { object } from "../src/transport/validation.js";
+import { fakeClock, settled, until } from "./fake-clock.js";
 
 const nativeContext = {
   backendInstance: "default",
@@ -561,13 +562,22 @@ const freshContext = (maxElapsedMs: number) => ({
   retryBudget: { maxAttempts: 1, maxElapsedMs },
 });
 
-it("LinkedIn waitForVideo reads again after the interval until the video is AVAILABLE", async () => {
+it("LinkedIn waitForVideo reads again after the interval until the video is AVAILABLE", async (t) => {
+  const delays = fakeClock(t);
   const urls: string[] = [];
   const adapter = statusSequence(["PROCESSING", "AVAILABLE"], urls);
 
-  const status = await adapter.native!.waitForVideo(videoRef, freshContext(10_000), {
+  const waiting = adapter.native!.waitForVideo(videoRef, freshContext(10_000), {
     intervalMs: 1_000,
   });
+
+  await until(() => delays.includes(1_000));
+  t.mock.timers.tick(999);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(urls.length, 1);
+
+  t.mock.timers.tick(1);
+  const status = await settled(waiting);
 
   assert.equal(status["status"], "AVAILABLE");
   assert.equal(urls.length, 2);
@@ -607,27 +617,29 @@ it("LinkedIn waitForVideo stops on terminal status, check limit, or budget", asy
   assert.equal(budgetUrls.length, 1);
 });
 
-it("LinkedIn waitForVideo returns the last status when the interval timer wakes after the deadline", async () => {
+it("LinkedIn waitForVideo returns the last status when the interval timer wakes after the deadline", async (t) => {
+  const delays = fakeClock(t);
+  // The elapsed budget reads performance.now, so it follows the same fake clock as the timers.
+  t.mock.method(performance, "now", () => Date.now());
+
   const urls: string[] = [];
   const adapter = statusSequence(["PROCESSING", "AVAILABLE"], urls);
 
-  // Block the event loop past the deadline so the 1,000 ms interval timer fires late.
-  const blocker = setTimeout(() => {
-    const until = performance.now() + 400;
-
-    while (performance.now() < until) continue;
-  }, 900);
-
-  const status = await adapter.native!.waitForVideo(videoRef, freshContext(1_200), {
+  const waiting = adapter.native!.waitForVideo(videoRef, freshContext(1_200), {
     intervalMs: 1_000,
   });
 
-  clearTimeout(blocker);
+  await until(() => delays.includes(1_000));
+  // The event loop stalls past the 1,200 ms deadline, so the 1,000 ms interval timer fires late.
+  t.mock.timers.tick(1_300);
+  const status = await settled(waiting);
+
   assert.equal(status["status"], "PROCESSING");
   assert.equal(urls.length, 1);
 });
 
-it("LinkedIn waitForVideo validates options and honors cancellation", async () => {
+it("LinkedIn waitForVideo validates options and honors cancellation", async (t) => {
+  const delays = fakeClock(t);
   const urls: string[] = [];
   const adapter = statusSequence(["PROCESSING"], urls);
 
@@ -648,6 +660,8 @@ it("LinkedIn waitForVideo validates options and honors cancellation", async () =
   const waiting = adapter.native!.waitForVideo(videoRef, context, { intervalMs: 30_000 });
   setTimeout(() => controller.abort(), 20);
 
-  await assert.rejects(waiting, { name: "SocialError", code: "cancelled" });
+  await until(() => delays.includes(30_000));
+  t.mock.timers.tick(20);
+  await assert.rejects(settled(waiting), { name: "SocialError", code: "cancelled" });
   assert.equal(urls.length, 1);
 });

@@ -140,6 +140,43 @@ it("omits notifySubscribers and optional parts when they are not set", async () 
   assert.equal(calls[0]?.url.searchParams.has("notifySubscribers"), false);
 });
 
+it("declares paid product placement only when the option is set [feature:youtube.publish.paidProductPlacementDetails]", async () => {
+  const base = { title: "Sponsored", visibility: "private", madeForKids: false } as const;
+  const snippet = { title: "Sponsored", description: "" };
+  const status = { privacyStatus: "private", selfDeclaredMadeForKids: false };
+
+  const cases = [
+    {
+      options: { ...base, paidProductPlacement: true },
+      part: "snippet,status,paidProductPlacementDetails",
+      body: { snippet, status, paidProductPlacementDetails: { hasPaidProductPlacement: true } },
+    },
+    {
+      options: { ...base, paidProductPlacement: false },
+      part: "snippet,status,paidProductPlacementDetails",
+      body: { snippet, status, paidProductPlacementDetails: { hasPaidProductPlacement: false } },
+    },
+    { options: base, part: "snippet,status", body: { snippet, status } },
+  ];
+
+  for (const { options, part, body } of cases) {
+    const { calls, fetch } = recorder(uploadResponder);
+
+    const social = createSocial({
+      backend: youtube({ auth: { accessToken: "test", channelId: "channel1" }, fetch }),
+    });
+
+    await social.posts.publish({
+      targets: [{ account, options }],
+      content: { media: [media] },
+    });
+
+    assert.equal(calls[0]?.method, "POST");
+    assert.equal(calls[0]?.url.searchParams.get("part"), part);
+    assert.deepEqual(calls[0]?.body, body);
+  }
+});
+
 it("rejects invalid upload options before any request", async () => {
   const cases = [
     [{ tags: ["a".repeat(501)] }, "youtube.tags"],
@@ -153,6 +190,7 @@ it("rejects invalid upload options before any request", async () => {
     [{ defaultLanguage: "en", localizations: { de: { title: "" } } }, "youtube.localizations"],
     [{ defaultLanguage: "english" }, "youtube.defaultLanguage"],
     [{ notifySubscribers: "no" }, "youtube.notifySubscribers"],
+    [{ paidProductPlacement: "yes" }, "youtube.paidProductPlacement"],
   ] as const;
 
   for (const [extra, code] of cases) {
