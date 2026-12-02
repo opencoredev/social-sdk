@@ -1,5 +1,4 @@
 import { SocialError } from "../core/errors.js";
-import { definedFields } from "../core/fields.js";
 import type {
   AdapterOperationContext,
   BackendPostRef,
@@ -9,7 +8,7 @@ import type {
   ScheduleCancellation,
   ScheduledJobRef,
 } from "../core/types.js";
-import { array, isString, object, string } from "../transport/validation.js";
+import { array, isString, object, string, type JsonField } from "../transport/validation.js";
 import {
   accountMatches,
   acknowledged,
@@ -25,7 +24,11 @@ type Request = ReturnType<typeof managedHttp>;
 
 // A declaration, not an arrow, so a call narrows like a throw statement.
 function reject(message: string): never {
-  throw new SocialError({ code: "invalid_input", operation: "posts.lifecycle", message });
+  throw new SocialError({
+    code: "invalid_input",
+    operation: "posts.lifecycle",
+    message,
+  });
 }
 
 const unconfirmed = (): never => {
@@ -65,14 +68,23 @@ const confirmWrite = (sent: Promise<JsonValue>, confirmed: (answer: JsonObject) 
     if (!confirmed(object(body))) unconfirmed();
   });
 
+/** Where one backend keeps the fields of its post records. */
+interface RecordFields {
+  readonly path: string;
+  readonly id: string;
+  readonly destinations: string;
+  readonly accountId: string;
+  readonly platform: (value: JsonField) => JsonField;
+  readonly scheduledAt: string;
+  readonly deleted: (response: JsonObject) => boolean;
+  /** Statuses a record can be deleted in, and how a rejection names them. */
+  readonly deletable: readonly string[];
+  readonly deletableLabel: string;
+}
+
 /** Mutations affect whole provider records. Reject records shared by destinations. */
-export function managedLifecycle(
-  provider: "zernio" | "post-for-me",
-  request: Request,
-  now: () => string,
-) {
-  const path = (id: string) =>
-    `${provider === "zernio" ? "/v1/posts" : "/v1/social-posts"}/${encodeURIComponent(id)}`;
+function recordLifecycle(fields: RecordFields, request: Request, now: () => string) {
+  const path = (id: string) => `${fields.path}/${encodeURIComponent(id)}`;
 
   async function owned(
     ref: ScopedRef,
@@ -85,22 +97,17 @@ export function managedLifecycle(
     const response = object(await request(path(id), context));
     const record = object(response["post"] ?? response);
 
-    if (record[provider === "zernio" ? "_id" : "id"] !== id)
-      reject("Provider returned a different backend record.");
+    if (record[fields.id] !== id) reject("Provider returned a different backend record.");
 
-    const entries = array(record[provider === "zernio" ? "platforms" : "social_accounts"]).map(
-      object,
-    );
+    const entries = array(record[fields.destinations]).map(object);
 
     const [entry] = entries;
 
     if (entries.length !== 1 || entry === undefined)
       reject("This operation requires a backend record with exactly one destination.");
-    const rawId = provider === "zernio" ? entry["accountId"] : entry["id"];
+    const rawId = entry[fields.accountId];
     const accountId = isString(rawId) ? rawId : object(rawId)["_id"];
-
-    const entryPlatform =
-      provider === "post-for-me" ? postForMePlatform(entry["platform"]) : entry["platform"];
+    const entryPlatform = fields.platform(entry["platform"]);
 
     if (accountId !== ref.accountId || !samePlatform(entryPlatform, ref.platform))
       throw new SocialError({
@@ -113,39 +120,16 @@ export function managedLifecycle(
   }
 
   async function deleteRecord(id: string, context: AdapterOperationContext): Promise<void> {
-    await confirmWrite(request(path(id), context, undefined, {}, "DELETE"), (response) =>
-      provider === "post-for-me"
-        ? response["success"] === true
-        : response["message"] === "Post deleted successfully",
-    );
-  }
-
-  async function removeFromPlatform(
-    ref: PlatformPostRef,
-    context: AdapterOperationContext,
-  ): Promise<void> {
-    if (!zernioRemovablePlatforms.includes(ref.platform))
-      reject("Zernio does not support native removal for this platform.");
-    const id = string(ref.native?.["backendRecordId"]);
-    const record = await owned(ref, id, context);
-    const entry = object(array(record["platforms"])[0]);
-
-    if (entry["status"] !== "published" || entry["platformPostId"] !== ref.postId)
-      reject("The backend record does not identify this published native post.");
-
-    await confirmWrite(
-      request(`${path(id)}/unpublish`, context, { platform: zernioPlatform(ref.platform) }),
-      (result) => result["success"] === true,
-    );
+    await confirmWrite(request(path(id), context, undefined, {}, "DELETE"), fields.deleted);
   }
 
   return {
-    async cancelScheduled(
-      ref: ScheduledJobRef,
-      context: AdapterOperationContext,
-    ): Promise<ScheduleCancellation> {
-      const record = await owned(ref, ref.jobId, context);
-      const scheduledAt = record[provider === "zernio" ? "scheduledFor" : "scheduled_at"];
+    path,
+    owned,
+    deleteRecord,
+    /** Rejects a record whose schedule is not still in the future. */
+    requireFutureSchedule(record: JsonObject): string {
+      const scheduledAt = record[fields.scheduledAt];
 
       if (
         record["status"] !== "scheduled" ||
@@ -157,57 +141,149 @@ export function managedLifecycle(
           "Only a future scheduled record can be cancelled. Reconcile a due or dispatched post.",
         );
 
-      if (provider === "zernio") {
-        await deleteRecord(ref.jobId, context);
-
-        return { state: "cancelled", backendRecord: "deleted" };
-      }
-
-      // A missing/null scheduled_at means publish immediately. Keep the timestamp.
-      const copied = [
-        "media",
-        "platform_configurations",
-        "account_configurations",
-        "external_id",
-      ].flatMap((key) => {
-        const value = record[key];
-
-        return value === undefined || value === null ? [] : [[key, value] as const];
-      });
-
-      const body = {
-        caption: string(record["caption"]),
-        social_accounts: [ref.accountId],
-        scheduled_at: string(scheduledAt),
-        isDraft: true,
-        ...Object.fromEntries(copied),
-      };
-
-      await confirmWrite(
-        request(path(ref.jobId), context, body, {}, "PUT"),
-        (result) => result["id"] === ref.jobId && result["status"] === "draft",
-      );
-
-      return { state: "cancelled", backendRecord: "retained" };
+      return scheduledAt;
     },
     async deleteBackendRecord(
       ref: BackendPostRef,
       context: AdapterOperationContext,
     ): Promise<void> {
       const record = await owned(ref, ref.recordId, context);
-      // Zernio deletes any record that never reached a platform; Post for Me records stay draft-only.
-      const deletable = provider === "zernio" ? ["draft", "failed", "cancelled"] : ["draft"];
 
-      if (!deletable.includes(String(record["status"])))
+      if (!fields.deletable.includes(String(record["status"])))
         reject(
-          provider === "zernio"
-            ? "Delete only a draft, failed or cancelled backend record. Cancel a future schedule explicitly; never infer native deletion."
-            : "Delete only a draft backend record. Cancel a future schedule explicitly; never infer native deletion.",
+          `Delete only a ${fields.deletableLabel} backend record. Cancel a future schedule explicitly; never infer native deletion.`,
         );
       await deleteRecord(ref.recordId, context);
     },
-    ...definedFields({
-      removeFromPlatform: provider === "zernio" ? removeFromPlatform : undefined,
-    }),
   };
+}
+
+/** The lifecycle operations of a backend that keeps one record per post. */
+interface RecordLifecycle {
+  removeFromPlatform?: (ref: PlatformPostRef, context: AdapterOperationContext) => Promise<void>;
+  cancelScheduled(
+    ref: ScheduledJobRef,
+    context: AdapterOperationContext,
+  ): Promise<ScheduleCancellation>;
+  deleteBackendRecord(ref: BackendPostRef, context: AdapterOperationContext): Promise<void>;
+}
+
+export function zernioLifecycle(request: Request, now: () => string): RecordLifecycle {
+  const records = recordLifecycle(
+    {
+      path: "/v1/posts",
+      id: "_id",
+      destinations: "platforms",
+      accountId: "accountId",
+      platform: (value) => value,
+      scheduledAt: "scheduledFor",
+      deleted: (response) => response["message"] === "Post deleted successfully",
+      // Zernio deletes any record that never reached a platform.
+      deletable: ["draft", "failed", "cancelled"],
+      deletableLabel: "draft, failed or cancelled",
+    },
+    request,
+    now,
+  );
+
+  return {
+    async cancelScheduled(
+      ref: ScheduledJobRef,
+      context: AdapterOperationContext,
+    ): Promise<ScheduleCancellation> {
+      records.requireFutureSchedule(await records.owned(ref, ref.jobId, context));
+      await records.deleteRecord(ref.jobId, context);
+
+      return { state: "cancelled", backendRecord: "deleted" };
+    },
+    deleteBackendRecord: records.deleteBackendRecord,
+    async removeFromPlatform(
+      ref: PlatformPostRef,
+      context: AdapterOperationContext,
+    ): Promise<void> {
+      if (!zernioRemovablePlatforms.includes(ref.platform))
+        reject("Zernio does not support native removal for this platform.");
+      const id = string(ref.native?.["backendRecordId"]);
+      const record = await records.owned(ref, id, context);
+      const entry = object(array(record["platforms"])[0]);
+
+      if (entry["status"] !== "published" || entry["platformPostId"] !== ref.postId)
+        reject("The backend record does not identify this published native post.");
+
+      await confirmWrite(
+        request(`${records.path(id)}/unpublish`, context, {
+          platform: zernioPlatform(ref.platform),
+        }),
+        (result) => result["success"] === true,
+      );
+    },
+  };
+}
+
+export function postForMeLifecycle(request: Request, now: () => string): RecordLifecycle {
+  const records = recordLifecycle(
+    {
+      path: "/v1/social-posts",
+      id: "id",
+      destinations: "social_accounts",
+      accountId: "id",
+      platform: postForMePlatform,
+      scheduledAt: "scheduled_at",
+      deleted: (response) => response["success"] === true,
+      // Post for Me records stay draft-only.
+      deletable: ["draft"],
+      deletableLabel: "draft",
+    },
+    request,
+    now,
+  );
+
+  return {
+    async cancelScheduled(
+      ref: ScheduledJobRef,
+      context: AdapterOperationContext,
+    ): Promise<ScheduleCancellation> {
+      const record = await records.owned(ref, ref.jobId, context);
+      const scheduledAt = records.requireFutureSchedule(record);
+
+      // A missing/null scheduled_at means publish immediately. Keep the timestamp.
+      const copied: Record<string, JsonValue> = {};
+
+      for (const key of [
+        "media",
+        "platform_configurations",
+        "account_configurations",
+        "external_id",
+      ]) {
+        const value = record[key];
+
+        if (value !== undefined && value !== null) copied[key] = value;
+      }
+
+      const body = {
+        caption: string(record["caption"]),
+        social_accounts: [ref.accountId],
+        scheduled_at: scheduledAt,
+        isDraft: true,
+        ...copied,
+      };
+
+      await confirmWrite(
+        request(records.path(ref.jobId), context, body, {}, "PUT"),
+        (result) => result["id"] === ref.jobId && result["status"] === "draft",
+      );
+
+      return { state: "cancelled", backendRecord: "retained" };
+    },
+    deleteBackendRecord: records.deleteBackendRecord,
+  };
+}
+
+/** The lifecycle operations for one of the backends that keep a record per post. */
+export function managedLifecycle(
+  provider: "zernio" | "post-for-me",
+  request: Request,
+  now: () => string,
+): RecordLifecycle {
+  return provider === "zernio" ? zernioLifecycle(request, now) : postForMeLifecycle(request, now);
 }

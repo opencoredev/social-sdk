@@ -1,5 +1,4 @@
 import { SocialError } from "../core/errors.js";
-import { definedFields } from "../core/fields.js";
 import type { AdapterOperationContext } from "../core/types.js";
 import type { HttpError, HttpErrorData } from "./http.js";
 import type { JsonValue } from "./json.js";
@@ -172,26 +171,22 @@ export function httpSocialError(
     backend: context.backendInstance,
     correlationId: context.correlationId,
     message: error.message,
-    ...definedFields({
-      upstreamStatus: error.status,
-      upstreamCode: providerCode,
-      details: existingPostId === undefined ? undefined : { existingPostId },
-    }),
+    upstreamStatus: error.status,
+    upstreamCode: providerCode,
+    details: existingPostId === undefined ? undefined : { existingPostId },
     retryDisposition:
-      providerCode === "idempotency_conflict" && existingPostId !== undefined
-        ? { kind: "reconcile-first" }
-        : providerCode === "idempotency_conflict" && error.retryAfterMs !== undefined
+      providerCode === "idempotency_conflict"
+        ? existingPostId === undefined && error.retryAfterMs !== undefined
           ? { kind: "after-delay", delayMs: error.retryAfterMs }
-          : providerCode === "idempotency_conflict"
+          : { kind: "reconcile-first" }
+        : providerCode !== undefined
+          ? { kind: "never" }
+          : ambiguous
             ? { kind: "reconcile-first" }
-            : providerCode !== undefined
-              ? { kind: "never" }
-              : ambiguous
-                ? { kind: "reconcile-first" }
-                : error.status === 401
-                  ? { kind: "after-reconnect" }
-                  : error.status === 429 && error.retryAfterMs !== undefined
-                    ? { kind: "after-delay", delayMs: error.retryAfterMs }
-                    : { kind: "never" },
+            : error.status === 401
+              ? { kind: "after-reconnect" }
+              : error.status === 429 && error.retryAfterMs !== undefined
+                ? { kind: "after-delay", delayMs: error.retryAfterMs }
+                : { kind: "never" },
   });
 }

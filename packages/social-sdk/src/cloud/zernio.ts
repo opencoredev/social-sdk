@@ -4,7 +4,7 @@ import {
   normalizeMessage,
   normalizeConversation,
 } from "../core/projections.js";
-import { managedLifecycle, zernioRemovablePlatforms } from "./lifecycle.js";
+import { zernioLifecycle, zernioRemovablePlatforms } from "./lifecycle.js";
 import { managedMedia } from "./media.js";
 
 export {
@@ -57,11 +57,13 @@ import {
   normalizePlatform,
   optionsObject,
   platform,
-  providerPlatforms,
   publicFields,
   subredditName,
   zernioPlatform as wirePlatform,
+  zernioPlatforms,
+  tiktokChoiceKeys,
   type ManagedOptions,
+  type ManagedPublishRules,
 } from "./common.js";
 import { zernioOutcome } from "./outcomes.js";
 import {
@@ -121,6 +123,7 @@ function inboxFields(value: JsonValue, fields: readonly string[]): JsonObject {
 /** Option keys Zernio maps beyond the shared managed set (docs.zernio.com/platforms, 2026-11-04). */
 const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
   x: [
+    "replySettings",
     "quotePostId",
     "poll",
     "paidPartnership",
@@ -141,8 +144,10 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "firstComment",
     "notifySubscribers",
   ],
-  pinterest: ["boardSectionId", "coverImageUrl", "coverImageKeyFrameTime"],
+  pinterest: ["title", "boardSectionId", "coverImageUrl", "coverImageKeyFrameTime"],
   reddit: [
+    "flairId",
+    "nsfw",
     "flairText",
     "spoiler",
     "sendReplies",
@@ -164,6 +169,7 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "webhookAvatarUrl",
   ],
   "google-business": [
+    "locationId",
     "topicType",
     "languageCode",
     "callToActionType",
@@ -175,7 +181,17 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
     "offerRedeemUrl",
     "offerTerms",
   ],
-  tiktok: ["musicSoundId", "coverTimestampMs", "coverImageUrl"],
+  tiktok: [
+    ...tiktokChoiceKeys,
+    "photoCoverIndex",
+    "title",
+    "description",
+    "mediaType",
+    "autoAddMusic",
+    "musicSoundId",
+    "coverTimestampMs",
+    "coverImageUrl",
+  ],
   instagram: [
     "placement",
     "collaborators",
@@ -214,7 +230,7 @@ const zernioOptionKeys: Partial<Record<Platform, readonly string[]>> = {
 
 /** Every Zernio platform also takes per-attachment `mediaOptions` and `recycling`. */
 const zernioKeysWithCommon: Partial<Record<Platform, readonly string[]>> = Object.fromEntries(
-  providerPlatforms.zernio.map((name) => [
+  zernioPlatforms.map((name) => [
     name,
     [...(zernioOptionKeys[name] ?? []), "mediaOptions", "recycling"],
   ]),
@@ -510,6 +526,17 @@ function zernioMediaFields(reader: OptionReader, target: PreparedPublishTarget):
   return fields;
 }
 
+/** The public HTTPS URL `value` names, normalized, or `undefined`. */
+function httpsHref(value: JsonValue | undefined): string | undefined {
+  if (!isString(value)) return undefined;
+
+  try {
+    return httpsUrl(value).href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** SRT or WebVTT tracks: 1 to 20, HTTPS URLs, each language once. */
 function subtitleTracks(value: JsonValue): JsonObject | undefined {
   if (!isJsonArray(value) || value.length < 1 || value.length > 20) return undefined;
@@ -518,24 +545,30 @@ function subtitleTracks(value: JsonValue): JsonObject | undefined {
   const languages = new Set<string>();
 
   for (const entry of value) {
-    const url = isJsonObject(entry) ? entry["url"] : undefined;
-    const language = isJsonObject(entry) ? entry["language"] : undefined;
+    const { url, language } = isJsonObject(entry) ? entry : {};
 
-    if (!isString(url) || !isString(language)) return undefined;
-
-    if (!/^[A-Za-z]{2}(-[A-Za-z0-9]{1,8})*$/.test(language) || languages.has(language))
+    if (
+      !isString(url) ||
+      !isString(language) ||
+      !/^[A-Za-z]{2}(-[A-Za-z0-9]{1,8})*$/.test(language) ||
+      languages.has(language)
+    )
       return undefined;
 
-    try {
-      tracks.push({ url: httpsUrl(url).href, language });
-    } catch {
-      return undefined;
-    }
+    const href = httpsHref(url);
 
+    if (href === undefined) return undefined;
+
+    tracks.push({ url: href, language });
     languages.add(language);
   }
 
   return { subtitles: tracks };
+}
+
+/** Whether `value` is an integer from `min` to `max`. */
+function integerIn(value: JsonValue | undefined, min: number, max = Infinity): value is number {
+  return isFiniteNumber(value) && Number.isInteger(value) && value >= min && value <= max;
 }
 
 /** Platforms Zernio's RecyclingConfig excludes from reposting. */
@@ -572,14 +605,11 @@ function recyclingData(reader: OptionReader, platform: Platform): JsonObject | u
 
   if (
     Object.keys(value).some((key) => !allowed.includes(key)) ||
-    !isFiniteNumber(gap) ||
-    !Number.isInteger(gap) ||
-    gap < 1 ||
+    !integerIn(gap, 1) ||
     (gapFreq !== undefined && gapFreq !== "week" && gapFreq !== "month") ||
     !isTime(startDate) ||
     !isTime(expireDate) ||
-    (expireCount !== undefined &&
-      (!isFiniteNumber(expireCount) || !Number.isInteger(expireCount) || expireCount < 1)) ||
+    (expireCount !== undefined && !integerIn(expireCount, 1)) ||
     (contentVariations !== undefined &&
       (!isJsonArray(contentVariations) ||
         contentVariations.length < 2 ||
@@ -690,9 +720,11 @@ function discordData(
   let threadFromMessage: JsonObject | undefined;
 
   if (thread !== undefined) {
-    const name = isJsonObject(thread) ? thread["name"] : undefined;
-    const archive = isJsonObject(thread) ? thread["autoArchiveDuration"] : undefined;
-    const slowMode = isJsonObject(thread) ? thread["rateLimitPerUser"] : undefined;
+    const {
+      name,
+      autoArchiveDuration: archive,
+      rateLimitPerUser: slowMode,
+    } = isJsonObject(thread) ? thread : {};
 
     if (
       !isJsonObject(thread) ||
@@ -703,11 +735,7 @@ function discordData(
       name.length < 1 ||
       name.length > 100 ||
       (archive !== undefined && ![60, 1440, 4320, 10080].includes(Number(archive))) ||
-      (slowMode !== undefined &&
-        (!isFiniteNumber(slowMode) ||
-          !Number.isInteger(slowMode) ||
-          slowMode < 0 ||
-          slowMode > 21600))
+      (slowMode !== undefined && !integerIn(slowMode, 0, 21600))
     )
       reader.fail(
         "discord.thread",
@@ -759,22 +787,12 @@ function discordEmbed(entry: JsonObject): JsonObject | undefined {
     Object.keys(entry).length === 0 ||
     (title !== undefined && (!isString(title) || title.length > 256)) ||
     (description !== undefined && (!isString(description) || description.length > 4096)) ||
-    (color !== undefined &&
-      (!isFiniteNumber(color) || !Number.isInteger(color) || color < 0 || color > 0xffffff)) ||
+    (color !== undefined && !integerIn(color, 0, 0xffffff)) ||
     !imageUrl(image) ||
-    !imageUrl(thumbnail)
+    !imageUrl(thumbnail) ||
+    (url !== undefined && httpsHref(url) === undefined)
   )
     return undefined;
-
-  if (url !== undefined) {
-    if (!isString(url)) return undefined;
-
-    try {
-      httpsUrl(url);
-    } catch {
-      return undefined;
-    }
-  }
 
   return entry;
 }
@@ -785,10 +803,12 @@ function discordPoll(reader: OptionReader): JsonObject | undefined {
 
   if (value === undefined) return undefined;
 
-  const question = isJsonObject(value) ? value["question"] : undefined;
-  const answers = isJsonObject(value) ? value["answers"] : undefined;
-  const hours = isJsonObject(value) ? value["durationHours"] : undefined;
-  const multiple = isJsonObject(value) ? value["allowMultiselect"] : undefined;
+  const {
+    question,
+    answers,
+    durationHours: hours,
+    allowMultiselect: multiple,
+  } = isJsonObject(value) ? value : {};
 
   const texts = isJsonArray(answers)
     ? answers.filter(
@@ -805,8 +825,7 @@ function discordPoll(reader: OptionReader): JsonObject | undefined {
     texts.length !== answers.length ||
     texts.length < 1 ||
     texts.length > 10 ||
-    (hours !== undefined &&
-      (!isFiniteNumber(hours) || !Number.isInteger(hours) || hours < 1 || hours > 768)) ||
+    (hours !== undefined && !integerIn(hours, 1, 768)) ||
     (multiple !== undefined && !isBoolean(multiple))
   ) {
     reader.fail(
@@ -932,9 +951,7 @@ function linkedInPoll(reader: OptionReader): JsonObject | undefined {
 
   if (value === undefined) return undefined;
 
-  const question = isJsonObject(value) ? value["question"] : undefined;
-  const options = isJsonObject(value) ? value["options"] : undefined;
-  const duration = isJsonObject(value) ? value["duration"] : undefined;
+  const { question, options, duration } = isJsonObject(value) ? value : {};
 
   const choices = isJsonArray(options)
     ? options.filter(
@@ -1121,8 +1138,7 @@ function instagramAudio(reader: OptionReader): JsonObject | undefined {
   if (value === undefined) return undefined;
 
   const isVolume = (volume: JsonValue | undefined) =>
-    volume === undefined ||
-    (isFiniteNumber(volume) && Number.isInteger(volume) && volume >= 0 && volume <= 100);
+    volume === undefined || integerIn(volume, 0, 100);
 
   const { audioId, audioVolume, videoVolume } = isJsonObject(value) ? value : {};
 
@@ -1194,11 +1210,11 @@ function facebookData(
       for (const value of [name, description])
         if (value !== undefined && (!isString(value) || value.length > 255)) return undefined;
 
-      try {
-        return { link: httpsUrl(link).href, ...definedFields({ name, description }) };
-      } catch {
-        return undefined;
-      }
+      const href = httpsHref(link);
+
+      return href === undefined
+        ? undefined
+        : { link: href, ...definedFields({ name, description }) };
     },
     "carouselCards lists 2 to 10 cards with a public HTTPS link and optional name and description up to 255 characters.",
   );
@@ -1358,6 +1374,21 @@ const declare = (
     notes,
   }));
 
+/** Normalized declarations with no surface, and notes only where `notes` returns some. */
+const declarePlain = (
+  platforms: readonly string[],
+  operations: readonly string[],
+  notes: (platform: string) => string | undefined,
+): (CapabilityDeclaration | { platform: string; operation: string; availability: "available" })[] =>
+  platforms.flatMap((platform) =>
+    operations.map((operation) => ({
+      platform,
+      operation,
+      availability: "available",
+      ...definedFields({ notes: notes(platform) }),
+    })),
+  );
+
 const nativeDeclarations: readonly CapabilityDeclaration[] = [
   ...declare(["x"], "search.posts", "Recent X posts from the last seven days through Zernio."),
   ...declare(
@@ -1394,6 +1425,13 @@ const unconfirmed = (operation: string): never => {
     retryDisposition: { kind: "reconcile-first" },
   });
 };
+
+/** The next page-number cursor from Zernio's `pages` or `totalPages`. */
+function nextPage(pagination: JsonObject, page: number): string | undefined {
+  const pages = optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
+
+  return pages !== undefined && page < pages ? String(page + 1) : undefined;
+}
 
 /** The HTTP client, account decoder and post builder that `zernio` and `zernioNative` share. */
 /**
@@ -1467,7 +1505,7 @@ function zernioWirePost(
   )
     native["replySettings"] = string(config["replySettings"]);
 
-  // prepareTarget admits only platform-post replies on X (managedReplySupported).
+  // prepareTarget admits only platform-post replies on X (zernioRules.replies).
   if (target.account.platform === "x" && target.replyTo?.kind === "platform-post")
     native["replyToTweetId"] = target.replyTo.postId;
 
@@ -1568,6 +1606,85 @@ function zernioWirePost(
   return { content: tiktokTitle ?? target.content.text ?? "", native };
 }
 
+/** Zernio's TikTok photo options: title, description, mediaType and autoAddMusic. */
+const zernioTiktokChecks: ManagedPublishRules["tiktokChecks"] = ({
+  target,
+  config,
+  media,
+  video,
+  fail,
+}) => {
+  if (video) {
+    if (config["title"] !== undefined)
+      fail("tiktok.title", "Video captions use content.text; title is a photo-only option.");
+
+    if (config["description"] !== undefined)
+      fail("tiktok.description", "Description is a photo-only option.");
+
+    if (config["mediaType"] !== undefined)
+      fail("tiktok.media_type", "mediaType is a photo-only option.");
+
+    if (config["autoAddMusic"] !== undefined)
+      fail("tiktok.auto_add_music", "autoAddMusic is a photo-only option.");
+  } else if (media.length === 0) {
+    if (config["title"] !== undefined)
+      fail("tiktok.title", "Photo titles require at least one image.");
+
+    if (config["description"] !== undefined)
+      fail("tiktok.description", "Photo descriptions require at least one image.");
+
+    if (config["mediaType"] !== undefined)
+      fail("tiktok.media_type", "mediaType requires at least one image.");
+
+    if (config["autoAddMusic"] !== undefined)
+      fail("tiktok.auto_add_music", "autoAddMusic requires at least one image.");
+  } else {
+    const photoTitle = config["title"] ?? target.content.text;
+
+    if (
+      photoTitle !== undefined &&
+      (!isString(photoTitle) || photoTitle.length === 0 || photoTitle.length > 90)
+    )
+      fail("tiktok.title", "Photo titles are limited to 90 characters.");
+
+    const photoDescription = config["description"] ?? target.content.text;
+
+    if (
+      photoDescription !== undefined &&
+      (!isString(photoDescription) || photoDescription.length > 4000)
+    )
+      fail("tiktok.description", "Photo descriptions are limited to 4000 characters.");
+
+    if (config["mediaType"] !== undefined && config["mediaType"] !== "photo")
+      fail("tiktok.media_type", 'mediaType must be "photo" when set.');
+
+    if (config["autoAddMusic"] !== undefined && !isBoolean(config["autoAddMusic"]))
+      fail("tiktok.auto_add_music", "autoAddMusic must be a boolean.");
+
+    if (
+      config["autoAddMusic"] === true &&
+      (config["brandedContent"] === true || config["ownBrand"] === true)
+    )
+      fail(
+        "tiktok.auto_add_music",
+        "Branded and brand-organic photo posts cannot request automatic music.",
+      );
+  }
+};
+
+/**
+ * Zernio publishes a reply to an existing post only on X, through
+ * `platformSpecificData.replyToTweetId` (docs.zernio.com/twitter-engagement/search-tweets,
+ * checked 2026-10-24).
+ */
+const zernioRules: ManagedPublishRules = {
+  platforms: zernioPlatforms,
+  optionKeys: zernioKeysWithCommon,
+  replyAudiences: ["subscribers", "verified"],
+  replies: (target) => target.account.platform === "x",
+  tiktokChecks: zernioTiktokChecks,
+};
+
 /** Zernio's preparation checks for one target, shared by `posts.publish` and native submissions. */
 function zernioTargetIssues(target: PreparedPublishTarget): PreparationIssue[] {
   const config = optionsObject(target);
@@ -1576,10 +1693,10 @@ function zernioTargetIssues(target: PreparedPublishTarget): PreparationIssue[] {
   const reshare = target.account.platform === "linkedin" && config["reshare"] !== undefined;
 
   const issues = [
-    ...managedPreparation(target, "zernio").filter(
+    ...managedPreparation(target, zernioRules).filter(
       (issue) => !reshare || issue.code !== "content.empty",
     ),
-    ...managedOptionIssues(target, "zernio", zernioKeysWithCommon),
+    ...managedOptionIssues(target, zernioRules),
     ...zernioTargetData(target).issues,
   ];
 
@@ -1666,11 +1783,10 @@ function createZernioClient(options: ManagedOptions) {
       });
 
     if (data.issues.length > 0)
-      throw new SocialError({
-        code: "invalid_input",
-        operation: "posts.publish",
-        message: "Publish options failed preparation; call prepare to list the issues.",
-      });
+      invalid(
+        "posts.publish",
+        "Publish options failed preparation; call prepare to list the issues.",
+      );
 
     const wire = zernioWirePost(target, data, media);
 
@@ -1793,9 +1909,7 @@ export function zernio(options: ManagedOptions) {
 
       const pagination = response["pagination"] ? object(response["pagination"]) : {};
 
-      const pages = optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
-
-      if (pages === undefined || page >= pages) return undefined;
+      if (nextPage(pagination, page) === undefined) return undefined;
     }
 
     return undefined;
@@ -1813,84 +1927,49 @@ export function zernio(options: ManagedOptions) {
     );
   };
 
+  const manifest = capabilityManifest(
+    "zernio",
+    zernioPlatforms,
+    "v1 / OpenAPI 1.25.1",
+    zernioOperations,
+    linkedinDocumentFormats,
+  );
+
   return defineAdapter({
     id: "zernio",
     capabilities: {
-      ...capabilityManifest(
-        "zernio",
-        "v1 / OpenAPI 1.25.1",
-        zernioOperations,
-        linkedinDocumentFormats,
-      ),
+      ...manifest,
       capabilities: [
-        ...capabilityManifest("zernio", "1.25.1", zernioOperations, linkedinDocumentFormats)
-          .capabilities,
-        {
-          platform: "*",
-          operation: "raw.request",
-          availability: "available" as const,
-          surface: "native" as const,
-          notes:
-            "zernioNative(options).request sends one request to zernio.com/api with the API key. It never retries, adds idempotency keys or reconciles writes.",
-        },
-        ...zernioRemovablePlatforms.map((platform) => {
-          const declaration = {
-            platform,
-            operation: "posts.removeFromPlatform",
-            availability: "available" as const,
-          };
-
-          if (platform === "facebook")
-            return {
-              ...declaration,
-              notes: "Zernio removes Facebook Page posts; personal profiles are not supported.",
-            };
-
-          return declaration;
-        }),
-        ...zernioEditablePlatforms.map((platform) => ({
-          platform,
-          operation: "posts.update",
-          availability: "available" as const,
-          surface: "native" as const,
-          notes:
-            "Native access: updatePost edits published text (X assigns a new post ID); reschedulePost changes a draft, scheduled, failed or cancelled post.",
-        })),
-        {
-          platform: "tiktok",
-          operation: "posts.publish.preflight",
-          availability: "available" as const,
-          surface: "native" as const,
-          notes: "Native access: creatorInfo returns the privacy levels and posting state.",
-        },
-        ...zernioCommentPlatforms.flatMap((platform) =>
-          ["comments.read", "comments.write"].map((operation) => {
-            const declaration = {
-              platform,
-              operation,
-              availability: "available" as const,
-            };
-
-            if (platform === "facebook")
-              return {
-                ...declaration,
-                notes:
-                  "Zernio's Facebook inbox is Page-scoped; personal profiles are not supported.",
-              };
-
-            return declaration;
-          }),
+        ...manifest.capabilities,
+        ...declare(
+          ["*"],
+          "raw.request",
+          "zernioNative(options).request sends one request to zernio.com/api with the API key. It never retries, adds idempotency keys or reconciles writes.",
         ),
-        ...zernioMessagePlatforms.flatMap((platform) =>
-          ["messages.read", "messages.write"].map((operation) => ({
-            platform,
-            operation,
-            availability: "available" as const,
-            notes:
-              platform === "facebook"
-                ? "Zernio's Facebook messaging is Page-scoped; recipient permissions and reply-window eligibility remain upstream constraints."
-                : "Recipient permissions and reply-window eligibility remain upstream constraints.",
-          })),
+        ...declarePlain(zernioRemovablePlatforms, ["posts.removeFromPlatform"], (platform) =>
+          platform === "facebook"
+            ? "Zernio removes Facebook Page posts; personal profiles are not supported."
+            : undefined,
+        ),
+        ...declare(
+          zernioEditablePlatforms,
+          "posts.update",
+          "Native access: updatePost edits published text (X assigns a new post ID); reschedulePost changes a draft, scheduled, failed or cancelled post.",
+        ),
+        ...declare(
+          ["tiktok"],
+          "posts.publish.preflight",
+          "Native access: creatorInfo returns the privacy levels and posting state.",
+        ),
+        ...declarePlain(zernioCommentPlatforms, ["comments.read", "comments.write"], (platform) =>
+          platform === "facebook"
+            ? "Zernio's Facebook inbox is Page-scoped; personal profiles are not supported."
+            : undefined,
+        ),
+        ...declarePlain(zernioMessagePlatforms, ["messages.read", "messages.write"], (platform) =>
+          platform === "facebook"
+            ? "Zernio's Facebook messaging is Page-scoped; recipient permissions and reply-window eligibility remain upstream constraints."
+            : "Recipient permissions and reply-window eligibility remain upstream constraints.",
         ),
         ...nativeDeclarations,
       ],
@@ -1908,11 +1987,7 @@ export function zernio(options: ManagedOptions) {
           limit < 1 ||
           limit > 100
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "accounts.read",
-            message: "Use a returned cursor and page size from 1 to 100.",
-          });
+          invalid("accounts.read", "Use a returned cursor and page size from 1 to 100.");
 
         const result = object(
           await request("/v1/accounts", context, undefined, {
@@ -1922,9 +1997,7 @@ export function zernio(options: ManagedOptions) {
         );
 
         const pagination = result["pagination"] ? object(result["pagination"]) : {};
-
-        const pages =
-          optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
+        const nextCursor = nextPage(pagination, page);
 
         return {
           items: array(result["accounts"]).flatMap((value) => {
@@ -1932,9 +2005,7 @@ export function zernio(options: ManagedOptions) {
 
             return parsed ? [parsed] : [];
           }),
-          ...definedFields({
-            nextCursor: pages !== undefined && page < pages ? String(page + 1) : undefined,
-          }),
+          ...definedFields({ nextCursor }),
         };
       },
       async get(ref: ConnectedAccountRef, context: AdapterOperationContext) {
@@ -1962,7 +2033,7 @@ export function zernio(options: ManagedOptions) {
       },
     },
     posts: {
-      ...managedLifecycle("zernio", request, now),
+      ...zernioLifecycle(request, now),
       async list(
         account: ConnectedAccountRef,
         input: { readonly cursor?: string; readonly limit?: number },
@@ -1979,11 +2050,10 @@ export function zernio(options: ManagedOptions) {
           limit < 1 ||
           limit > 500
         )
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "posts.read",
-            message: "Zernio post page requires a returned page cursor and a size from 1 to 500.",
-          });
+          invalid(
+            "posts.read",
+            "Zernio post page requires a returned page cursor and a size from 1 to 500.",
+          );
 
         const result = object(
           await request("/v1/posts", context, undefined, {
@@ -2046,16 +2116,7 @@ export function zernio(options: ManagedOptions) {
 
         const pagination = result["pagination"] === undefined ? {} : object(result["pagination"]);
 
-        const totalPages =
-          optionalNumber(pagination["pages"]) ?? optionalNumber(pagination["totalPages"]);
-
-        return {
-          items: rows,
-          ...definedFields({
-            nextCursor:
-              totalPages !== undefined && page < totalPages ? String(page + 1) : undefined,
-          }),
-        };
+        return { items: rows, ...definedFields({ nextCursor: nextPage(pagination, page) }) };
       },
       prepareTarget(target: PreparedPublishTarget) {
         return zernioTargetIssues(target);
@@ -2184,11 +2245,7 @@ export function zernio(options: ManagedOptions) {
         const limit = input.limit ?? 25;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "comments.read",
-            message: "Zernio comment page size must be between 1 and 100.",
-          });
+          invalid("comments.read", "Zernio comment page size must be between 1 and 100.");
 
         const result = object(
           await request(
@@ -2331,11 +2388,7 @@ export function zernio(options: ManagedOptions) {
         const limit = input.limit ?? 50;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "Zernio conversation page size must be between 1 and 100.",
-          });
+          invalid("messages.read", "Zernio conversation page size must be between 1 and 100.");
 
         const result = object(
           await request("/v1/inbox/conversations", context, undefined, {
@@ -2377,11 +2430,7 @@ export function zernio(options: ManagedOptions) {
         const limit = input.limit ?? 100;
 
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-          throw new SocialError({
-            code: "invalid_input",
-            operation: "messages.read",
-            message: "Zernio message page size must be between 1 and 100.",
-          });
+          invalid("messages.read", "Zernio message page size must be between 1 and 100.");
 
         const result = object(
           await request(

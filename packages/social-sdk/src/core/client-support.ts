@@ -1,6 +1,7 @@
 // Helpers shared by createSocial and its opt-in extensions. Not exported from the package.
 import type { InboxSource, PublishCallOptions, PublishRetryPolicy } from "./client.js";
 import { SocialError } from "./errors.js";
+import { definedFields } from "./fields.js";
 import type {
   AdapterOperationContext,
   PublishRequest,
@@ -38,11 +39,7 @@ export function preparationIssue(
   message: string,
   targetIndex?: number,
 ): PreparationIssue {
-  const issue: PreparationIssue = { code, message, severity: "error" };
-
-  if (targetIndex !== undefined) Object.assign(issue, { targetIndex });
-
-  return issue;
+  return { code, message, severity: "error", ...definedFields({ targetIndex }) };
 }
 
 export const terminalStates: ReadonlySet<DeliveryOutcome["state"]> = new Set([

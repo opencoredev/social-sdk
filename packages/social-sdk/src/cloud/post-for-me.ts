@@ -1,7 +1,7 @@
 import { normalizeMetrics } from "../core/projections.js";
 import { managedRawRequest, rawRequestCapability } from "../core/raw-request.js";
-import { managedLifecycle } from "./lifecycle.js";
-import { managedMedia } from "./media.js";
+import { postForMeLifecycle } from "./lifecycle.js";
+import { postForMeMedia } from "./media.js";
 
 export {
   MemoryManagedMediaStore,
@@ -51,14 +51,19 @@ import {
   optionsObject,
   platform,
   postForMePlatform,
-  providerPlatforms,
+  corePlatforms,
   publicFields,
   samePlatform,
+  tiktokChoiceKeys,
   type ManagedOptions,
+  type ManagedPublishRules,
 } from "./common.js";
 import { httpsUrl } from "../transport/upload.js";
 import { postForMeOutcome } from "./outcomes.js";
 import { assignDefined, objectList, optionReader, xPoll } from "./option-checks.js";
+
+/** Platforms Post for Me documents for publishing. */
+const postForMePlatforms: ManagedPublishRules["platforms"] = [...corePlatforms, "pinterest"];
 
 /** PlatformPostDto.media is an array of URLs. Return only public, unsigned HTTPS URLs. */
 /** A Post for Me configuration object without its `caption` override. */
@@ -189,13 +194,13 @@ export type PostForMeWebhookEvent =
 
 /** Option keys Post for Me maps beyond the shared managed set (api.postforme.dev/docs, 2026-11-04). */
 const postForMeOptionKeys: Partial<Record<Platform, readonly string[]>> = {
-  x: ["quotePostId", "poll", "communityId"],
+  x: ["replySettings", "quotePostId", "poll", "communityId"],
   instagram: ["placement", "collaborators", "locationId", "trialReel", "audioName", "aiGenerated"],
   facebook: ["reel", "story", "collaborators", "locationId", "captionEachImage"],
   youtube: ["categoryId", "tags", "containsSyntheticMedia", "paidProductPlacement"],
-  tiktok: ["title", "autoAddMusic"],
+  tiktok: [...tiktokChoiceKeys, "title", "autoAddMusic"],
   linkedin: ["documentTitle", "reshare"],
-  pinterest: ["boardIds"],
+  pinterest: ["title", "boardIds"],
   threads: ["placement"],
 };
 
@@ -384,11 +389,15 @@ function postForMeMediaOptions(target: PreparedPublishTarget): PostForMeMediaOpt
 
 /** Every platform also takes the per-attachment `mediaOptions`. */
 const optionKeysWithMedia: Partial<Record<Platform, readonly string[]>> = Object.fromEntries(
-  providerPlatforms["post-for-me"].map((name) => [
-    name,
-    [...(postForMeOptionKeys[name] ?? []), "mediaOptions"],
-  ]),
+  postForMePlatforms.map((name) => [name, [...(postForMeOptionKeys[name] ?? []), "mediaOptions"]]),
 );
+
+const postForMeRules: ManagedPublishRules = {
+  platforms: postForMePlatforms,
+  optionKeys: optionKeysWithMedia,
+  // Post for Me documents these two X reply audiences as well.
+  replyAudiences: ["subscribers", "verified"],
+};
 
 /** Decode the Post for Me options of one target into its platform configuration. */
 interface PostForMeTargetConfig {
@@ -654,7 +663,7 @@ const unconfirmed = (operation: string): never => {
 export function postForMe(options: ManagedOptions) {
   const request = managedHttp("https://api.postforme.dev", options);
 
-  const mediaPipeline = managedMedia("post-for-me", options, (body, context) =>
+  const mediaPipeline = postForMeMedia(options, (body, context) =>
     request("/v1/media/create-upload-url", context, body),
   );
 
@@ -751,6 +760,7 @@ export function postForMe(options: ManagedOptions) {
 
   const manifest = capabilityManifest(
     "post-for-me",
+    postForMePlatforms,
     "v1 / OpenAPI 1.0",
     [
       "accounts.read",
@@ -780,7 +790,7 @@ export function postForMe(options: ManagedOptions) {
       capabilities: [
         ...manifest.capabilities,
         rawRequestCapability("*", "api.postforme.dev"),
-        ...providerPlatforms["post-for-me"].map((platform) => ({
+        ...postForMePlatforms.map((platform) => ({
           platform,
           operation: "posts.update",
           availability: "available" as const,
@@ -847,7 +857,7 @@ export function postForMe(options: ManagedOptions) {
       },
     },
     posts: {
-      ...managedLifecycle("post-for-me", request, now),
+      ...postForMeLifecycle(request, now),
       async list(
         account: ConnectedAccountRef,
         input: { readonly cursor?: string; readonly limit?: number },
@@ -910,8 +920,8 @@ export function postForMe(options: ManagedOptions) {
       },
       prepareTarget(target: Parameters<typeof managedPreparation>[0]) {
         const issues = [
-          ...managedPreparation(target, "post-for-me"),
-          ...managedOptionIssues(target, "post-for-me", optionKeysWithMedia),
+          ...managedPreparation(target, postForMeRules),
+          ...managedOptionIssues(target, postForMeRules),
           ...postForMeConfig(target).issues,
           ...postForMeMediaOptions(target).issues,
         ];

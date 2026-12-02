@@ -23,6 +23,7 @@ import type {
   PreparedPublishTarget,
   ScheduleCancellation,
   ScheduledJobRef,
+  KnownPlatform,
 } from "../core/types.js";
 import { requestBudget } from "../transport/budget.js";
 import { createHttp, HttpError, type HttpOptions } from "../transport/http.js";
@@ -50,10 +51,21 @@ import {
   managedPreparation,
   mappedPlatform,
   optionsObject,
+  corePlatforms,
   publishFormats,
+  requirePinterestBoard,
   type ManagedOptions,
+  type ManagedPublishRules,
   type PublishFormats,
 } from "./common.js";
+
+/** Platforms Buffer documents for publishing. */
+const bufferPlatforms: readonly KnownPlatform[] = [
+  ...corePlatforms,
+  "pinterest",
+  "mastodon",
+  "google-business",
+];
 
 /** Buffer publishes document assets to LinkedIn only. */
 const bufferFormats: PublishFormats = (platform) =>
@@ -1671,6 +1683,14 @@ function graphqlFailure(
   });
 }
 
+/** Buffer needs the Pinterest board and takes no TikTok consent, privacy or interaction choices. */
+const bufferRules: ManagedPublishRules = {
+  platforms: bufferPlatforms,
+  optionKeys: { pinterest: ["title"], youtube: ["categoryId"] },
+  withoutTiktokChoices: true,
+  requiredText: { "pinterest.board": requirePinterestBoard },
+};
+
 /**
  * Buffer managed backend. Buffer is a GraphQL scheduling service: you authenticate with
  * a personal API key or an OAuth access token, list connected channels, and create posts
@@ -2205,6 +2225,7 @@ export function buffer(options: BufferOptions) {
 
   const manifest = capabilityManifest(
     "buffer",
+    bufferPlatforms,
     "GraphQL api.buffer.com, docs read 2026-10-09",
     [
       "accounts.read",
@@ -2303,7 +2324,7 @@ export function buffer(options: BufferOptions) {
         const repost = target.account.platform === "x" && config["retweet"] !== undefined;
 
         const issues: PreparationIssue[] = [
-          ...managedPreparation(shared, "buffer").filter(
+          ...managedPreparation(shared, bufferRules).filter(
             (issue) =>
               // A link card is the post's content; Buffer's CreatePostInput.text is optional.
               (link === undefined ||
@@ -2312,7 +2333,7 @@ export function buffer(options: BufferOptions) {
               // Substack is declared by this adapter, not the shared platform list.
               (target.account.platform !== substack || issue.code !== "platform.unsupported"),
           ),
-          ...managedOptionIssues(shared, "buffer"),
+          ...managedOptionIssues(shared, bufferRules),
           ...bufferPlan(target, config).issues,
         ];
 

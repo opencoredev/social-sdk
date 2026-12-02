@@ -35,6 +35,11 @@ export function isJsonValue(value: unknown, ancestors = new Set<object>()): valu
   return valid;
 }
 
+/** Strict UTF-8 decoding: malformed bytes throw a TypeError instead of becoming U+FFFD. */
+export function decodeUtf8(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
 export function parseJson(text: string): JsonValue {
   // Match quoted strings first so digits within strings are never rewritten.
   const lossless = text.replace(

@@ -1,4 +1,4 @@
-import { remainingBudget, requestBudget } from "../transport/budget.js";
+import { requestBudget } from "../transport/budget.js";
 import type { ManagedMediaStore } from "./media.js";
 import { SocialError } from "../core/errors.js";
 import type {
@@ -11,7 +11,6 @@ import type {
   JsonObject,
   JsonValue,
   KnownPlatform,
-  MediaAttachment,
   Platform,
   PreparationIssue,
   PreparedPublishTarget,
@@ -19,7 +18,7 @@ import type {
 import { createHttp, HttpError, type HttpExchange, type HttpOptions } from "../transport/http.js";
 import { httpSocialError, providerErrorDecoder } from "../transport/provider-errors.js";
 import { isJsonValue } from "../transport/json.js";
-import { httpsUrl, upload } from "../transport/upload.js";
+import { httpsUrl } from "../transport/upload.js";
 import { definedFields } from "../core/fields.js";
 import {
   isBoolean,
@@ -27,7 +26,6 @@ import {
   isJsonObject,
   isString,
   object,
-  string,
   type JsonField,
 } from "../transport/validation.js";
 
@@ -51,7 +49,7 @@ export interface ManagedOptions extends HttpOptions {
 
 export type ManagedProvider = "zernio" | "post-for-me" | "postfast" | "postiz" | "buffer";
 
-const corePlatforms = [
+export const corePlatforms = [
   "x",
   "threads",
   "bluesky",
@@ -87,37 +85,21 @@ export const documentMimeTypes: readonly string[] = [
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 ];
 
-/**
- * Platforms each backend documents for publishing. Accounts on other known platforms are still
- * listed, but `prepareTarget` rejects them.
- */
-export const providerPlatforms: Readonly<Record<ManagedProvider, readonly KnownPlatform[]>> = {
-  zernio: [
-    ...corePlatforms,
-    "pinterest",
-    "reddit",
-    "telegram",
-    "discord",
-    "google-business",
-    "snapchat",
-  ],
-  "post-for-me": [...corePlatforms, "pinterest"],
-  postfast: [...corePlatforms, "pinterest", "telegram", "google-business"],
-  postiz: [
-    ...corePlatforms,
-    "pinterest",
-    "reddit",
-    "mastodon",
-    "telegram",
-    "discord",
-    "google-business",
-    "twitch",
-  ],
-  buffer: [...corePlatforms, "pinterest", "mastodon", "google-business"],
-};
+/** Platforms Zernio documents for publishing. */
+export const zernioPlatforms: readonly KnownPlatform[] = [
+  ...corePlatforms,
+  "pinterest",
+  "reddit",
+  "telegram",
+  "discord",
+  "google-business",
+  "snapchat",
+];
 
 export function isKnownPlatform(value: string): value is KnownPlatform {
-  return knownPlatformList.some((item) => item === value);
+  const known: readonly string[] = knownPlatformList;
+
+  return known.includes(value);
 }
 
 const platformAliases = new Map<string, KnownPlatform>([
@@ -340,19 +322,16 @@ export function managedConstraints(
   operation: string,
   mediaSources?: readonly CapabilityMediaSource[],
 ): CapabilityConstraints {
-  const eligibility =
-    operation === "accounts.read" || operation === "webhooks.verify"
-      ? undefined
-      : managedEligibility;
-
-  if (mediaSources !== undefined && eligibility !== undefined)
-    return { approval: managedApproval, eligibility, mediaSources };
-
-  if (mediaSources !== undefined) return { approval: managedApproval, mediaSources };
-
-  if (eligibility !== undefined) return { approval: managedApproval, eligibility };
-
-  return { approval: managedApproval };
+  return {
+    approval: managedApproval,
+    ...definedFields({
+      eligibility:
+        operation === "accounts.read" || operation === "webhooks.verify"
+          ? undefined
+          : managedEligibility,
+      mediaSources,
+    }),
+  };
 }
 
 export type CapabilityConstraintsFor = (
@@ -362,6 +341,7 @@ export type CapabilityConstraintsFor = (
 
 export function capabilityManifest(
   backend: ManagedProvider,
+  platforms: readonly KnownPlatform[],
   apiRevision: string,
   operations: readonly string[],
   formats: PublishFormats = publishFormats,
@@ -382,7 +362,7 @@ export function capabilityManifest(
         surface: "normalized",
         constraints: { approval: managedApproval },
       },
-      ...providerPlatforms[backend].flatMap((platform) =>
+      ...platforms.flatMap((platform) =>
         operations.map((operation) => ({
           platform,
           operation,
@@ -417,60 +397,76 @@ export function optionsObject(target: PreparedPublishTarget): JsonObject {
 }
 
 /**
- * Platforms where a provider documents publishing a reply to an existing native post.
- * Zernio: `platformSpecificData.replyToTweetId` (docs.zernio.com/twitter-engagement/search-tweets,
- * checked 2026-10-24).
+ * What one managed adapter publishes and maps beyond the shared publish checks. Each adapter
+ * declares its own, so an adapter's bundle carries no other provider's rules.
  */
-export function managedReplySupported(
-  provider: ManagedProvider,
-  target: Pick<PreparedPublishTarget, "account">,
-): boolean {
-  return provider === "zernio" && target.account.platform === "x";
+export interface ManagedPublishRules {
+  /**
+   * Platforms the backend documents for publishing. Accounts on other known platforms are still
+   * listed, but `prepareTarget` rejects them.
+   */
+  readonly platforms: readonly KnownPlatform[];
+  /** Option keys the adapter maps beyond the shared ones, by platform. */
+  readonly optionKeys?: Partial<Record<Platform, readonly string[]>>;
+  /** X reply audiences the backend documents beyond everyone, following and mentionedUsers. */
+  readonly replyAudiences?: readonly string[];
+  /** True where the backend documents publishing a reply to an existing native post. */
+  readonly replies?: (target: Pick<PreparedPublishTarget, "account">) => boolean;
+  /** The backend takes no TikTok consent, privacy, interaction or disclosure choices. */
+  readonly withoutTiktokChoices?: boolean;
+  /**
+   * Further TikTok option checks, run after the shared ones on the same options and media.
+   * `video` is true for a post with exactly one attachment, a video.
+   */
+  readonly tiktokChecks?: (check: {
+    readonly target: PreparedPublishTarget;
+    readonly config: JsonObject;
+    readonly media: NonNullable<PreparedPublishTarget["content"]["media"]>;
+    readonly video: boolean;
+    readonly fail: (code: string, message: string) => void;
+  }) => void;
+  /**
+   * Stricter rules for options the shared checks treat as optional text, by issue code: the
+   * failure message for the option's non-empty text value, or `undefined` when it passes. A
+   * `pinterest.board` rule replaces the optional check; the others run before it.
+   */
+  readonly requiredText?: Readonly<
+    Record<string, (value: string | undefined) => string | undefined>
+  >;
 }
+
+/** TikTok consent, privacy, interaction, disclosure and draft choices, for backends that take them. */
+export const tiktokChoiceKeys: readonly string[] = [
+  "privacy",
+  "consentGiven",
+  "disableComments",
+  "disableDuet",
+  "disableStitch",
+  "brandedContent",
+  "ownBrand",
+  "draft",
+];
+
+/** Rejects a missing Pinterest board, for backends that need one to publish. */
+export const requirePinterestBoard = (board: string | undefined): string | undefined =>
+  board === undefined ? "Select the Pinterest board by its ID before publishing." : undefined;
+
+const sharedOptionKeys: Partial<Record<Platform, readonly string[]>> = {
+  pinterest: ["boardId", "link"],
+  reddit: ["subreddit", "title"],
+  discord: ["channelId"],
+  snapchat: ["contentType"],
+  youtube: ["title", "visibility", "madeForKids"],
+  instagram: ["shareToFeed"],
+  tiktok: ["aiGenerated"],
+};
 
 /** Every accepted normalized option has an intentional provider mapping. */
 export function managedOptionIssues(
   target: PreparedPublishTarget,
-  provider: ManagedProvider,
-  /** Further option keys a provider maps and validates itself. */
-  extraKeys: Partial<Record<Platform, readonly string[]>> = {},
+  rules: ManagedPublishRules,
 ): PreparationIssue[] {
   const config = optionsObject(target);
-
-  const keys: Partial<Record<Platform, readonly string[]>> = {
-    pinterest: provider === "postfast" ? ["boardId", "link"] : ["boardId", "title", "link"],
-    reddit:
-      provider === "zernio" ? ["subreddit", "title", "flairId", "nsfw"] : ["subreddit", "title"],
-    discord: ["channelId"],
-    snapchat: ["contentType"],
-    "google-business": provider === "zernio" || provider === "postfast" ? ["locationId"] : [],
-    youtube: [
-      "title",
-      "visibility",
-      "madeForKids",
-      ...(provider === "buffer" ? ["categoryId"] : []),
-      ...(provider === "postfast" ? ["isShort"] : []),
-    ],
-    instagram: ["shareToFeed"],
-    x: provider === "buffer" ? [] : ["replySettings"],
-    tiktok:
-      provider === "buffer"
-        ? ["aiGenerated"]
-        : [
-            "privacy",
-            "consentGiven",
-            "disableComments",
-            "disableDuet",
-            "disableStitch",
-            "brandedContent",
-            "ownBrand",
-            "aiGenerated",
-            "draft",
-            ...(provider === "zernio"
-              ? ["photoCoverIndex", "title", "description", "mediaType", "autoAddMusic"]
-              : []),
-          ],
-  };
 
   const issues: PreparationIssue[] = [];
 
@@ -478,8 +474,8 @@ export function managedOptionIssues(
     issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
 
   const allowed = [
-    ...(keys[target.account.platform] ?? []),
-    ...(extraKeys[target.account.platform] ?? []),
+    ...(sharedOptionKeys[target.account.platform] ?? []),
+    ...(rules.optionKeys?.[target.account.platform] ?? []),
   ];
 
   if (Object.keys(config).some((key) => !allowed.includes(key)))
@@ -511,13 +507,9 @@ export function managedOptionIssues(
 
   if (
     config["replySettings"] !== undefined &&
-    ![
-      "everyone",
-      "following",
-      "mentionedUsers",
-      // Zernio and Post for Me document these two X reply audiences as well.
-      ...(provider === "zernio" || provider === "post-for-me" ? ["subscribers", "verified"] : []),
-    ].includes(String(config["replySettings"]))
+    !["everyone", "following", "mentionedUsers", ...(rules.replyAudiences ?? [])].includes(
+      String(config["replySettings"]),
+    )
   )
     fail("x.reply_settings", "Select a supported reply setting explicitly.");
 
@@ -528,7 +520,10 @@ export function managedOptionIssues(
   };
 
   const optionalText = (key: string, code: string) => {
-    if (config[key] !== undefined && text(key) === undefined)
+    const required = rules.requiredText?.[code]?.(text(key));
+
+    if (required !== undefined) fail(code, required);
+    else if (config[key] !== undefined && text(key) === undefined)
       fail(code, `${key} must be a non-empty string when set.`);
   };
 
@@ -546,13 +541,14 @@ export function managedOptionIssues(
 
   if (target.account.platform === "pinterest") {
     const board = text("boardId");
+    const boardRule = rules.requiredText?.["pinterest.board"];
 
-    if (provider === "postfast" || provider === "postiz" || provider === "buffer") {
-      if (board === undefined)
-        fail("pinterest.board", "Select the Pinterest board by its ID before publishing.");
-      else if (provider === "postiz" && !/^\d+$/.test(board))
-        fail("pinterest.board", "Postiz needs the numeric Pinterest board ID, not the board name.");
-    } else optionalText("boardId", "pinterest.board");
+    if (boardRule === undefined) optionalText("boardId", "pinterest.board");
+    else {
+      const boardIssue = boardRule(board);
+
+      if (boardIssue !== undefined) fail("pinterest.board", boardIssue);
+    }
 
     optionalText("title", "pinterest.title");
 
@@ -565,9 +561,7 @@ export function managedOptionIssues(
     if (text("subreddit") === undefined)
       fail("reddit.subreddit", "Select the subreddit to post to.");
 
-    if (provider === "postiz" && (text("title")?.length ?? 0) < 2)
-      fail("reddit.title", "Postiz requires a Reddit post title of at least two characters.");
-    else optionalText("title", "reddit.title");
+    optionalText("title", "reddit.title");
 
     if ((text("title")?.length ?? 0) > 300)
       fail("reddit.title", "Reddit titles are limited to 300 characters.");
@@ -577,11 +571,8 @@ export function managedOptionIssues(
   if (target.account.platform === "discord" && text("channelId") === undefined)
     fail("discord.channel", "Select the Discord channel ID to post to.");
 
-  if (target.account.platform === "google-business") {
-    if (provider === "postfast" && text("locationId") === undefined)
-      fail("google_business.location", "PostFast needs the Google Business Profile location ID.");
-    else optionalText("locationId", "google_business.location");
-  }
+  if (target.account.platform === "google-business")
+    optionalText("locationId", "google_business.location");
 
   if (
     target.account.platform === "snapchat" &&
@@ -591,7 +582,7 @@ export function managedOptionIssues(
     fail("snapchat.content_type", "Select story, saved_story, or spotlight.");
 
   if (target.account.platform === "tiktok") {
-    if (provider !== "buffer") {
+    if (!rules.withoutTiktokChoices) {
       for (const key of [
         "disableComments",
         "disableDuet",
@@ -632,62 +623,7 @@ export function managedOptionIssues(
     )
       fail("tiktok.cover", "Choose an existing photo index for the cover.");
 
-    if (provider === "zernio" && video) {
-      if (config["title"] !== undefined)
-        fail("tiktok.title", "Video captions use content.text; title is a photo-only option.");
-
-      if (config["description"] !== undefined)
-        fail("tiktok.description", "Description is a photo-only option.");
-
-      if (config["mediaType"] !== undefined)
-        fail("tiktok.media_type", "mediaType is a photo-only option.");
-
-      if (config["autoAddMusic"] !== undefined)
-        fail("tiktok.auto_add_music", "autoAddMusic is a photo-only option.");
-    } else if (provider === "zernio" && media.length === 0) {
-      if (config["title"] !== undefined)
-        fail("tiktok.title", "Photo titles require at least one image.");
-
-      if (config["description"] !== undefined)
-        fail("tiktok.description", "Photo descriptions require at least one image.");
-
-      if (config["mediaType"] !== undefined)
-        fail("tiktok.media_type", "mediaType requires at least one image.");
-
-      if (config["autoAddMusic"] !== undefined)
-        fail("tiktok.auto_add_music", "autoAddMusic requires at least one image.");
-    } else if (provider === "zernio") {
-      const photoTitle = config["title"] ?? target.content.text;
-
-      if (
-        photoTitle !== undefined &&
-        (!isString(photoTitle) || String(photoTitle).length === 0 || String(photoTitle).length > 90)
-      )
-        fail("tiktok.title", "Photo titles are limited to 90 characters.");
-
-      const photoDescription = config["description"] ?? target.content.text;
-
-      if (
-        photoDescription !== undefined &&
-        (!isString(photoDescription) || String(photoDescription).length > 4000)
-      )
-        fail("tiktok.description", "Photo descriptions are limited to 4000 characters.");
-
-      if (config["mediaType"] !== undefined && config["mediaType"] !== "photo")
-        fail("tiktok.media_type", 'mediaType must be "photo" when set.');
-
-      if (config["autoAddMusic"] !== undefined && !isBoolean(config["autoAddMusic"]))
-        fail("tiktok.auto_add_music", "autoAddMusic must be a boolean.");
-
-      if (
-        config["autoAddMusic"] === true &&
-        (config["brandedContent"] === true || config["ownBrand"] === true)
-      )
-        fail(
-          "tiktok.auto_add_music",
-          "Branded and brand-organic photo posts cannot request automatic music.",
-        );
-    }
+    rules.tiktokChecks?.({ target, config, media, video, fail });
   }
 
   return issues;
@@ -695,14 +631,14 @@ export function managedOptionIssues(
 
 export function managedPreparation(
   target: PreparedPublishTarget,
-  provider: ManagedProvider,
+  rules: ManagedPublishRules,
 ): PreparationIssue[] {
   const issues: PreparationIssue[] = [];
 
   const fail = (code: string, message: string) =>
     issues.push({ code, message, severity: "error", targetIndex: target.targetIndex });
 
-  if (!providerPlatforms[provider].some((value) => value === target.account.platform))
+  if (!rules.platforms.some((value) => value === target.account.platform))
     fail("platform.unsupported", "This platform is outside the selected adapter coverage.");
 
   if (target.replyTo?.kind === "comment")
@@ -710,7 +646,7 @@ export function managedPreparation(
       "reply.use_comments",
       "Use the supported comment reply operation rather than publishing a comment reply through managed post creation.",
     );
-  else if (target.replyTo && !managedReplySupported(provider, target))
+  else if (target.replyTo && !rules.replies?.(target))
     fail(
       "reply.use_comments",
       "This managed provider documents no reply-to-post mapping for this destination and content. Use the comment reply operation or a backend that supports reply chains here.",
@@ -781,7 +717,7 @@ export function managedPreparation(
   )
     fail("media.required", "This destination requires image or video media.");
 
-  if (target.account.platform === "tiktok" && provider !== "buffer") {
+  if (target.account.platform === "tiktok" && !rules.withoutTiktokChoices) {
     const options = optionsObject(target);
 
     if (options["consentGiven"] !== true)
@@ -798,59 +734,11 @@ export function managedPreparation(
   return issues;
 }
 
-export async function uploadManagedMedia(
-  item: MediaAttachment,
-  presign: (body: JsonObject) => Promise<JsonValue>,
-  config: {
-    options: ManagedOptions;
-    provider: "zernio" | "post-for-me";
-    context: AdapterOperationContext;
-  },
-): Promise<string> {
-  if (item.source.kind === "https-url") return httpsUrl(item.source.url).href;
+type AccountScope = Pick<ConnectedAccountRef, "backend" | "platform" | "accountId">;
 
-  if (item.source.kind === "media-ref")
-    throw new SocialError({
-      code: "media_error",
-      operation: "media.upload",
-      message: "Unvalidated media references cannot cross account/backend boundaries.",
-    });
-  const mimeType = string(item.mimeType);
-  const filename = string(item.filename);
-  const source = item.source;
-  const size = item.byteSize ?? (source.kind === "blob" ? source.blob.size : undefined);
-
-  const data = object(
-    await presign(
-      config.provider === "zernio"
-        ? { filename, contentType: mimeType, ...definedFields({ size }) }
-        : {},
-    ),
-  );
-
-  const uploadUrl = string(data[config.provider === "zernio" ? "uploadUrl" : "upload_url"]);
-  const publicUrl = string(data[config.provider === "zernio" ? "publicUrl" : "media_url"]);
-
-  const allowHost =
-    config.options.uploadHostAllowed ??
-    (config.provider === "zernio"
-      ? (host: string) => host.endsWith(".r2.cloudflarestorage.com")
-      : (host: string) => host.endsWith(".supabase.co"));
-
-  await upload({
-    url: uploadUrl,
-    source: {
-      mimeType,
-      ...definedFields({ size, body: source.kind === "blob" ? source.blob : undefined }),
-      open: source.kind === "blob" ? () => source.blob.stream() : source.open,
-    },
-    allowHost,
-    maxBytes: 5 * 1024 * 1024 * 1024,
-    timeoutMs: remainingBudget(config.context),
-    ...definedFields({ fetch: config.options.fetch, signal: config.context.signal }),
-  });
-
-  return httpsUrl(publicUrl).href;
+/** True when both references name the same backend, account and platform. */
+export function sameAccount(a: AccountScope, b: AccountScope): boolean {
+  return a.backend === b.backend && a.accountId === b.accountId && a.platform === b.platform;
 }
 
 export function accountMatches(

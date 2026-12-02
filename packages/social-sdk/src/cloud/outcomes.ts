@@ -45,10 +45,9 @@ function statusToken(value: JsonField): string {
 
 /** A published post's public link: an absolute HTTPS URL without credentials, else dropped. */
 export function publicPostUrl(value: JsonField): string | undefined {
-  if (!isString(value) || !URL.canParse(value)) return undefined;
-  const url = new URL(value);
+  const url = isString(value) ? URL.parse(value) : null;
 
-  return url.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
 }
 
 /**
@@ -95,17 +94,15 @@ export function zernioOutcome(value: JsonValue, context: OutcomeContext): Delive
   });
 
   const base = { ...context, delivery: delivery(context, postId) };
+  const [entry] = matches;
 
-  if (matches.length !== 1)
+  if (matches.length !== 1 || !entry)
     return {
       ...base,
       state: "unknown",
       reason: "unmapped-state",
       diagnostic: "Response has no unique matching account outcome.",
     };
-  const entry = matches[0];
-
-  if (!entry) throw new Error("Missing matched outcome");
   const status = statusToken(entry["status"]);
   const stateBase = { ...base, backendState: status };
 
