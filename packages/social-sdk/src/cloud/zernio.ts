@@ -547,15 +547,17 @@ function subtitleTracks(value: JsonValue): JsonObject | undefined {
   for (const entry of value) {
     const { url, language } = isJsonObject(entry) ? entry : {};
 
-    const href = httpsHref(url);
-
     if (
-      href === undefined ||
+      !isString(url) ||
       !isString(language) ||
       !/^[A-Za-z]{2}(-[A-Za-z0-9]{1,8})*$/.test(language) ||
       languages.has(language)
     )
       return undefined;
+
+    const href = httpsHref(url);
+
+    if (href === undefined) return undefined;
 
     tracks.push({ url: href, language });
     languages.add(language);
@@ -1198,10 +1200,9 @@ function facebookData(
     { min: 2, max: 10 },
     (entry) => {
       const { link, name, description } = entry;
-      const href = httpsHref(link);
 
       if (
-        href === undefined ||
+        !isString(link) ||
         Object.keys(entry).some((key) => !["link", "name", "description"].includes(key))
       )
         return undefined;
@@ -1209,7 +1210,11 @@ function facebookData(
       for (const value of [name, description])
         if (value !== undefined && (!isString(value) || value.length > 255)) return undefined;
 
-      return { link: href, ...definedFields({ name, description }) };
+      const href = httpsHref(link);
+
+      return href === undefined
+        ? undefined
+        : { link: href, ...definedFields({ name, description }) };
     },
     "carouselCards lists 2 to 10 cards with a public HTTPS link and optional name and description up to 255 characters.",
   );
@@ -1992,6 +1997,7 @@ export function zernio(options: ManagedOptions) {
         );
 
         const pagination = result["pagination"] ? object(result["pagination"]) : {};
+        const nextCursor = nextPage(pagination, page);
 
         return {
           items: array(result["accounts"]).flatMap((value) => {
@@ -1999,9 +2005,7 @@ export function zernio(options: ManagedOptions) {
 
             return parsed ? [parsed] : [];
           }),
-          ...definedFields({
-            nextCursor: nextPage(pagination, page),
-          }),
+          ...definedFields({ nextCursor }),
         };
       },
       async get(ref: ConnectedAccountRef, context: AdapterOperationContext) {

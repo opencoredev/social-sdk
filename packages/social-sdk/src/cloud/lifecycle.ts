@@ -107,11 +107,9 @@ function recordLifecycle(fields: RecordFields, request: Request, now: () => stri
       reject("This operation requires a backend record with exactly one destination.");
     const rawId = entry[fields.accountId];
     const accountId = isString(rawId) ? rawId : object(rawId)["_id"];
+    const entryPlatform = fields.platform(entry["platform"]);
 
-    if (
-      accountId !== ref.accountId ||
-      !samePlatform(fields.platform(entry["platform"]), ref.platform)
-    )
+    if (accountId !== ref.accountId || !samePlatform(entryPlatform, ref.platform))
       throw new SocialError({
         code: "unauthorized",
         operation: "posts.lifecycle",
@@ -130,7 +128,7 @@ function recordLifecycle(fields: RecordFields, request: Request, now: () => stri
     owned,
     deleteRecord,
     /** Rejects a record whose schedule is not still in the future. */
-    requireFutureSchedule(record: JsonObject): void {
+    requireFutureSchedule(record: JsonObject): string {
       const scheduledAt = record[fields.scheduledAt];
 
       if (
@@ -142,6 +140,8 @@ function recordLifecycle(fields: RecordFields, request: Request, now: () => stri
         reject(
           "Only a future scheduled record can be cancelled. Reconcile a due or dispatched post.",
         );
+
+      return scheduledAt;
     },
     async deleteBackendRecord(
       ref: BackendPostRef,
@@ -244,7 +244,7 @@ export function postForMeLifecycle(request: Request, now: () => string): RecordL
       context: AdapterOperationContext,
     ): Promise<ScheduleCancellation> {
       const record = await records.owned(ref, ref.jobId, context);
-      records.requireFutureSchedule(record);
+      const scheduledAt = records.requireFutureSchedule(record);
 
       // A missing/null scheduled_at means publish immediately. Keep the timestamp.
       const copied: Record<string, JsonValue> = {};
@@ -263,7 +263,7 @@ export function postForMeLifecycle(request: Request, now: () => string): RecordL
       const body = {
         caption: string(record["caption"]),
         social_accounts: [ref.accountId],
-        scheduled_at: string(record["scheduled_at"]),
+        scheduled_at: scheduledAt,
         isDraft: true,
         ...copied,
       };
