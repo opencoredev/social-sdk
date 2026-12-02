@@ -128,9 +128,11 @@ it("a stalled cleanup cannot hold a confirmed publication beyond its cleanup gra
 
   let settled = false;
 
-  void publish.finally(() => {
+  const finish = () => {
     settled = true;
-  });
+  };
+
+  void publish.then(finish, finish);
 
   try {
     assert.ok(

@@ -930,31 +930,33 @@ for (const transport of ["custom", "default"]) {
 
         let done = false;
 
-        const outcome = assert
-          .rejects(
-            adapter.native.uploadDraft({
-              account,
-              video: {},
-              context: {
-                ...context,
-                retryBudget: { maxAttempts: 5, maxElapsedMs: bodyKind === "stalled" ? 20 : 1000 },
-              },
-            }),
-            (error: Error) => {
-              assert.ok(error instanceof SocialError);
-              assert.equal(error.code, "rate_limited");
-              assert.equal(error.upstreamStatus, 429);
-              assert.deepEqual(error.retryDisposition, { kind: "after-delay", delayMs: 2000 });
-              assert.equal(error.upstreamCode, undefined);
-
-              return true;
+        const outcome = assert.rejects(
+          adapter.native.uploadDraft({
+            account,
+            video: {},
+            context: {
+              ...context,
+              retryBudget: { maxAttempts: 5, maxElapsedMs: bodyKind === "stalled" ? 20 : 1000 },
             },
-          )
-          .finally(() => {
-            done = true;
-          });
+          }),
+          (error: Error) => {
+            assert.ok(error instanceof SocialError);
+            assert.equal(error.code, "rate_limited");
+            assert.equal(error.upstreamStatus, 429);
+            assert.deepEqual(error.retryDisposition, { kind: "after-delay", delayMs: 2000 });
+            assert.equal(error.upstreamCode, undefined);
 
-        if (bodyKind === "stalled") await settled(stall);
+            return true;
+          },
+        );
+
+        const finish = () => {
+          done = true;
+        };
+
+        void outcome.then(finish, finish);
+
+        if (bodyKind === "stalled") await settled(Promise.race([stall, outcome]));
 
         for (let step = 0; !done && step < 1000; step++) {
           now += 1;

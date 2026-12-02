@@ -28,14 +28,12 @@ import { x } from ${JSON.stringify(platform)};
 let calls = 0;
 let reconnected = false;
 const backoffs = [];
-const originalSetTimeout = globalThis.setTimeout;
-globalThis.setTimeout = (callback, delay, ...args) => {
+// Shadows the global for the sample only: its backoff sleeps are recorded and run at once, and
+// once the sample reconnects unexpectedly its next sleep throws, so its loop always ends.
+const setTimeout = (callback, delay, ...args) => {
   if (reconnected) throw new Error("The sample kept retrying after an unexpected reconnect.");
-  if (delay === 250 || delay >= 60_000) {
-    backoffs.push(delay);
-    return originalSetTimeout(callback, 0, ...args);
-  }
-  return originalSetTimeout(callback, delay, ...args);
+  backoffs.push(delay);
+  return globalThis.setTimeout(callback, 0, ...args);
 };
 const account = connectedAccountRef({ backend: "default", platform: "x", accountId: "1" });
 const native = x({ auth: { userId: "1" }, appBearerToken: "fixture", fetch: async () => {
@@ -55,25 +53,20 @@ async function runSample() {
 ${sample.replace('import { SocialError } from "@opencoredev/social-sdk";', "")}
 }
 import { SocialError } from ${JSON.stringify(core)};
-try {
-  await assert.rejects(runSample(), { code: ${JSON.stringify(mode === "billing" || mode === "transient" || mode === "rate-limited" ? "billing_required" : "upstream_failure")} });
-} finally {
-  globalThis.setTimeout = originalSetTimeout;
-}
+await assert.rejects(runSample(), { code: ${JSON.stringify(mode === "billing" || mode === "transient" || mode === "rate-limited" ? "billing_required" : "upstream_failure")} });
 assert.equal(calls, ${mode === "transient" || mode === "rate-limited" ? 2 : 1});
 if (${JSON.stringify(mode)} === "rate-limited") assert.deepEqual(backoffs, [60_000]);
 if (${JSON.stringify(mode)} === "transient") assert.deepEqual(backoffs, [250]);
 `,
       );
 
-      const realSetTimeout = globalThis.setTimeout;
       let deadline: ReturnType<typeof setTimeout> | undefined;
 
       try {
         await Promise.race([
           import(pathToFileURL(script).href),
           new Promise<never>((_resolve, reject) => {
-            deadline = realSetTimeout(
+            deadline = setTimeout(
               () => reject(new Error("The documented stream sample did not finish within 5 s.")),
               5000,
             );
@@ -81,7 +74,6 @@ if (${JSON.stringify(mode)} === "transient") assert.deepEqual(backoffs, [250]);
         ]);
       } finally {
         clearTimeout(deadline);
-        globalThis.setTimeout = realSetTimeout;
       }
     } finally {
       await rm(scratch, { recursive: true, force: true });
