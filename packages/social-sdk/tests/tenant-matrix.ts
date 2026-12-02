@@ -1559,8 +1559,10 @@ async function cliBlock(): Promise<CliResult> {
 
       const io = {
         env: {},
-        readInput: async () => {
-          throw new Error("tenant matrix: no input files");
+        readInput: async (path: string) => {
+          if (path !== "request.json") throw new Error("tenant matrix: no input file " + path);
+
+          return JSON.stringify(publishRequest(accountA));
         },
         write: (text: string) => {
           out.push(text);
@@ -1571,13 +1573,20 @@ async function cliBlock(): Promise<CliResult> {
       let code = -1;
 
       try {
-        code = await runCli([command === "unknown" ? "not-a-command" : command], io);
+        code = await runCli(
+          command === "unknown"
+            ? ["not-a-command"]
+            : command === "validate"
+              ? ["validate", "--adapter", "mock", "--file", "request.json", "--json"]
+              : [command],
+          io,
+        );
       } catch (cause) {
         controlsFailed += 1;
         failures.push("cli " + command + " threw: " + errorText(cause));
       }
 
-      if ((command === "help" || command === "version") && code !== 0) {
+      if ((command === "help" || command === "version" || command === "validate") && code !== 0) {
         controlsFailed += 1;
         failures.push("cli " + command + " exited " + String(code));
       }
