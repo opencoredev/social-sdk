@@ -127,8 +127,9 @@ export function renderBlueskyFacets(): string {
               300-character and 3,000-byte limits, and creates the record. Mentions are the one
               thing you pass in, as byte offsets with a resolved DID, because the SDK never looks
               up a handle for you. The code follows the text above and uses the npm release 0.6.0.
-              One difference: when a URL sits in quotes, 0.6.0 keeps the closing quote in the
-              link. This page leaves it out, as the SDK's source on GitHub now does.
+              One difference: when a URL starts right after an opening quote, as in
+              <code>“https://example.com”</code>, 0.6.0 keeps the closing quote in the link. This
+              page leaves it out, as the SDK's source on GitHub now does.
             </p>
             ${codeBlock("snippet", facetsSnippet(SAMPLE_POST, report.facets), "post.ts")}
           </section>
