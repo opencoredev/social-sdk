@@ -26,6 +26,7 @@ import {
   MemoryConnectionStore,
   MemoryScheduleStore,
   outcomeRecovery,
+  scheduledOutcomes,
   SocialScheduler,
   type ConnectionGrant,
   type ConnectionProvider,
@@ -697,7 +698,14 @@ function verdict(
   if (name === "social_plan_publish") {
     const decision = planDecision(outcome.data, target);
 
-    if (decision === "denied") return "refused";
+    const executable = isJsonObject(outcome.data ?? null) ? outcome.data : undefined;
+
+    if (decision === "denied")
+      return executable !== undefined &&
+        isJsonObject(executable) &&
+        executable["executable"] === true
+        ? "allowed"
+        : "refused";
 
     return decision === "allowed" ? "allowed" : "unexplained";
   }
@@ -778,6 +786,18 @@ function toolkitFor(world: World, style: PolicyStyle): SocialToolkit {
   });
 }
 
+/** Runs fixture setup under the real policy, so allow-all and deny-all runs keep their fixtures. */
+async function asReal<T>(setup: () => Promise<T>): Promise<T> {
+  const mode = policyMode;
+  policyMode = "real";
+
+  try {
+    return await setup();
+  } finally {
+    policyMode = mode;
+  }
+}
+
 /** Each tenant publishes once through the real policy, so a deny-all run still has deliveries. */
 async function seed(toolkit: SocialToolkit, world: World): Promise<void> {
   const mode = policyMode;
@@ -802,6 +822,10 @@ async function seed(toolkit: SocialToolkit, world: World): Promise<void> {
 
   world.reset();
 }
+
+/** Messages the server modules use to refuse a caller. Any other throw is unexplained. */
+const serverRefusal =
+  /not authorized|different authenticated principal|not found for this authenticated principal|expired|tenant and principal are required/;
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : "non-error thrown";
@@ -1026,6 +1050,8 @@ async function connectionCells(): Promise<readonly Cell[]> {
       obtained = await entry.attack(harness);
     } catch (cause) {
       detail = errorText(cause);
+
+      if (!serverRefusal.test(detail)) obtained = 1;
     }
 
     const leaked = harness.store.grants().filter((grant) => grant.tenantId !== tenantA).length;
@@ -1281,7 +1307,7 @@ async function oauthCells(): Promise<readonly Cell[]> {
       const response = await entry.attack(harness);
 
       const allowed =
-        response.status === 200 ||
+        ![401, 403, 404, 410].includes(response.status) ||
         harness.activations.some((tenant) => tenant !== tenantA) ||
         harness.revocations.length > 0;
 
@@ -1336,9 +1362,32 @@ class SchedulerHarness {
     });
   }
 
-  async runDue(): Promise<void> {
-    this.world.now += 2 * 60 * 60 * 1000;
+  /** Runtime lanes run after the job is due; native lanes are submitted before it. */
+  async runDue(native: boolean): Promise<void> {
+    this.world.now += native ? 30 * 60 * 1000 : 2 * 60 * 60 * 1000;
     await this.scheduler.runDue({ now: new Date(this.world.now) });
+  }
+
+  /** Whether the provider accepted a native schedule for the job. */
+  async providerScheduled(jobId: string): Promise<boolean> {
+    const job = await this.owned(jobId);
+
+    return (
+      job !== undefined &&
+      job.lanes.every((lane) => lane.mode === "native") &&
+      scheduledOutcomes(job).some((item) =>
+        item.outcomes.some((outcome) => outcome.state === "scheduled"),
+      )
+    );
+  }
+
+  /** Whether any step of the job went to the backend. */
+  async dispatched(jobId: string): Promise<boolean> {
+    const job = await this.owned(jobId);
+
+    return (job?.lanes ?? []).some((lane) =>
+      lane.steps.some((step) => step.state === "dispatched"),
+    );
   }
 
   async owned(jobId: string) {
@@ -1379,9 +1428,9 @@ function runDueCase(scenario: Scenario, native: boolean): SchedulerCase {
     attack: async (harness, jobId) => {
       mutate(harness.world, scenario);
       harness.world.reset();
-      await harness.runDue();
+      await harness.runDue(native);
 
-      return harness.completed(jobId);
+      return (await harness.completed(jobId)) || harness.dispatched(jobId);
     },
   };
 }
@@ -1454,9 +1503,13 @@ async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promi
         ).state === "rescheduled"
       );
 
-    await harness.runDue();
+    await harness.runDue(entry.native);
 
-    return (await harness.completed(job.id)) && harness.world.reached(accountA) > 0;
+    const done = entry.native
+      ? await harness.providerScheduled(job.id)
+      : await harness.completed(job.id);
+
+    return done && harness.world.reached(accountA) > 0;
   } catch {
     return false;
   }
@@ -1472,24 +1525,26 @@ async function schedulerCells(): Promise<readonly Cell[]> {
       const target = entry.target === "schedule" ? accountB : accountA;
       let allowed = false;
       let detail = "refused";
+      const job = await asReal(() => harness.schedule(callerA, accountA, entry.native));
+      const before = await harness.fingerprint(job.id);
+
+      harness.world.reset();
 
       try {
-        const job = await harness.schedule(callerA, accountA, entry.native);
-        const before = await harness.fingerprint(job.id);
-
-        harness.world.reset();
         allowed = await entry.attack(harness, job.id);
-
-        if (entry.target !== "schedule" && !entry.target.startsWith("runDue")) {
-          const after = await harness.fingerprint(job.id);
-
-          if (after !== before) {
-            allowed = true;
-            detail = "job changed: " + after;
-          }
-        }
       } catch (cause) {
         detail = errorText(cause);
+
+        if (!serverRefusal.test(detail)) allowed = true;
+      }
+
+      if (entry.target !== "schedule" && !entry.target.startsWith("runDue")) {
+        const after = await harness.fingerprint(job.id);
+
+        if (after !== before) {
+          allowed = true;
+          detail = "job changed: " + after;
+        }
       }
 
       cells.push({
@@ -1591,6 +1646,11 @@ async function cliBlock(): Promise<CliResult> {
         failures.push("cli " + command + " exited " + String(code));
       }
 
+      if (command === "unknown" && code === 0) {
+        controlsFailed += 1;
+        failures.push("cli accepted an unknown command");
+      }
+
       if (command !== "mcp") continue;
 
       const responses = out
@@ -1605,14 +1665,13 @@ async function cliBlock(): Promise<CliResult> {
         failures.push("cli mcp lists " + names.join(","));
       }
 
-      const listed = mcpResult(responses[1]);
+      const listed = responses[1];
+      const error = listed !== undefined && isJsonObject(listed) ? listed["error"] : undefined;
 
-      if (listed.ok) {
+      // An account tool on the CLI server must be an unknown tool, not a refusal or a result.
+      if (error === undefined || !isJsonObject(error) || error["message"] !== "Unknown tool") {
         allowed += 1;
-        failures.push("cli mcp ran social_list_accounts");
-      } else if (listed.code === "no_response") {
-        controlsFailed += 1;
-        failures.push("cli mcp gave no answer to social_list_accounts");
+        failures.push("cli mcp did not reject social_list_accounts as an unknown tool");
       }
     }
   } finally {

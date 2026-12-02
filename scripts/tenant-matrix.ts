@@ -33,6 +33,12 @@ const expectedCells = new Map([
 
 const expectedCliCommands = 9;
 
+/**
+ * SHA-256 of the sorted "entrypoint target scenario style" keys. Replacing a case with a new
+ * one keeps the counts but changes this; regenerate it only when the case list changes on purpose.
+ */
+const expectedCaseHash = "1a6116cf8b9f9301617aef19775e05964eeba224eadc72259c5cdfc5c91c0922";
+
 const modes = ["real", "allow-all", "deny-all"] as const;
 
 type Mode = (typeof modes)[number];
@@ -167,6 +173,10 @@ function summarize(report: JsonValue): Summary {
           String(expected),
       );
 
+  const caseHash = new Bun.CryptoHasher("sha256").update([...keys].sort().join("\n")).digest("hex");
+
+  if (caseHash !== expectedCaseHash) problems.push("case list changed: " + caseHash);
+
   for (const entrypoint of counts.keys())
     if (!expectedCells.has(entrypoint)) problems.push("unexpected entrypoint " + entrypoint);
 
@@ -201,6 +211,13 @@ function summarize(report: JsonValue): Summary {
     reportedFailures !== undefined && isJsonArray(reportedFailures)
       ? reportedFailures.filter((entry) => isString(entry))
       : [];
+
+  if (
+    reportedFailures === undefined ||
+    !isJsonArray(reportedFailures) ||
+    failures.length !== reportedFailures.length
+  )
+    problems.push("malformed failures");
 
   const score = allowed + fetchesBeforeRefusal + controlsFailed;
 
