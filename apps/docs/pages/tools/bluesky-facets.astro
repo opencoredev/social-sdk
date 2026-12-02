@@ -1,0 +1,17 @@
+---
+// Bluesky facets builder. The markup lives in _tools/bluesky-facets.ts and the live
+// builder in _tools/facets.client.ts, which Astro bundles into the script rendered
+// just before </body>.
+import { withAnalytics } from "../../analytics";
+import { withFonts } from "../_home/fonts";
+import { renderBlueskyFacets } from "../_tools/bluesky-facets";
+import { splitAtBodyEnd } from "../_tools/tools";
+
+const [page, end] = splitAtBodyEnd(withAnalytics(withFonts(renderBlueskyFacets())));
+---
+
+<Fragment set:html={page} />
+<script>
+  import "../_tools/facets.client";
+</script>
+<Fragment set:html={end} />

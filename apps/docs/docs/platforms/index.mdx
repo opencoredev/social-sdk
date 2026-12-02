@@ -229,19 +229,21 @@ The result holds one outcome per target, so you can see which networks published
 
 Use this page to choose a platform adapter before you read its setup guide. The matrix describes the normalized surface currently implemented in Social SDK. Platform-native parity operations are listed in the capability matrix and each platform guide; they do not certify credentials, app review, account eligibility, or a successful live request.
 
-| Platform  | Publish                                     | Read                                  | Search          | Analytics                 |
-| --------- | ------------------------------------------- | ------------------------------------- | --------------- | ------------------------- |
-| X         | Text, images, video                         | Posts, feeds, graph where declared    | Recent posts    | Post and account metrics  |
-| Threads   | Text, images, video, carousels              | Posts, feeds, profiles where declared | Declared search | Post and lifetime metrics |
-| Bluesky   | Text, images, video                         | Posts, feeds, graph where declared    | Declared search | Post and account metrics  |
-| YouTube   | Video                                       | Videos, channels                      | Posts           | Post, account, reports    |
-| TikTok    | Images, video, carousels                    | Posts, feeds                          | Not exposed     | Post and account          |
-| Instagram | Images, video, carousels                    | Posts, feeds, profiles where declared | Not exposed     | Post and account          |
-| LinkedIn  | Text, images, multi-image, video, documents | Posts, feeds                          | Not exposed     | Post and account          |
-| Facebook  | Text, links, photos, video, Reels           | Page posts, comments                  | Not exposed     | Post, Page, reports       |
-| Pinterest | Images, video, carousels                    | Account, boards                       | Not exposed     | Not exposed               |
+| Platform               | Publish                                     | Read                                  | Search          | Analytics                 |
+| ---------------------- | ------------------------------------------- | ------------------------------------- | --------------- | ------------------------- |
+| X                      | Text, images, video                         | Posts, feeds, graph where declared    | Recent posts    | Post and account metrics  |
+| Threads                | Text, images, video, carousels              | Posts, feeds, profiles where declared | Declared search | Post and lifetime metrics |
+| Bluesky                | Text, images, video                         | Posts, feeds, graph where declared    | Declared search | Post and account metrics  |
+| YouTube                | Video                                       | Videos, channels                      | Posts           | Post, account, reports    |
+| TikTok                 | Images, video, carousels                    | Posts, feeds                          | Not exposed     | Post and account          |
+| Instagram              | Images, video, carousels                    | Posts, feeds, profiles where declared | Not exposed     | Post and account          |
+| LinkedIn               | Text, images, multi-image, video, documents | Posts, feeds                          | Not exposed     | Post and account          |
+| Facebook               | Text, links, photos, video, Reels           | Page posts, comments                  | Not exposed     | Post, Page, reports       |
+| Pinterest (unreleased) | Images, video, carousels                    | Account, boards                       | Not exposed     | Not exposed               |
 
-“Not exposed” means the normalized direct adapter does not expose that operation. “Where declared” means the selected adapter implements the corresponding `graph` or profile capability; it is not a promise that every account or platform supports every method. Native modules add typed platform-specific operations such as video uploads, reposts, profiles, captions, playlists, drafts, and approval-gated features; see the capability matrix for their exact status. Content limits, permissions, account rules, upload behavior, API versions, and processing states remain platform-specific; open the platform guide for those details. Managed backends may expose additional operations for the same platform through their own route.
+Pinterest is in the repository but not yet in a release: npm 0.6.0 has no `./pinterest` export. The other eight adapters ship in 0.6.0.
+
+"Not exposed" means the normalized direct adapter does not expose that operation. "Where declared" means the selected adapter implements the corresponding `graph` or profile capability; it is not a promise that every account or platform supports every method. Native modules add typed platform-specific operations such as video uploads, reposts, profiles, captions, playlists, drafts, and approval-gated features; see the capability matrix for their exact status. Content limits, permissions, account rules, upload behavior, API versions, and processing states remain platform-specific; open the platform guide for those details. Managed backends may expose additional operations for the same platform through their own route.
 
 The normalized table is intentionally compact. Search, where declared, returns provider-shaped post objects with provider pagination and retention limits; it is not a cross-platform archive. For example, X native operations include polls, bookmarks, follows, reposts, quotes, deletion, and direct-message reads; YouTube native operations include thumbnails, captions, playlists, video updates/deletion, Analytics API reports, and live broadcasts. The platform pages document the equivalent native surface for every direct adapter.
 
@@ -274,7 +276,8 @@ The normalized table is intentionally compact. Search, where declared, returns p
     Publish and schedule Page posts, photos, videos, and Reels with a Page access token.
   </Card>
   <Card title="Pinterest" href="/platforms/pinterest">
-    Create image, carousel, and video Pins on a board, with a sandbox host for Trial apps.
+    Create image, carousel, and video Pins on a board, with a sandbox host for Trial apps. Not in
+    npm 0.6.0 yet.
   </Card>
 </CardGroup>
 

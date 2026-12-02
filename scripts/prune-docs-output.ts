@@ -191,6 +191,7 @@ const site = `
 - [Developer tools](https://social-sdk.dev/tools): Free in-browser tools for planning social media API work.
 - [Social media API cost calculator](https://social-sdk.dev/tools/api-cost-calculator): Estimates a month of posting through direct platform APIs, with X's pay-per-use credits, against a per-profile unified API, using rates the reader enters.
 - [Social media post limits and preflight checker](https://social-sdk.dev/tools/platform-limits): Checks a post's text, images, and video against X, Bluesky, Threads, Instagram, LinkedIn, TikTok, YouTube, and Facebook limits, with each platform's access and review rules.
+- [Bluesky facets builder](https://social-sdk.dev/tools/bluesky-facets): Turns a Bluesky post's links, mentions, and hashtags into rich-text facets with UTF-8 byte offsets, and shows the app.bsky.feed.post record and the TypeScript that posts it.
 `;
 
 for (const name of ["llms.txt", "index.md"]) {

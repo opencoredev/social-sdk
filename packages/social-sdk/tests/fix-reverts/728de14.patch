@@ -1,0 +1,17 @@
+diff --git a/packages/social-sdk/src/core/client.ts b/packages/social-sdk/src/core/client.ts
+index 31aad49..9881c97 100644
+--- a/packages/social-sdk/src/core/client.ts
++++ b/packages/social-sdk/src/core/client.ts
+@@ -2361,12 +2361,6 @@ export function createSocial(
+       ref: import("./types.js").DeliveryRef,
+       callOptions?: PublishCallOptions,
+     ): Promise<DeliveryOutcome> {
+-      if (ref.kind !== "delivery" || ref.version !== 1)
+-        throw new SocialError({
+-          code: "invalid_input",
+-          operation: "posts.getDelivery",
+-          message: "Use the version 1 delivery reference returned for this resource.",
+-        });
+       const correlationId = `social-${++correlationSequence}`;
+ 
+       const account = {

@@ -128,6 +128,22 @@ export const pageSources: ReadonlyMap<string, PageSource> = new Map([
     },
   ],
   [
+    "/tools/bluesky-facets",
+    {
+      files: [
+        "tools/bluesky-facets.astro",
+        "_tools/bluesky-facets.ts",
+        "_tools/bluesky-facets-view.ts",
+        "_tools/facets.client.ts",
+        "_tools/facets.ts",
+        "_tools/text-count.ts",
+        "_tools/tools.ts",
+        "_info/info.html",
+      ],
+      ranges: [shellHelpers],
+    },
+  ],
+  [
     "/tools/platform-limits",
     {
       files: [

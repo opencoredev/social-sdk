@@ -1,0 +1,12 @@
+diff --git a/packages/social-sdk/src/platforms/x-text.ts b/packages/social-sdk/src/platforms/x-text.ts
+index 1e0d97c..ce0c86f 100644
+--- a/packages/social-sdk/src/platforms/x-text.ts
++++ b/packages/social-sdk/src/platforms/x-text.ts
+@@ -100,7 +100,6 @@ function linkLength(match: RegExpMatchArray): number {
+   const shortLink = /^https?:\/\/t\.co\/([a-z0-9]+)/iu.exec(whole);
+ 
+   // X leaves t.co links with slugs longer than 40 characters as plain text.
+-  if (shortLink !== null && (shortLink[1] ?? "").length > maxShortLinkSlug) return 0;
+ 
+   if (shortLink !== null && query === undefined) return shortLink[0].length;
+ 

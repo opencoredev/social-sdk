@@ -374,6 +374,12 @@ export interface YouTubePublishOptions extends ManagedYouTubePublishOptions {
   readonly publicStatsViewable?: boolean;
   /** `status.containsSyntheticMedia`, the altered or synthetic content disclosure. Managed backends also map it. */
   readonly containsSyntheticMedia?: boolean;
+  /**
+   * `paidProductPlacementDetails.hasPaidProductPlacement`, the paid promotion declaration. The
+   * direct adapter sends it only when set; YouTube treats an unset value as undeclared. Post for
+   * Me also maps it.
+   */
+  readonly paidProductPlacement?: boolean;
   /** Direct YouTube only: `recordingDetails.recordingDate`, an ISO 8601 timestamp. */
   readonly recordingDate?: string;
   /** The `notifySubscribers` query parameter; YouTube defaults to `true`. Zernio also maps it. */
