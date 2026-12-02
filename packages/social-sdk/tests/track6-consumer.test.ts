@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { it } from "node:test";
+import { it, mock } from "node:test";
 import {
   bytes,
   connectedAccountRef,
@@ -18,6 +18,16 @@ import { parseJson } from "../src/transport/json.js";
 import { array, object } from "../src/transport/validation.js";
 import { localMediaStaging } from "../src/media-staging.js";
 import { inboxAggregation } from "../src/inbox.js";
+
+/** Lets pending work run on the real clock until the condition holds or the wait ends. */
+async function eventually(condition: () => boolean, waitMs: number): Promise<boolean> {
+  const deadline = performance.now() + waitMs;
+
+  while (!condition() && performance.now() < deadline)
+    await new Promise((resolve) => setImmediate(resolve));
+
+  return condition();
+}
 
 function urlAdapter() {
   return defineAdapter({
@@ -81,6 +91,8 @@ it("a synchronously throwing storage cleanup cannot replace a published outcome"
 it("a stalled cleanup cannot hold a confirmed publication beyond its cleanup grace", async () => {
   let finishCleanup = () => {};
 
+  let cleanupStarted = false;
+
   const cleanup = new Promise<void>((resolve) => {
     finishCleanup = resolve;
   });
@@ -90,10 +102,16 @@ it("a stalled cleanup cannot hold a confirmed publication beyond its cleanup gra
     mediaStaging: localMediaStaging({
       stageMedia: async () => ({
         url: "https://media.example.test/image.jpg",
-        cleanup: async () => cleanup,
+        cleanup: async () => {
+          cleanupStarted = true;
+
+          return cleanup;
+        },
       }),
     }),
   });
+
+  mock.timers.enable({ apis: ["setTimeout"] });
 
   const publish = social.posts.publish({
     targets: [
@@ -108,23 +126,35 @@ it("a stalled cleanup cannot hold a confirmed publication beyond its cleanup gra
     content: { media: [{ kind: "image", source: await bytes(new Uint8Array([1])) }] },
   });
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let settled = false;
+
+  const finish = () => {
+    settled = true;
+  };
+
+  void publish.then(finish, finish);
 
   try {
-    const result = await Promise.race([
-      publish,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), 5000);
-      }),
-    ]);
-
     assert.ok(
-      result !== undefined,
+      await eventually(() => cleanupStarted, 2000),
+      "the published outcome must start its cleanup",
+    );
+    mock.timers.tick(999);
+    assert.equal(
+      await eventually(() => settled, 50),
+      false,
+      "the cleanup grace must wait the full second",
+    );
+
+    mock.timers.tick(1);
+    assert.ok(
+      await eventually(() => settled, 2000),
       "stalled cleanup must not prevent returning the delivery result",
     );
+    const result = await publish;
     assert.equal(result.outcomes[0]?.state, "published");
   } finally {
-    clearTimeout(timer);
+    mock.timers.reset();
     finishCleanup();
     await publish;
   }
@@ -364,8 +394,6 @@ it("the real CLI validate command reports machine-readable media limits offline"
   const directory = await mkdtemp(`${root}tmp-track6-cli-`);
 
   try {
-    const file = `${directory}/request.json`;
-
     const request = (count: number) => ({
       targets: [
         {
@@ -387,35 +415,54 @@ it("the real CLI validate command reports machine-readable media limits offline"
       },
     });
 
-    for (const [count, status] of [
-      [1, 0],
-      [21, 1],
-    ] as const) {
-      await writeFile(file, JSON.stringify(request(count)));
-
-      const result = spawnSync(
-        process.execPath,
+    const runs = await Promise.all(
+      (
         [
-          "--import",
-          "tsx",
-          "packages/social-sdk/src/cli.ts",
-          "validate",
-          "--adapter",
-          "instagram",
-          "--file",
-          file,
-          "--json",
-        ],
-        {
-          cwd: root,
-          encoding: "utf8",
-          env: { ...process.env, SOCIAL_SDK_TELEMETRY_DISABLED: "1" },
-          timeout: 15_000,
-        },
-      );
+          [1, 0],
+          [21, 1],
+        ] as const
+      ).map(async ([count, status]) => {
+        const file = `${directory}/request-${count}.json`;
 
-      assert.equal(result.status, status, result.stderr || result.stdout);
-      const output = object(parseJson(result.stdout));
+        await writeFile(file, JSON.stringify(request(count)));
+
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            "packages/social-sdk/src/cli.ts",
+            "validate",
+            "--adapter",
+            "instagram",
+            "--file",
+            file,
+            "--json",
+          ],
+          {
+            cwd: root,
+            env: { ...process.env, SOCIAL_SDK_TELEMETRY_DISABLED: "1" },
+            timeout: 15_000,
+          },
+        );
+
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+        child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+
+        const code = await new Promise<number | null>((resolveCode, reject) => {
+          child.once("error", reject);
+          child.once("close", resolveCode);
+        });
+
+        return { count, status, code, stdout, stderr };
+      }),
+    );
+
+    for (const { count, status, code, stdout, stderr } of runs) {
+      assert.equal(code, status, stderr || stdout);
+      const output = object(parseJson(stdout));
       const data = object(output["data"]);
       assert.equal(data["localOnly"], true);
 
@@ -423,7 +470,7 @@ it("the real CLI validate command reports machine-readable media limits offline"
         assert.ok(
           array(data["issues"]).some((issue) => object(issue)["code"] === "media.too_many"),
         );
-      assert.doesNotMatch(result.stdout, /private\.jpg|ig1/);
+      assert.doesNotMatch(stdout, /private\.jpg|ig1/);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });

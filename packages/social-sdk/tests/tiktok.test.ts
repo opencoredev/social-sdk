@@ -1,9 +1,10 @@
-import { it } from "node:test";
+import { it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { createSocial, connectedAccountRef } from "../src/index.js";
 import { definedFields } from "../src/core/fields.js";
 import { SocialError } from "../src/core/errors.js";
 import { tiktok } from "../src/platforms/tiktok.js";
+import { settled } from "./fake-clock.js";
 import type {
   AdapterOperationContext,
   JsonValue,
@@ -868,6 +869,11 @@ for (const transport of ["custom", "default"]) {
       let pulledBytes = 0;
       let cancelled = false;
       const chunk = new Uint8Array(64 * 1024).fill(32);
+      let stalled = () => {};
+
+      const stall = new Promise<void>((resolve) => {
+        stalled = resolve;
+      });
 
       const fetch: typeof globalThis.fetch = async () => {
         calls++;
@@ -876,7 +882,12 @@ for (const transport of ["custom", "default"]) {
           new ReadableStream<Uint8Array>(
             {
               pull(controller) {
-                if (bodyKind === "stalled") return new Promise<void>(() => {});
+                if (bodyKind === "stalled") {
+                  stalled();
+
+                  return new Promise<void>(() => {});
+                }
+
                 pulledBytes += chunk.byteLength;
                 controller.enqueue(chunk);
 
@@ -902,9 +913,13 @@ for (const transport of ["custom", "default"]) {
 
       const originalFetch = globalThis.fetch;
 
-      if (transport === "default") globalThis.fetch = fetch;
-
       try {
+        if (transport === "default") globalThis.fetch = fetch;
+        // The budget clock and the request deadline timer move together, only when the test says so.
+        let now = performance.now();
+        mock.method(performance, "now", () => now);
+        mock.timers.enable({ apis: ["setTimeout"] });
+
         const adapter = tiktok({
           auth: { accessToken: "test", openId: "creator1" },
           verifiedMediaOrigins: [],
@@ -912,7 +927,10 @@ for (const transport of ["custom", "default"]) {
         });
 
         assert.ok(adapter.native);
-        await assert.rejects(
+
+        let done = false;
+
+        const outcome = assert.rejects(
           adapter.native.uploadDraft({
             account,
             video: {},
@@ -931,13 +949,33 @@ for (const transport of ["custom", "default"]) {
             return true;
           },
         );
-        await new Promise((resolve) => setTimeout(resolve, 30));
+
+        const finish = () => {
+          done = true;
+        };
+
+        void outcome.then(finish, finish);
+
+        if (bodyKind === "stalled") await settled(Promise.race([stall, outcome]));
+
+        for (let step = 0; !done && step < 1000; step++) {
+          now += 1;
+          mock.timers.tick(1);
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        await settled(outcome);
+        now += 30;
+        mock.timers.tick(30);
+        await new Promise((resolve) => setImmediate(resolve));
         assert.equal(calls, 1);
         assert.equal(cancelled, true);
         assert.ok(pulledBytes <= 2 * 1024 * 1024 + chunk.byteLength);
 
         if (bodyKind === "declared") assert.equal(pulledBytes, 0);
       } finally {
+        mock.timers.reset();
+        mock.restoreAll();
         globalThis.fetch = originalFetch;
       }
     });

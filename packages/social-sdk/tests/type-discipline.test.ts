@@ -13,14 +13,23 @@ it("shipped source has no non-null assertions", async () => {
   for (const entry of await readdir(src, { recursive: true })) {
     if (!entry.endsWith(".ts")) continue;
 
+    const text = await readFile(new URL(entry, src), "utf8");
+    // JSDoc and parent pointers play no part in finding `value!`, so skip building them.
+
     const file = ts.createSourceFile(
       entry,
-      await readFile(new URL(entry, src), "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
+      text,
+      { languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
+      false,
+      ts.ScriptKind.TS,
     );
 
     const visit = (node: ts.Node): void => {
+      // A non-null assertion's range holds its `!`, so a subtree without one cannot contain any.
+      const bang = text.indexOf("!", node.pos);
+
+      if (bang === -1 || bang >= node.end) return;
+
       if (ts.isNonNullExpression(node)) {
         const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
         found.push(`${entry}:${line + 1} ${node.getText(file)}`);
