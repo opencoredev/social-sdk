@@ -127,6 +127,8 @@ export function renderBlueskyFacets(): string {
               300-character and 3,000-byte limits, and creates the record. Mentions are the one
               thing you pass in, as byte offsets with a resolved DID, because the SDK never looks
               up a handle for you. The code follows the text above and uses the npm release 0.6.0.
+              One difference: when a URL sits in quotes, 0.6.0 keeps the closing quote in the
+              link. This page leaves it out, as the SDK's source on GitHub now does.
             </p>
             ${codeBlock("snippet", facetsSnippet(SAMPLE_POST, report.facets), "post.ts")}
           </section>
@@ -134,7 +136,7 @@ export function renderBlueskyFacets(): string {
             <h2 id="how-heading">How the builder works</h2>
             <ul>
               <li><b>Offsets are UTF-8 bytes.</b> A facet's <code>byteStart</code> and <code>byteEnd</code> count bytes of the UTF-8 text, with an inclusive start and an exclusive end. JavaScript's <code>indexOf</code> and <code>slice</code> count UTF-16 code units, so they drift as soon as the text holds an emoji or an accented letter. Each facet above shows both, so you can see the gap.</li>
-              <li><b>Links</b> are http:// and https:// URLs, without trailing punctuation or an unmatched closing parenthesis. Bluesky doesn't link a URL that has no link facet.</li>
+              <li><b>Links</b> are http:// and https:// URLs, without trailing punctuation or an unmatched closing parenthesis. A URL that follows an opening quote ends at the matching closing quote, so an apostrophe inside the path stays in the link. Bluesky doesn't link a URL that has no link facet.</li>
               <li><b>Hashtags</b> start with # (or the full-width ＃) after whitespace or at the start of the text and need at least one character that isn't a digit or punctuation. Like the SDK, the builder skips a tag longer than 64 JavaScript characters, and a hashtag inside a link isn't tagged.</li>
               <li><b>Mentions</b> are an @ followed by a full handle, which is a domain name such as alice.bsky.social. The facet stores the account's DID, not the handle, so resolve each handle before you post. Facets can't overlap.</li>
               <li><b>Length</b> is counted in graphemes, what a reader sees as one character, so a family emoji is 1. A post holds 300 graphemes and must also fit in 3,000 UTF-8 bytes.</li>

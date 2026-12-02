@@ -1,7 +1,9 @@
 // Bluesky rich-text facets for the /tools/bluesky-facets builder. Links and
 // hashtags follow the rules the Social SDK Bluesky adapter applies when it posts
 // (packages/social-sdk/src/platforms/bluesky.ts, linkFacets and tagFacets), so the
-// facets shown here are the ones the SDK sends. Mentions follow the detection in
+// facets shown here are the ones the SDK sends. The rule that ends a quoted link
+// at its closing quote came from PR #207 and is not in npm 0.6.0, which keeps the
+// quote in the link. Mentions follow the detection in
 // Bluesky's reference parser ("Links, mentions, and rich text" on bsky.network);
 // a mention needs the account's DID, which this page doesn't look up, so each one
 // carries a placeholder until the handle is resolved.
@@ -49,17 +51,51 @@ function facet(
   };
 }
 
+function closingQuoteFor(opening: string): string | undefined {
+  switch (opening) {
+    case '"':
+    case "'":
+      return opening;
+    case "“":
+      return "”";
+    case "‘":
+      return "’";
+    case "«":
+      return "»";
+    default:
+      return undefined;
+  }
+}
+
+function trimLinkEnd(value: string): string {
+  let trimmed = value.replace(/[.,;:!?]*$/u, "");
+
+  while (
+    trimmed.endsWith(")") &&
+    (trimmed.match(/\)/g)?.length ?? 0) > (trimmed.match(/\(/g)?.length ?? 0)
+  )
+    trimmed = trimmed.slice(0, -1).replace(/[.,;:!?]*$/u, "");
+
+  return trimmed;
+}
+
+/** Where a URL that follows an opening quote ends: at the matching closing quote that ends a word. */
+function closingQuoteIndex(url: string, quote: string): number {
+  if (quote !== '"' && quote !== "'") return url.indexOf(quote);
+
+  for (let index = url.indexOf(quote); index > 0; index = url.indexOf(quote, index + 1))
+    if (/^(?:$|[\s.,;:!?)]|(?![\p{L}\p{N}])\P{ASCII})/u.test(url.slice(index + 1))) return index;
+
+  return -1;
+}
+
 function links(text: string): DetectedFacet[] {
   const found: DetectedFacet[] = [];
 
   for (const match of text.matchAll(/https?:\/\/[^\s<>]+/g)) {
-    let value = match[0].replace(/[.,;:!?]*$/u, "");
-
-    while (
-      value.endsWith(")") &&
-      (value.match(/\)/g)?.length ?? 0) > (value.match(/\(/g)?.length ?? 0)
-    )
-      value = value.slice(0, -1).replace(/[.,;:!?]*$/u, "");
+    const closingQuote = closingQuoteFor(text.charAt(match.index - 1));
+    const quoteEnd = closingQuote === undefined ? -1 : closingQuoteIndex(match[0], closingQuote);
+    const value = trimLinkEnd(quoteEnd > 0 ? match[0].slice(0, quoteEnd) : match[0]);
 
     found.push(facet(text, "link", match.index, match.index + value.length, value));
   }

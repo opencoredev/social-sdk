@@ -3,6 +3,8 @@ title: AI agent tools
 description: Expose a Social SDK client to AI agents as JSON Schema tools for the Vercel AI SDK or OpenAI, with dry-run writes by default.
 ---
 
+To let an AI agent post to social media safely, give it tools that preview a post before anything is sent, check every account against your own rules, and cap what the agent can do. `@opencoredev/social-sdk/ai`, part of the npm release 0.6.0, works this way by default: a write tool first returns a dry-run preview that asks the agent to show it to the user, and sends only when the agent calls again with `confirmWrite: true`. Set `writes: "preview"` and nothing is ever sent. Your `AuthorizationPolicy` decides which accounts each tenant and principal may use, `limits` caps how many calls and writes the agent gets, and an idempotency key backed by a durable store stops a retried publish from posting twice. The toolkit works with the [Vercel AI SDK](#vercel-ai-sdk), [OpenAI function calling](#openai-function-calling) and the [MCP server](/agents/mcp-server).
+
 `@opencoredev/social-sdk/ai` turns a configured client into agent tools. Each tool has a name, a description, a JSON Schema for its arguments, and a `call` that never throws. The same toolkit backs the [MCP server](/agents/mcp-server).
 
 ```ts

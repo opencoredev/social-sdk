@@ -104,3 +104,19 @@ test("passes mentions to the SDK only when the text has one", () => {
   );
   assert.ok(withMention.includes("options: { mentions }"));
 });
+
+test("ends a quoted link at its closing quote, keeping an apostrophe in the path", () => {
+  for (const [text, uri] of [
+    ['See "https://example.com" for details', "https://example.com"],
+    ["See “https://example.com” for details", "https://example.com"],
+    ["Voir «https://example.com».", "https://example.com"],
+    ["See 'https://example.com/it's' now", "https://example.com/it's"],
+    ["See 'https://example.com'—it's here", "https://example.com"],
+    ["(see “https://example.com/a_(b)”)", "https://example.com/a_(b)"],
+    ["no quotes https://example.com/rock'n'roll", "https://example.com/rock'n'roll"],
+  ] as const) {
+    const [link] = detectFacets(text);
+    assert.equal(link?.value, uri, text);
+    assert.equal(link?.text, uri, text);
+  }
+});
