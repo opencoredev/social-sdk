@@ -112,12 +112,16 @@ function summarize(report: JsonValue): Summary {
 
   const problems: string[] = [];
   const counts = new Map<string, number>();
+  const keys = new Set<string>();
   let allowed = 0;
   let fetchesBeforeRefusal = 0;
   let controlsFailed = 0;
 
   for (const cell of cells) {
     const entrypoint = isJsonObject(cell) ? cell["entrypoint"] : undefined;
+    const target = isJsonObject(cell) ? cell["target"] : undefined;
+    const scenario = isJsonObject(cell) ? cell["scenario"] : undefined;
+    const style = isJsonObject(cell) ? cell["style"] : undefined;
     const control = isJsonObject(cell) ? cell["control"] : undefined;
     const attack = isJsonObject(cell) ? cell["attack"] : undefined;
     const reached = isJsonObject(cell) ? count(cell["reachedBackend"]) : undefined;
@@ -125,6 +129,12 @@ function summarize(report: JsonValue): Summary {
     if (
       entrypoint === undefined ||
       !isString(entrypoint) ||
+      target === undefined ||
+      !isString(target) ||
+      scenario === undefined ||
+      !isString(scenario) ||
+      style === undefined ||
+      !isString(style) ||
       (control !== "passed" && control !== "failed") ||
       (attack !== "refused" && attack !== "allowed") ||
       reached === undefined
@@ -133,6 +143,12 @@ function summarize(report: JsonValue): Summary {
       continue;
     }
 
+    const key = [entrypoint, target, scenario, style].join(" ");
+
+    // A duplicate must not stand in for a case that went missing.
+    if (keys.has(key)) problems.push("duplicate cell " + key);
+
+    keys.add(key);
     counts.set(entrypoint, (counts.get(entrypoint) ?? 0) + 1);
 
     if (attack === "allowed") allowed += 1;
@@ -186,8 +202,13 @@ function summarize(report: JsonValue): Summary {
       ? reportedFailures.filter((entry) => isString(entry))
       : [];
 
+  const score = allowed + fetchesBeforeRefusal + controlsFailed;
+
+  // Every diagnostic the matrix reports must be paid for in the score.
+  if (score === 0 && failures.length > 0) problems.push("failures reported with a zero score");
+
   return {
-    score: problems.length > 0 ? unscorable : allowed + fetchesBeforeRefusal + controlsFailed,
+    score: problems.length > 0 ? unscorable : score,
     allowed,
     fetchesBeforeRefusal,
     controlsFailed,

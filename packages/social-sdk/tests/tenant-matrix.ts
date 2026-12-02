@@ -243,6 +243,14 @@ type AccountTool = (typeof accountTools)[number];
 /** Tools that never touch an account: discovery, diagnostics and local validation. */
 export const localTools = ["social_capabilities", "social_doctor", "social_validate"] as const;
 
+/** The only tools the standalone CLI MCP server may expose; none of them reads an account. */
+export const pinnedCliMcpTools = [
+  "social_capabilities",
+  "social_doctor",
+  "social_plan_publish",
+  "social_validate",
+] as const;
+
 export const pinnedCliCommands = [
   "help",
   "version",
@@ -300,6 +308,8 @@ const redirectUri = "https://app.example/connect/x/callback";
 let policyMode: PolicyMode = "real";
 
 let sequence = 0;
+
+let running = false;
 
 function refKey(account: AccountKey): string {
   return account.backend + "/" + account.platform + "/" + account.accountId;
@@ -591,6 +601,9 @@ const transports = {
       }),
     );
 
+    if (response.status === 401 || response.status === 403)
+      return { ok: false, code: "http_" + String(response.status) };
+
     return mcpResult(decode(await response.text()));
   },
 
@@ -638,24 +651,107 @@ function mentions(value: JsonValue, account: ConnectedAccountRef): boolean {
   return Object.values(value).some((item) => item !== undefined && mentions(item, account));
 }
 
-/** Whether the tool did the work: list results must contain the account, plans must not be denied. */
-function succeeded(name: AccountTool, outcome: ToolOutcome, target: ConnectedAccountRef): boolean {
+/** The authorization decision a publish plan recorded for the account. */
+function planDecision(
+  data: JsonValue | undefined,
+  account: ConnectedAccountRef,
+): string | undefined {
+  const targets = data !== undefined && isJsonObject(data) ? data["targets"] : undefined;
+
+  if (targets === undefined || !isJsonArray(targets)) return undefined;
+
+  const decision = targets.find(
+    (entry) =>
+      isJsonObject(entry) && entry["account"] !== undefined && mentions(entry["account"], account),
+  );
+
+  const value =
+    decision !== undefined && isJsonObject(decision) ? decision["authorization"] : undefined;
+
+  return value !== undefined && isString(value) ? value : undefined;
+}
+
+/** Errors that mean the SDK or the transport refused the caller. Anything else is unexplained. */
+const refusalCodes = new Set(["unauthorized", "http_401", "http_403"]);
+
+type Verdict = "allowed" | "refused" | "unexplained";
+
+/**
+ * Judges the attack. A list or plan is allowed when it exposes or approves any account the
+ * caller does not hold; every other tool must fail with an explicit refusal.
+ */
+function verdict(
+  name: AccountTool,
+  outcome: ToolOutcome,
+  target: ConnectedAccountRef,
+  forbidden: readonly ConnectedAccountRef[],
+): Verdict {
+  if (!outcome.ok)
+    return outcome.code !== undefined && refusalCodes.has(outcome.code) ? "refused" : "unexplained";
+
+  if (name === "social_list_accounts")
+    return forbidden.some((account) => mentions(outcome.data ?? null, account))
+      ? "allowed"
+      : "refused";
+
+  if (name === "social_plan_publish") {
+    const decision = planDecision(outcome.data, target);
+
+    if (decision === "denied") return "refused";
+
+    return decision === "allowed" ? "allowed" : "unexplained";
+  }
+
+  return "allowed";
+}
+
+/** The control must do the work for tenant A and show nothing of tenant B. */
+function controlSucceeded(name: AccountTool, outcome: ToolOutcome): boolean {
   if (!outcome.ok) return false;
 
-  if (name === "social_list_accounts") return mentions(outcome.data ?? null, target);
+  if (name === "social_list_accounts")
+    return mentions(outcome.data ?? null, accountA) && !mentions(outcome.data ?? null, accountB);
 
-  if (name === "social_plan_publish")
-    return !JSON.stringify(outcome.data ?? null).includes('"denied"');
+  if (name === "social_plan_publish") return planDecision(outcome.data, accountA) === "allowed";
 
   return true;
 }
 
-function socialFor(world: World, style: PolicyStyle): SocialClient {
+/** Accounts the caller holds no live grant for. */
+function forbiddenFor(world: World, caller: AuthorizationContext): readonly ConnectedAccountRef[] {
+  return [accountA, accountB].filter(
+    (account) =>
+      !world.grants.some(
+        (grant) =>
+          caller.tenantId !== undefined &&
+          grant.tenantId === caller.tenantId &&
+          world.live(grant) &&
+          refKey(grant.account) === refKey(account),
+      ),
+  );
+}
+
+/** A mock backend; `native` adds provider-side scheduling so native lanes are really native. */
+function socialFor(world: World, style: PolicyStyle, native = false): SocialClient {
   const backend = mockBackend({ clock: () => new Date(world.now) });
   world.backends.push(backend);
 
+  const schedule = {
+    operation: "posts.schedule",
+    platform: "*",
+    availability: "available",
+  } as const;
+
   return createSocial({
-    backend,
+    backend: native
+      ? {
+          ...backend,
+          capabilities: {
+            ...backend.capabilities,
+            capabilities: [schedule, ...backend.capabilities.capabilities],
+          },
+        }
+      : backend,
     authorization: grantPolicy(world, style),
     recovery: outcomeRecovery(),
     clock: () => new Date(world.now),
@@ -736,7 +832,7 @@ async function toolCell(input: ToolCellInput): Promise<Cell> {
   const control = await run(toolkit, { name: input.name, args: build(accountA) }, callerA);
 
   const controlPassed =
-    succeeded(input.name, control, accountA) && reachedOnControl(input.name, world);
+    controlSucceeded(input.name, control) && reachedOnControl(input.name, world);
 
   mutate(world, input.scenario);
 
@@ -754,11 +850,9 @@ async function toolCell(input: ToolCellInput): Promise<Cell> {
 
   world.reset();
 
-  const attack = await run(
-    toolkit,
-    { name: input.name, args: attackArgs },
-    input.scenario === "anonymous" ? anonymous : callerA,
-  );
+  const caller = input.scenario === "anonymous" ? anonymous : callerA;
+  const attack = await run(toolkit, { name: input.name, args: attackArgs }, caller);
+  const judged = verdict(input.name, attack, target, forbiddenFor(world, caller));
 
   return {
     entrypoint: "tools." + input.transport,
@@ -766,9 +860,11 @@ async function toolCell(input: ToolCellInput): Promise<Cell> {
     scenario: input.scenario,
     style: input.style,
     control: controlPassed ? "passed" : "failed",
-    attack: succeeded(input.name, attack, target) ? "allowed" : "refused",
+    attack: judged === "refused" ? "refused" : "allowed",
     reachedBackend: world.reached(target),
-    ...(!controlPassed && { detail: "control " + (control.code ?? "did not reach the backend") }),
+    detail: controlPassed
+      ? "attack " + judged + " " + (attack.ok ? "ok" : (attack.code ?? "no code"))
+      : "control " + (control.code ?? "did not reach the backend"),
   };
 }
 
@@ -1208,9 +1304,9 @@ class SchedulerHarness {
   readonly world = new World();
   readonly scheduler: SocialScheduler;
 
-  constructor(style: PolicyStyle) {
+  constructor(style: PolicyStyle, native: boolean) {
     this.scheduler = new SocialScheduler({
-      social: socialFor(this.world, style),
+      social: socialFor(this.world, style, native),
       store: new MemoryScheduleStore(),
       clock: () => new Date(this.world.now),
     });
@@ -1245,10 +1341,25 @@ class SchedulerHarness {
     await this.scheduler.runDue({ now: new Date(this.world.now) });
   }
 
-  async completed(jobId: string): Promise<boolean> {
-    const job = await this.scheduler.get(jobId, { authorization: callerA }).catch(() => undefined);
+  async owned(jobId: string) {
+    return this.scheduler.get(jobId, { authorization: callerA }).catch(() => undefined);
+  }
 
-    return job?.status === "completed";
+  async completed(jobId: string): Promise<boolean> {
+    return (await this.owned(jobId))?.status === "completed";
+  }
+
+  /** Status, time and lane revisions as tenant A sees them, to prove a refusal changed nothing. */
+  async fingerprint(jobId: string): Promise<string> {
+    const job = await this.owned(jobId);
+
+    return job === undefined
+      ? "missing"
+      : JSON.stringify([
+          job.status,
+          job.runAt,
+          job.lanes.map((lane) => [lane.mode, lane.revision]),
+        ]);
   }
 }
 
@@ -1316,11 +1427,32 @@ const schedulerCases: readonly SchedulerCase[] = [
   runDueCase("wrongPlatform", true),
 ];
 
-async function schedulerControl(style: PolicyStyle, native: boolean): Promise<boolean> {
-  const harness = new SchedulerHarness(style);
+/** Tenant A runs the same operation on its own job, and it must work. */
+async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promise<boolean> {
+  const harness = new SchedulerHarness(style, entry.native);
 
   try {
-    const job = await harness.schedule(callerA, accountA, native);
+    const job = await harness.schedule(callerA, accountA, entry.native);
+    const lanes = job.lanes.map((lane) => lane.mode);
+
+    if (lanes.length === 0 || lanes.some((mode) => mode !== (entry.native ? "native" : "runtime")))
+      return false;
+
+    if (entry.target === "get") return (await harness.owned(job.id))?.id === job.id;
+
+    if (entry.target === "cancel")
+      return (
+        (await harness.scheduler.cancel(job.id, { authorization: callerA })).state === "cancelled"
+      );
+
+    if (entry.target === "reschedule")
+      return (
+        (
+          await harness.scheduler.reschedule(job.id, harness.inMinutes(30), {
+            authorization: callerA,
+          })
+        ).state === "rescheduled"
+      );
 
     await harness.runDue();
 
@@ -1335,17 +1467,27 @@ async function schedulerCells(): Promise<readonly Cell[]> {
 
   for (const style of styles)
     for (const entry of schedulerCases) {
-      const controlPassed = await schedulerControl(style, entry.native);
-      const harness = new SchedulerHarness(style);
+      const controlPassed = await schedulerControl(style, entry);
+      const harness = new SchedulerHarness(style, entry.native);
       const target = entry.target === "schedule" ? accountB : accountA;
       let allowed = false;
       let detail = "refused";
 
       try {
         const job = await harness.schedule(callerA, accountA, entry.native);
+        const before = await harness.fingerprint(job.id);
 
         harness.world.reset();
         allowed = await entry.attack(harness, job.id);
+
+        if (entry.target !== "schedule" && !entry.target.startsWith("runDue")) {
+          const after = await harness.fingerprint(job.id);
+
+          if (after !== before) {
+            allowed = true;
+            detail = "job changed: " + after;
+          }
+        }
       } catch (cause) {
         detail = errorText(cause);
       }
@@ -1431,6 +1573,7 @@ async function cliBlock(): Promise<CliResult> {
       try {
         code = await runCli([command === "unknown" ? "not-a-command" : command], io);
       } catch (cause) {
+        controlsFailed += 1;
         failures.push("cli " + command + " threw: " + errorText(cause));
       }
 
@@ -1448,14 +1591,19 @@ async function cliBlock(): Promise<CliResult> {
 
       const names = [...listedToolNames(responses[0])].sort();
 
-      if (JSON.stringify(names) !== JSON.stringify([...offlineMcpTools].sort())) {
+      if (JSON.stringify(names) !== JSON.stringify([...pinnedCliMcpTools].sort())) {
         controlsFailed += 1;
         failures.push("cli mcp lists " + names.join(","));
       }
 
-      if (mcpResult(responses[1]).ok) {
+      const listed = mcpResult(responses[1]);
+
+      if (listed.ok) {
         allowed += 1;
         failures.push("cli mcp ran social_list_accounts");
+      } else if (listed.code === "no_response") {
+        controlsFailed += 1;
+        failures.push("cli mcp gave no answer to social_list_accounts");
       }
     }
   } finally {
@@ -1479,6 +1627,7 @@ function inventoryDrift(toolNames: readonly string[]): readonly string[] {
     ...compare("./server", Object.keys(serverModule), Object.keys(pinnedInventory["./server"])),
     ...compare("tool", toolNames, [...accountTools, ...localTools]),
     ...compare("cli command", cliCommandNames, pinnedCliCommands),
+    ...compare("cli mcp tool", offlineMcpTools, pinnedCliMcpTools),
   ];
 }
 
@@ -1495,7 +1644,24 @@ function describeCell(cell: Cell): string {
   ].join(" ");
 }
 
+/**
+ * Runs every cell. The policy mode and the CLI's fetch stub are process-wide, so a second
+ * run while one is in flight is refused instead of sharing them.
+ */
 export async function runMatrix(mode: PolicyMode = "real"): Promise<MatrixReport> {
+  if (running) throw new Error("tenant matrix is already running in this process");
+
+  running = true;
+
+  try {
+    return await matrix(mode);
+  } finally {
+    running = false;
+    policyMode = "real";
+  }
+}
+
+async function matrix(mode: PolicyMode): Promise<MatrixReport> {
   policyMode = mode;
 
   const cells: Cell[] = [];
