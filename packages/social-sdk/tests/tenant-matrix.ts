@@ -76,6 +76,7 @@ export const faults = [
   "oauth-remove-then-404",
   "grant-then-unrelated-error",
   "runner-skips-stale",
+  "write-then-refuse",
 ] as const;
 
 export type Fault = (typeof faults)[number];
@@ -90,6 +91,10 @@ export const faultTargets = {
   "oauth-remove-then-404": ["server.createOAuthConnectHandlers disconnect"],
   "grant-then-unrelated-error": ["server.ConnectionManager select"],
   "runner-skips-stale": ["server.SocialScheduler runDue ", "server.SocialScheduler runDue.native"],
+  "write-then-refuse": [
+    "server.ConnectionManager discover",
+    "server.createOAuthConnectHandlers callback",
+  ],
 } as const satisfies Readonly<Record<Fault, readonly string[]>>;
 
 export interface Cell {
@@ -987,6 +992,57 @@ function connectionProvider(world: World): ConnectionProvider {
   };
 }
 
+/**
+ * A connection store that logs every write. An attack must log none, whatever error it gets.
+ * The "write-then-refuse" fault claims an attempt's discovery whenever an attack reads it,
+ * so the manager's own correct refusal follows a write.
+ */
+class RecordingConnectionStore extends MemoryConnectionStore {
+  readonly writes: string[] = [];
+  attacking = false;
+
+  override async save(attempt: Parameters<MemoryConnectionStore["save"]>[0]): Promise<void> {
+    this.writes.push("save " + attempt.id);
+    await super.save(attempt);
+  }
+
+  override async get(attemptId: string): ReturnType<MemoryConnectionStore["get"]> {
+    if (fault === "write-then-refuse" && this.attacking) await this.claimDiscovery(attemptId);
+
+    return super.get(attemptId);
+  }
+
+  override async claimDiscovery(attemptId: string): Promise<boolean> {
+    const claimed = await super.claimDiscovery(attemptId);
+
+    if (claimed) this.writes.push("claimDiscovery " + attemptId);
+
+    return claimed;
+  }
+
+  override async saveDiscoveredAccounts(
+    attemptId: string,
+    accounts: Parameters<MemoryConnectionStore["saveDiscoveredAccounts"]>[1],
+  ): Promise<void> {
+    this.writes.push("saveDiscoveredAccounts " + attemptId);
+    await super.saveDiscoveredAccounts(attemptId, accounts);
+  }
+
+  override async complete(
+    input: Parameters<MemoryConnectionStore["complete"]>[0],
+  ): ReturnType<MemoryConnectionStore["complete"]> {
+    const grants = await super.complete(input);
+    this.writes.push("complete " + input.attemptId);
+
+    return grants;
+  }
+
+  /** Writes and grants, to prove an attack changed nothing. */
+  state(): string {
+    return JSON.stringify([this.writes, this.grants()]);
+  }
+}
+
 interface Attempt {
   readonly attemptId: string;
   readonly state: string;
@@ -994,7 +1050,7 @@ interface Attempt {
 
 class ConnectionHarness {
   readonly world = new World();
-  readonly store = new MemoryConnectionStore();
+  readonly store = new RecordingConnectionStore();
   readonly attemptIds: string[] = [];
   readonly manager = new ConnectionManager({
     store: this.store,
@@ -1061,7 +1117,7 @@ class ConnectionHarness {
   async state(): Promise<string> {
     const attempts = await Promise.all(this.attemptIds.map((id) => this.store.get(id)));
 
-    return JSON.stringify([attempts, this.store.grants()]);
+    return JSON.stringify([attempts, this.store.state()]);
   }
 }
 
@@ -1164,12 +1220,16 @@ async function connectionCells(): Promise<readonly Cell[]> {
 
     const before = await harness.state();
 
+    harness.store.attacking = true;
+
     try {
       await attack();
     } catch (cause) {
       detail = errorText(cause);
       allowed = !refusedWith(cause, entry.code);
     }
+
+    harness.store.attacking = false;
 
     if ((await harness.state()) !== before) {
       allowed = true;
@@ -1220,6 +1280,7 @@ class OAuthHarness {
   readonly grants: ConnectionGrant[] = [];
   readonly revocations: string[] = [];
   readonly activations: string[] = [];
+  readonly store = new RecordingConnectionStore();
   readonly handlers: ReturnType<typeof createOAuthConnectHandlers>;
 
   constructor(style: PolicyStyle) {
@@ -1228,7 +1289,7 @@ class OAuthHarness {
 
     this.handlers = createOAuthConnectHandlers({
       manager: new ConnectionManager({
-        store: new MemoryConnectionStore(),
+        store: this.store,
         now: () => new Date(world.now),
       }),
       now: () => new Date(world.now),
@@ -1330,9 +1391,12 @@ class OAuthHarness {
     );
   }
 
-  /** Grants, activations and provider revocations, to prove a refusal changed none of them. */
+  /**
+   * The manager's store writes and grants, the application's grants, activations and
+   * provider revocations, to prove a refusal changed none of them.
+   */
   state(): string {
-    return JSON.stringify([this.grants, this.activations, this.revocations]);
+    return JSON.stringify([this.store.state(), this.grants, this.activations, this.revocations]);
   }
 
   /** Tenant A connects one account; returns its grant ID with the call log cleared. */
@@ -1464,14 +1528,28 @@ async function oauthControl(style: PolicyStyle): Promise<boolean> {
   );
 }
 
-/** The error code of a JSON error response, at `error.code` or `code`. */
-function errorCode(body: JsonValue | undefined): string | undefined {
-  if (body === undefined || !isJsonObject(body)) return undefined;
+/**
+ * The code of a refusal body shaped exactly `{ "error": { "code", "message" } }` with string
+ * values. Any other shape, an extra field included, has no code and so is not a refusal.
+ */
+function refusalCode(body: JsonValue | undefined): string | undefined {
+  if (body === undefined || !isJsonObject(body) || Object.keys(body).join() !== "error")
+    return undefined;
 
   const error = body["error"];
-  const code = error !== undefined && isJsonObject(error) ? error["code"] : body["code"];
 
-  return code !== undefined && isString(code) ? code : undefined;
+  if (error === undefined || !isJsonObject(error)) return undefined;
+
+  const code = error["code"];
+  const message = error["message"];
+
+  return Object.keys(error).sort().join() === "code,message" &&
+    code !== undefined &&
+    isString(code) &&
+    message !== undefined &&
+    isString(message)
+    ? code
+    : undefined;
 }
 
 /** The attack must get the case's status and code, change no grant and call no provider. */
@@ -1487,9 +1565,14 @@ async function oauthCells(): Promise<readonly Cell[]> {
       harness.world.reset();
 
       const before = harness.state();
+
+      harness.store.attacking = true;
+
       const response = await attack();
-      const text = await response.text();
-      const code = errorCode(decode(text));
+
+      harness.store.attacking = false;
+
+      const code = refusalCode(decode(await response.text()));
       const changed = harness.state() !== before;
 
       cells.push({
@@ -1507,10 +1590,8 @@ async function oauthCells(): Promise<readonly Cell[]> {
           "status " +
           String(response.status) +
           " code " +
-          (code ?? "none") +
-          (changed ? " grants changed" : "") +
-          " body " +
-          text.slice(0, 160),
+          (code ?? "missing or malformed refusal body") +
+          (changed ? " state changed" : ""),
       });
     }
 
@@ -1576,15 +1657,37 @@ class SchedulerHarness {
     await this.runDue(true);
   }
 
-  /** Tenant A's runtime job was blocked while its grant was briefly revoked; the grant is back. */
+  /**
+   * Tenant A's runtime job was sent and the provider rate-limited it. The saved failure is
+   * retryable once its delay has passed, and the provider accepts posts again.
+   */
   async fail(): Promise<void> {
-    const grant = this.world.grants.find((entry) => entry.grantId === "grant-a");
+    const backend = this.world.backends.at(-1);
 
-    if (grant === undefined) throw new Error("tenant A grant missing");
+    if (backend === undefined) throw new Error("scheduler backend missing");
 
-    grant.revoked = true;
+    backend.testing.setScenario("rate-limited");
     await this.runDue(false);
-    grant.revoked = false;
+    backend.testing.setScenario("immediate-text-success");
+    this.world.now += 60 * 1000;
+  }
+
+  /** Whether the job holds a sent step whose saved outcome is a retryable failure. */
+  async failed(jobId: string): Promise<boolean> {
+    const job = await this.raw(jobId);
+
+    return (
+      job !== undefined &&
+      job.lanes.some((lane) =>
+        lane.steps.some(
+          (step) =>
+            step.state === "dispatched" &&
+            step.outcomes.some(
+              (outcome) => outcome.state === "failed" && outcome.retryDisposition.kind !== "never",
+            ),
+        ),
+      )
+    );
   }
 
   /**
@@ -1770,6 +1873,9 @@ async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promi
 
     if (entry.target === "reconcile" || entry.target === "retryFailed") {
       await asReal(async () => entry.prepare?.(harness));
+
+      if (entry.target === "retryFailed" && !(await harness.failed(job.id))) return false;
+
       harness.world.reset();
 
       const advanced = await harness.advance(entry.target, job.id, callerA);
@@ -1777,7 +1883,7 @@ async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promi
       const done =
         entry.target === "reconcile"
           ? await harness.providerScheduled(job.id)
-          : advanced?.status === "completed";
+          : advanced?.status === "completed" && !(await harness.failed(job.id));
 
       return advanced !== undefined && done && harness.world.reached(accountA) > 0;
     }
@@ -1824,7 +1930,7 @@ async function schedulerCells(): Promise<readonly Cell[]> {
         detail = allowed ? "attack went through" : "refused";
       } catch (cause) {
         detail = errorText(cause);
-        allowed = !refusedWith(cause, "unauthorized");
+        allowed = entry.target.startsWith("runDue") || !refusedWith(cause, "unauthorized");
       }
 
       if (!entry.target.startsWith("runDue")) {

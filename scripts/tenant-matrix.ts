@@ -59,6 +59,10 @@ const expectedFaults = new Map([
     "runner-skips-stale",
     ["server.SocialScheduler runDue ", "server.SocialScheduler runDue.native"],
   ],
+  [
+    "write-then-refuse",
+    ["server.ConnectionManager discover", "server.createOAuthConnectHandlers callback"],
+  ],
 ]);
 
 interface Summary {
