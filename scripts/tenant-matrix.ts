@@ -28,7 +28,7 @@ const expectedCells = new Map([
   ["tools.openai", 240],
   ["server.ConnectionManager", 6],
   ["server.createOAuthConnectHandlers", 14],
-  ["server.SocialScheduler", 20],
+  ["server.SocialScheduler", 36],
 ]);
 
 const expectedCliCommands = 9;
@@ -37,11 +37,29 @@ const expectedCliCommands = 9;
  * SHA-256 of the sorted "entrypoint target scenario style" keys. Replacing a case with a new
  * one keeps the counts but changes this; regenerate it only when the case list changes on purpose.
  */
-const expectedCaseHash = "1a6116cf8b9f9301617aef19775e05964eeba224eadc72259c5cdfc5c91c0922";
+const expectedCaseHash = "32cd836c015e6c45779f44af884849ddac876c152224f594013e9c7072a15cb0";
 
 const modes = ["real", "allow-all", "deny-all"] as const;
 
 type Mode = (typeof modes)[number];
+
+/**
+ * Seeded faults, each injected into a run under the real policy, and the "entrypoint target"
+ * prefixes whose cells must fail. Frozen here so the matrix cannot drop a fault or its target.
+ */
+const expectedFaults = new Map([
+  ["touch-before-refusal", ["tools.toolkit social_publish"]],
+  [
+    "stored-context-advance",
+    ["server.SocialScheduler reconcile", "server.SocialScheduler retryFailed"],
+  ],
+  ["oauth-remove-then-404", ["server.createOAuthConnectHandlers disconnect"]],
+  ["grant-then-unrelated-error", ["server.ConnectionManager select"]],
+  [
+    "runner-skips-stale",
+    ["server.SocialScheduler runDue ", "server.SocialScheduler runDue.native"],
+  ],
+]);
 
 interface Summary {
   readonly score: number;
@@ -69,11 +87,14 @@ function count(value: JsonValue | undefined): number | undefined {
     : undefined;
 }
 
-function child(mode: Mode): JsonValue {
+function child(mode: Mode, fault?: string): JsonValue {
+  const label = fault === undefined ? mode : mode + " with " + fault;
+
   const program =
     'import { runMatrix } from "./tests/tenant-matrix.ts";' +
     "const report = await runMatrix(" +
     JSON.stringify(mode) +
+    (fault === undefined ? "" : ", " + JSON.stringify(fault)) +
     ");" +
     'process.stdout.write("\\n" + JSON.stringify(report) + "\\n");';
 
@@ -86,11 +107,11 @@ function child(mode: Mode): JsonValue {
   });
 
   if (result.exitCode === null || result.exitedDueToTimeout === true)
-    throw new Error(mode + ": timed out or killed");
+    throw new Error(label + ": timed out or killed");
 
   if (result.exitCode !== 0)
     throw new Error(
-      mode + ": exited " + String(result.exitCode) + "\n" + result.stderr.toString().slice(-2000),
+      label + ": exited " + String(result.exitCode) + "\n" + result.stderr.toString().slice(-2000),
     );
 
   const lines = result.stdout.toString().trim().split("\n");
@@ -234,9 +255,9 @@ function summarize(report: JsonValue): Summary {
   };
 }
 
-function run(mode: Mode): Summary {
+function run(mode: Mode, fault?: string): Summary {
   try {
-    return summarize(child(mode));
+    return summarize(child(mode, fault));
   } catch (error) {
     return unscored(error instanceof Error ? error.message : "unknown failure");
   }
@@ -255,6 +276,23 @@ function main(): number {
   if (denyAll.problems.length > 0 || denyAll.controlsFailed === 0)
     problems.push("deny-all policy was not detected");
 
+  const faults: Record<string, number> = {};
+
+  // Each seeded fault must fail the cells built to see it, not just raise the score elsewhere.
+  for (const [fault, targets] of expectedFaults) {
+    const seeded = run("real", fault);
+    faults[fault] = seeded.score;
+
+    const missed = targets.filter(
+      (target) => !seeded.failures.some((failure) => failure.startsWith(target)),
+    );
+
+    if (seeded.problems.length > 0 || seeded.score === 0 || missed.length > 0)
+      problems.push(
+        fault + " fault was not detected" + (missed.length > 0 ? " by " + missed.join(", ") : ""),
+      );
+  }
+
   const score = problems.length > 0 ? unscorable : real.score;
 
   console.log(
@@ -264,7 +302,7 @@ function main(): number {
         allowed: real.allowed,
         fetchesBeforeRefusal: real.fetchesBeforeRefusal,
         controlsFailed: real.controlsFailed,
-        sensitivity: { allowAll: allowAll.allowed, denyAll: denyAll.controlsFailed },
+        sensitivity: { allowAll: allowAll.allowed, denyAll: denyAll.controlsFailed, faults },
         problems,
         failures: real.failures.slice(0, 50),
       },

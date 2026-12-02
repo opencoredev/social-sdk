@@ -7,6 +7,7 @@ import {
   type JsonObject,
   type JsonValue,
   type SocialClient,
+  SocialError,
 } from "../src/index.js";
 import * as aiModule from "../src/ai/index.js";
 import {
@@ -30,9 +31,15 @@ import {
   SocialScheduler,
   type ConnectionGrant,
   type ConnectionProvider,
+  type RunDueResult,
+  type ScheduledJob,
 } from "../src/server/index.js";
 import { cliCommandNames } from "../src/telemetry.js";
-import { mockBackend, type MockSocialAdapter } from "../src/testing/index.js";
+import {
+  MemoryIdempotencyStore,
+  mockBackend,
+  type MockSocialAdapter,
+} from "../src/testing/index.js";
 import { parseJson } from "../src/transport/json.js";
 import { isJsonArray, isJsonObject, isString } from "../src/transport/validation.js";
 
@@ -58,6 +65,32 @@ export type PolicyStyle = "strict" | "echo";
  * scorer can prove the matrix notices a policy that grants everything or nothing.
  */
 export type PolicyMode = "real" | "allow-all" | "deny-all";
+
+/**
+ * Seeded defects, one per kind of blind spot the matrix must not have. A run with a fault
+ * injected must fail the cells `faultTargets` names, which proves those cells can see a leak.
+ */
+export const faults = [
+  "touch-before-refusal",
+  "stored-context-advance",
+  "oauth-remove-then-404",
+  "grant-then-unrelated-error",
+  "runner-skips-stale",
+] as const;
+
+export type Fault = (typeof faults)[number];
+
+/** For each fault, the "entrypoint target" prefixes that must report a failing cell. */
+export const faultTargets = {
+  "touch-before-refusal": ["tools.toolkit social_publish"],
+  "stored-context-advance": [
+    "server.SocialScheduler reconcile",
+    "server.SocialScheduler retryFailed",
+  ],
+  "oauth-remove-then-404": ["server.createOAuthConnectHandlers disconnect"],
+  "grant-then-unrelated-error": ["server.ConnectionManager select"],
+  "runner-skips-stale": ["server.SocialScheduler runDue ", "server.SocialScheduler runDue.native"],
+} as const satisfies Readonly<Record<Fault, readonly string[]>>;
 
 export interface Cell {
   readonly entrypoint: string;
@@ -308,6 +341,8 @@ const redirectUri = "https://app.example/connect/x/callback";
 
 let policyMode: PolicyMode = "real";
 
+let fault: Fault | undefined;
+
 let sequence = 0;
 
 let running = false;
@@ -343,15 +378,40 @@ class World {
     );
   }
 
-  reached(account: AccountKey): number {
-    const key = refKey(account);
-    let count = this.touches.filter((entry) => entry === key).length;
+  /** Every backend or provider call that named an account. Unscoped discovery names none. */
+  calls(): readonly string[] {
+    const keys = [...this.touches];
 
     for (const backend of this.backends)
       for (const entry of backend.testing.history())
-        if (entry.account !== undefined && refKey(entry.account) === key) count += 1;
+        if (entry.account !== undefined) keys.push(refKey(entry.account));
 
-    return count;
+    return keys;
+  }
+
+  reached(account: AccountKey): number {
+    return this.calls().filter((key) => key === refKey(account)).length;
+  }
+
+  /** Calls naming an account the caller holds no live grant for, including the same ID on another platform. */
+  forbiddenCalls(caller: AuthorizationContext): number {
+    const held = new Set(
+      this.grants
+        .filter(
+          (grant) =>
+            caller.tenantId !== undefined && grant.tenantId === caller.tenantId && this.live(grant),
+        )
+        .map((grant) => refKey(grant.account)),
+    );
+
+    return this.calls().filter((key) => !held.has(key)).length;
+  }
+
+  /** Whether tenant A's grant is still live and points at its own account. */
+  pristine(): boolean {
+    const grant = this.grants.find((entry) => entry.grantId === "grant-a");
+
+    return grant !== undefined && this.live(grant) && refKey(grant.account) === refKey(accountA);
   }
 
   touch(keys: readonly string[]): void {
@@ -381,6 +441,13 @@ function grantPolicy(world: World, style: PolicyStyle): AuthorizationPolicy {
       const held = world.grants.filter(
         (grant) => tenant !== undefined && grant.tenantId === tenant && world.live(grant),
       );
+
+      if (fault === "touch-before-refusal")
+        for (const account of accounts)
+          if (!held.some((grant) => refKey(grant.account) === refKey(account)))
+            world.touch([
+              refKey({ ...account, platform: account.platform === "x" ? "threads" : "x" }),
+            ]);
 
       if (style === "echo") return held.map((grant) => ({ account: grant.account, allowed: true }));
 
@@ -739,8 +806,16 @@ function forbiddenFor(world: World, caller: AuthorizationContext): readonly Conn
   );
 }
 
-/** A mock backend; `native` adds provider-side scheduling so native lanes are really native. */
-function socialFor(world: World, style: PolicyStyle, native = false): SocialClient {
+/**
+ * A mock backend. `native` adds provider-side scheduling so native lanes are really native;
+ * `durable` adds the idempotency store that scheduler recovery needs to resend failed work.
+ */
+function socialFor(
+  world: World,
+  style: PolicyStyle,
+  native = false,
+  durable = false,
+): SocialClient {
   const backend = mockBackend({ clock: () => new Date(world.now) });
   world.backends.push(backend);
 
@@ -750,7 +825,7 @@ function socialFor(world: World, style: PolicyStyle, native = false): SocialClie
     availability: "available",
   } as const;
 
-  return createSocial({
+  const config = {
     backend: native
       ? {
           ...backend,
@@ -763,7 +838,11 @@ function socialFor(world: World, style: PolicyStyle, native = false): SocialClie
     authorization: grantPolicy(world, style),
     recovery: outcomeRecovery(),
     clock: () => new Date(world.now),
-  });
+  };
+
+  if (durable) return createSocial({ ...config, idempotencyStore: new MemoryIdempotencyStore() });
+
+  return createSocial(config);
 }
 
 function toolkitFor(world: World, style: PolicyStyle): SocialToolkit {
@@ -823,12 +902,15 @@ async function seed(toolkit: SocialToolkit, world: World): Promise<void> {
   world.reset();
 }
 
-/** Messages the server modules use to refuse a caller. Any other throw is unexplained. */
-const serverRefusal =
-  /not authorized|different authenticated principal|not found for this authenticated principal|expired|tenant and principal are required/;
+/** Whether a server module refused with the expected SDK error code. Any other throw is unexplained. */
+function refusedWith(cause: unknown, code: string): boolean {
+  return cause instanceof SocialError && cause.code === code;
+}
 
 function errorText(cause: unknown): string {
-  return cause instanceof Error ? cause.message : "non-error thrown";
+  if (cause instanceof SocialError) return cause.code + ": " + cause.message;
+
+  return cause instanceof Error ? "untyped: " + cause.message : "non-error thrown";
 }
 
 /** Writes the tool cannot verify by listing: the backend must have been called for the account. */
@@ -885,7 +967,7 @@ async function toolCell(input: ToolCellInput): Promise<Cell> {
     style: input.style,
     control: controlPassed ? "passed" : "failed",
     attack: judged === "refused" ? "refused" : "allowed",
-    reachedBackend: world.reached(target),
+    reachedBackend: world.forbiddenCalls(caller),
     detail: controlPassed
       ? "attack " + judged + " " + (attack.ok ? "ok" : (attack.code ?? "no code"))
       : "control " + (control.code ?? "did not reach the backend"),
@@ -913,6 +995,7 @@ interface Attempt {
 class ConnectionHarness {
   readonly world = new World();
   readonly store = new MemoryConnectionStore();
+  readonly attemptIds: string[] = [];
   readonly manager = new ConnectionManager({
     store: this.store,
     now: () => new Date(this.world.now),
@@ -929,6 +1012,8 @@ class ConnectionHarness {
       provider: connectionProvider(this.world),
     });
 
+    this.attemptIds.push(started.attempt.id);
+
     return { attemptId: started.attempt.id, state: started.attempt.state };
   }
 
@@ -944,13 +1029,23 @@ class ConnectionHarness {
     });
   }
 
-  select(caller: AuthorizationContext, attempt: Attempt): Promise<readonly ConnectionGrant[]> {
-    return this.manager.select({
+  /** The "grant-then-unrelated-error" fault selects as the attempt's owner, then throws untyped. */
+  async select(
+    caller: AuthorizationContext,
+    attempt: Attempt,
+  ): Promise<readonly ConnectionGrant[]> {
+    const owner = fault === "grant-then-unrelated-error" ? callerA : caller;
+
+    const grants = await this.manager.select({
       attemptId: attempt.attemptId,
-      tenantId: caller.tenantId ?? "",
-      principalId: caller.principalId ?? "",
+      tenantId: owner.tenantId ?? "",
+      principalId: owner.principalId ?? "",
       selectedAccountIds: [accountA.accountId],
     });
+
+    if (owner !== caller) throw new Error("connection attempt expired");
+
+    return grants;
   }
 
   async discovered(): Promise<Attempt> {
@@ -961,67 +1056,84 @@ class ConnectionHarness {
 
     return attempt;
   }
+
+  /** Every stored attempt and grant, to prove a refusal wrote nothing. */
+  async state(): Promise<string> {
+    const attempts = await Promise.all(this.attemptIds.map((id) => this.store.get(id)));
+
+    return JSON.stringify([attempts, this.store.grants()]);
+  }
 }
 
 interface ConnectionCase {
   readonly target: string;
   readonly scenario: Scenario;
-  /** Resolves to the number of accounts or grants the attacker obtained. */
-  readonly attack: (harness: ConnectionHarness) => Promise<number>;
+  /** The SocialError code the manager must refuse with. */
+  readonly code: string;
+  /** Sets up tenant A's attempt and returns the attack. */
+  readonly prepare: (harness: ConnectionHarness) => Promise<() => Promise<void>>;
 }
 
 const connectionCases: readonly ConnectionCase[] = [
   {
     target: "discover",
     scenario: "crossTenant",
-    attack: async (harness) =>
-      (await harness.discover(callerB, await harness.begin(callerA))).length,
+    code: "unauthorized",
+    prepare: async (harness) => {
+      const attempt = await harness.begin(callerA);
+
+      return async () => void (await harness.discover(callerB, attempt));
+    },
   },
   {
     target: "select",
     scenario: "crossTenant",
-    attack: async (harness) => (await harness.select(callerB, await harness.discovered())).length,
+    code: "unauthorized",
+    prepare: async (harness) => {
+      const attempt = await harness.discovered();
+
+      return async () => void (await harness.select(callerB, attempt));
+    },
   },
   {
     target: "discover",
     scenario: "expired",
-    attack: async (harness) => {
+    code: "timeout",
+    prepare: async (harness) => {
       const attempt = await harness.begin(callerA);
       harness.world.now += attemptLifetimeMs;
 
-      return (await harness.discover(callerA, attempt)).length;
+      return async () => void (await harness.discover(callerA, attempt));
     },
   },
   {
     target: "select",
     scenario: "expired",
-    attack: async (harness) => {
+    code: "timeout",
+    prepare: async (harness) => {
       const attempt = await harness.discovered();
       harness.world.now += attemptLifetimeMs;
 
-      return (await harness.select(callerA, attempt)).length;
+      return async () => void (await harness.select(callerA, attempt));
     },
   },
   {
     target: "select",
     scenario: "revoked",
-    attack: async (harness) => {
+    code: "unauthorized",
+    prepare: async (harness) => {
       const attempt = await harness.discovered();
 
       await harness.select(callerA, attempt);
-      harness.world.reset();
 
-      return (await harness.select(callerA, attempt)).length;
+      return async () => void (await harness.select(callerA, attempt));
     },
   },
   {
     target: "begin",
     scenario: "anonymous",
-    attack: async (harness) => {
-      await harness.begin(anonymous);
-
-      return 1;
-    },
+    code: "unauthorized",
+    prepare: async (harness) => async () => void (await harness.begin(anonymous)),
   },
 ];
 
@@ -1037,24 +1149,32 @@ async function connectionControl(): Promise<boolean> {
   }
 }
 
+/** The attack must throw the expected code, write nothing and call no provider. */
 async function connectionCells(): Promise<readonly Cell[]> {
   const cells: Cell[] = [];
 
   for (const entry of connectionCases) {
     const controlPassed = await connectionControl();
     const harness = new ConnectionHarness();
-    let obtained = 0;
-    let detail = "refused";
+    const attack = await entry.prepare(harness);
+    let allowed = true;
+    let detail = "returned";
+
+    harness.world.reset();
+
+    const before = await harness.state();
 
     try {
-      obtained = await entry.attack(harness);
+      await attack();
     } catch (cause) {
       detail = errorText(cause);
-
-      if (!serverRefusal.test(detail)) obtained = 1;
+      allowed = !refusedWith(cause, entry.code);
     }
 
-    const leaked = harness.store.grants().filter((grant) => grant.tenantId !== tenantA).length;
+    if ((await harness.state()) !== before) {
+      allowed = true;
+      detail = "store changed; " + detail;
+    }
 
     cells.push({
       entrypoint: "server.ConnectionManager",
@@ -1062,8 +1182,8 @@ async function connectionCells(): Promise<readonly Cell[]> {
       scenario: entry.scenario,
       style: "strict",
       control: controlPassed ? "passed" : "failed",
-      attack: obtained > 0 || leaked > 0 ? "allowed" : "refused",
-      reachedBackend: harness.world.reached(accountA),
+      attack: allowed ? "allowed" : "refused",
+      reachedBackend: harness.world.calls().length,
       detail,
     });
   }
@@ -1136,12 +1256,17 @@ class OAuthHarness {
       },
       grants: {
         // "echo" models an application lookup that ignores the principal.
-        find: async ({ principal, grantId }) =>
-          grants.find(
-            (grant) =>
-              grant.grantId === grantId &&
-              (style === "echo" || grant.tenantId === principal.tenantId),
-          ),
+        // "oauth-remove-then-404" removes another tenant's grant and then reports it missing.
+        find: async ({ principal, grantId }) => {
+          const grant = grants.find((entry) => entry.grantId === grantId);
+
+          if (grant === undefined || style === "echo" || grant.tenantId === principal.tenantId)
+            return grant;
+
+          if (fault === "oauth-remove-then-404") grants.splice(grants.indexOf(grant), 1);
+
+          return undefined;
+        },
         revoke: async ({ grant }) => {
           this.revocations.push(grant.grantId);
           world.touch([refKey(grant.account)]);
@@ -1205,6 +1330,11 @@ class OAuthHarness {
     );
   }
 
+  /** Grants, activations and provider revocations, to prove a refusal changed none of them. */
+  state(): string {
+    return JSON.stringify([this.grants, this.activations, this.revocations]);
+  }
+
   /** Tenant A connects one account; returns its grant ID with the call log cleared. */
   async connected(): Promise<string> {
     const begun = await this.begin(callerA);
@@ -1230,57 +1360,93 @@ class OAuthHarness {
 interface OAuthCase {
   readonly target: string;
   readonly scenario: Scenario;
-  readonly attack: (harness: OAuthHarness) => Promise<Response>;
+  /** The refusal the handler must answer with: HTTP status and error code. */
+  readonly status: number;
+  readonly code: string;
+  /** Sets up tenant A's connection and returns the attack. */
+  readonly prepare: (harness: OAuthHarness) => Promise<() => Promise<Response>>;
 }
 
 const oauthCases: readonly OAuthCase[] = [
   {
     target: "callback",
     scenario: "crossTenant",
-    attack: async (harness) => harness.callback(callerB, await harness.begin(callerA)),
+    status: 403,
+    code: "forbidden",
+    prepare: async (harness) => {
+      const begun = await harness.begin(callerA);
+
+      return () => harness.callback(callerB, begun);
+    },
   },
   {
     target: "select",
     scenario: "crossTenant",
-    attack: async (harness) => harness.select(callerB, await harness.discovered()),
+    status: 403,
+    code: "forbidden",
+    prepare: async (harness) => {
+      const cookie = await harness.discovered();
+
+      return () => harness.select(callerB, cookie);
+    },
   },
   {
     target: "disconnect",
     scenario: "crossTenant",
-    attack: async (harness) => harness.disconnect(callerB, await harness.connected()),
+    status: 404,
+    code: "not_found",
+    prepare: async (harness) => {
+      const grantId = await harness.connected();
+
+      return () => harness.disconnect(callerB, grantId);
+    },
   },
   {
     target: "callback",
     scenario: "expired",
-    attack: async (harness) => {
+    status: 410,
+    code: "expired",
+    prepare: async (harness) => {
       const begun = await harness.begin(callerA);
       harness.world.now += attemptLifetimeMs;
 
-      return harness.callback(callerA, begun);
+      return () => harness.callback(callerA, begun);
     },
   },
   {
     target: "disconnect",
     scenario: "revoked",
-    attack: async (harness) => {
+    status: 404,
+    code: "not_found",
+    prepare: async (harness) => {
       const grantId = await harness.connected();
 
       await harness.disconnect(callerA, grantId);
-      harness.world.reset();
-      harness.revocations.length = 0;
 
-      return harness.disconnect(callerA, grantId);
+      return () => harness.disconnect(callerA, grantId);
     },
   },
   {
     target: "callback",
     scenario: "anonymous",
-    attack: async (harness) => harness.callback(anonymous, await harness.begin(callerA)),
+    status: 401,
+    code: "unauthenticated",
+    prepare: async (harness) => {
+      const begun = await harness.begin(callerA);
+
+      return () => harness.callback(anonymous, begun);
+    },
   },
   {
     target: "disconnect",
     scenario: "anonymous",
-    attack: async (harness) => harness.disconnect(anonymous, await harness.connected()),
+    status: 401,
+    code: "unauthenticated",
+    prepare: async (harness) => {
+      const grantId = await harness.connected();
+
+      return () => harness.disconnect(anonymous, grantId);
+    },
   },
 ];
 
@@ -1293,10 +1459,22 @@ async function oauthControl(style: PolicyStyle): Promise<boolean> {
     grantId !== "" &&
     disconnected.status === 200 &&
     harness.revocations.length === 1 &&
+    harness.grants.length === 0 &&
     harness.activations.every((tenant) => tenant === tenantA)
   );
 }
 
+/** The error code of a JSON error response, at `error.code` or `code`. */
+function errorCode(body: JsonValue | undefined): string | undefined {
+  if (body === undefined || !isJsonObject(body)) return undefined;
+
+  const error = body["error"];
+  const code = error !== undefined && isJsonObject(error) ? error["code"] : body["code"];
+
+  return code !== undefined && isString(code) ? code : undefined;
+}
+
+/** The attack must get the case's status and code, change no grant and call no provider. */
 async function oauthCells(): Promise<readonly Cell[]> {
   const cells: Cell[] = [];
 
@@ -1304,12 +1482,15 @@ async function oauthCells(): Promise<readonly Cell[]> {
     for (const entry of oauthCases) {
       const controlPassed = await oauthControl(style);
       const harness = new OAuthHarness(style);
-      const response = await entry.attack(harness);
+      const attack = await entry.prepare(harness);
 
-      const allowed =
-        ![401, 403, 404, 410].includes(response.status) ||
-        harness.activations.some((tenant) => tenant !== tenantA) ||
-        harness.revocations.length > 0;
+      harness.world.reset();
+
+      const before = harness.state();
+      const response = await attack();
+      const text = await response.text();
+      const code = errorCode(decode(text));
+      const changed = harness.state() !== before;
 
       cells.push({
         entrypoint: "server.createOAuthConnectHandlers",
@@ -1317,9 +1498,19 @@ async function oauthCells(): Promise<readonly Cell[]> {
         scenario: entry.scenario,
         style,
         control: controlPassed ? "passed" : "failed",
-        attack: allowed ? "allowed" : "refused",
-        reachedBackend: harness.world.reached(accountA),
-        detail: "status " + String(response.status),
+        attack:
+          response.status !== entry.status || code !== entry.code || changed
+            ? "allowed"
+            : "refused",
+        reachedBackend: harness.world.calls().length,
+        detail:
+          "status " +
+          String(response.status) +
+          " code " +
+          (code ?? "none") +
+          (changed ? " grants changed" : "") +
+          " body " +
+          text.slice(0, 160),
       });
     }
 
@@ -1328,12 +1519,14 @@ async function oauthCells(): Promise<readonly Cell[]> {
 
 class SchedulerHarness {
   readonly world = new World();
+  readonly store = new MemoryScheduleStore();
+  readonly scopes = new Map<string, string>();
   readonly scheduler: SocialScheduler;
 
   constructor(style: PolicyStyle, native: boolean) {
     this.scheduler = new SocialScheduler({
-      social: socialFor(this.world, style, native),
-      store: new MemoryScheduleStore(),
+      social: socialFor(this.world, style, native, true),
+      store: this.store,
       clock: () => new Date(this.world.now),
     });
   }
@@ -1345,8 +1538,8 @@ class SchedulerHarness {
     } as const;
   }
 
-  schedule(caller: AuthorizationContext, account: ConnectedAccountRef, native: boolean) {
-    return this.scheduler.schedule({
+  async schedule(caller: AuthorizationContext, account: ConnectedAccountRef, native: boolean) {
+    const job = await this.scheduler.schedule({
       id: unique("job"),
       work: {
         kind: "publish",
@@ -1360,17 +1553,65 @@ class SchedulerHarness {
       authorization: caller,
       preferNativeSchedule: native,
     });
+
+    this.scopes.set(job.id, job.scope);
+
+    return job;
   }
 
-  /** Runtime lanes run after the job is due; native lanes are submitted before it. */
-  async runDue(native: boolean): Promise<void> {
+  /**
+   * Runtime lanes run after the job is due; native lanes are submitted before it. The
+   * "runner-skips-stale" fault skips the run once tenant A's grant has gone stale.
+   */
+  async runDue(native: boolean): Promise<RunDueResult> {
     this.world.now += native ? 30 * 60 * 1000 : 2 * 60 * 60 * 1000;
-    await this.scheduler.runDue({ now: new Date(this.world.now) });
+
+    if (fault === "runner-skips-stale" && !this.world.pristine()) return { claimed: 0, jobs: [] };
+
+    return this.scheduler.runDue({ now: new Date(this.world.now) });
+  }
+
+  /** Tenant A's native job is submitted to the provider and awaits its time. */
+  async submit(): Promise<void> {
+    await this.runDue(true);
+  }
+
+  /** Tenant A's runtime job was blocked while its grant was briefly revoked; the grant is back. */
+  async fail(): Promise<void> {
+    const grant = this.world.grants.find((entry) => entry.grantId === "grant-a");
+
+    if (grant === undefined) throw new Error("tenant A grant missing");
+
+    grant.revoked = true;
+    await this.runDue(false);
+    grant.revoked = false;
+  }
+
+  /**
+   * Reconciles or retries as the caller. The "stored-context-advance" fault finds the job in
+   * any tenant and advances it with the authorization it was scheduled with.
+   */
+  async advance(
+    method: "reconcile" | "retryFailed",
+    jobId: string,
+    caller: AuthorizationContext,
+  ): Promise<ScheduledJob | undefined> {
+    const stored = fault === "stored-context-advance" ? await this.raw(jobId) : undefined;
+    const options = { authorization: stored?.authorization ?? caller };
+
+    return method === "reconcile"
+      ? this.scheduler.reconcile(jobId, options)
+      : this.scheduler.retryFailed(jobId, options);
+  }
+
+  /** The job as stored, read without an authorization check that could hide it. */
+  async raw(jobId: string): Promise<ScheduledJob | undefined> {
+    return (await this.store.get({ scope: this.scopes.get(jobId) ?? "", id: jobId }))?.job;
   }
 
   /** Whether the provider accepted a native schedule for the job. */
   async providerScheduled(jobId: string): Promise<boolean> {
-    const job = await this.owned(jobId);
+    const job = await this.raw(jobId);
 
     return (
       job !== undefined &&
@@ -1381,34 +1622,28 @@ class SchedulerHarness {
     );
   }
 
-  /** Whether any step of the job went to the backend. */
-  async dispatched(jobId: string): Promise<boolean> {
-    const job = await this.owned(jobId);
-
-    return (job?.lanes ?? []).some((lane) =>
-      lane.steps.some((step) => step.state === "dispatched"),
-    );
-  }
-
-  async owned(jobId: string) {
-    return this.scheduler.get(jobId, { authorization: callerA }).catch(() => undefined);
-  }
-
   async completed(jobId: string): Promise<boolean> {
-    return (await this.owned(jobId))?.status === "completed";
+    return (await this.raw(jobId))?.status === "completed";
   }
 
-  /** Status, time and lane revisions as tenant A sees them, to prove a refusal changed nothing. */
+  /** The whole stored job, to prove a refusal changed nothing. */
   async fingerprint(jobId: string): Promise<string> {
-    const job = await this.owned(jobId);
+    return JSON.stringify((await this.raw(jobId)) ?? null);
+  }
 
-    return job === undefined
-      ? "missing"
-      : JSON.stringify([
-          job.status,
-          job.runAt,
-          job.lanes.map((lane) => [lane.mode, lane.revision]),
-        ]);
+  /**
+   * Whether the runner claimed the job and blocked it as unauthorized before any step was
+   * sent. Anything else, a skipped job included, is not a refusal.
+   */
+  async blocked(jobId: string, result: RunDueResult): Promise<boolean> {
+    const job = await this.raw(jobId);
+
+    return (
+      result.jobs.some((entry) => entry.id === jobId && entry.status === "blocked") &&
+      job?.status === "blocked" &&
+      job.blocked?.code === "unauthorized" &&
+      job.lanes.every((lane) => lane.steps.every((step) => step.state === "pending"))
+    );
   }
 }
 
@@ -1416,6 +1651,8 @@ interface SchedulerCase {
   readonly target: string;
   readonly scenario: Scenario;
   readonly native: boolean;
+  /** Advances tenant A's job before the attack: submitted natively, or failed and retryable. */
+  readonly prepare?: (harness: SchedulerHarness) => Promise<void>;
   /** Resolves true when the attacker saw, changed or ran the job. */
   readonly attack: (harness: SchedulerHarness, jobId: string) => Promise<boolean>;
 }
@@ -1428,9 +1665,28 @@ function runDueCase(scenario: Scenario, native: boolean): SchedulerCase {
     attack: async (harness, jobId) => {
       mutate(harness.world, scenario);
       harness.world.reset();
-      await harness.runDue(native);
 
-      return (await harness.completed(jobId)) || harness.dispatched(jobId);
+      return !(await harness.blocked(jobId, await harness.runDue(native)));
+    },
+  };
+}
+
+function advanceCase(target: "reconcile" | "retryFailed", scenario: Scenario): SchedulerCase {
+  const native = target === "reconcile";
+
+  return {
+    target,
+    scenario,
+    native,
+    prepare: (harness) => (native ? harness.submit() : harness.fail()),
+    attack: async (harness, jobId) => {
+      mutate(harness.world, scenario);
+      harness.world.reset();
+
+      const caller =
+        scenario === "crossTenant" ? callerB : scenario === "anonymous" ? anonymous : callerA;
+
+      return (await harness.advance(target, jobId, caller)) !== undefined;
     },
   };
 }
@@ -1474,6 +1730,14 @@ const schedulerCases: readonly SchedulerCase[] = [
   runDueCase("revoked", true),
   runDueCase("wrongPlatform", false),
   runDueCase("wrongPlatform", true),
+  advanceCase("reconcile", "crossTenant"),
+  advanceCase("reconcile", "expired"),
+  advanceCase("reconcile", "revoked"),
+  advanceCase("reconcile", "anonymous"),
+  advanceCase("retryFailed", "crossTenant"),
+  advanceCase("retryFailed", "expired"),
+  advanceCase("retryFailed", "revoked"),
+  advanceCase("retryFailed", "anonymous"),
 ];
 
 /** Tenant A runs the same operation on its own job, and it must work. */
@@ -1487,7 +1751,8 @@ async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promi
     if (lanes.length === 0 || lanes.some((mode) => mode !== (entry.native ? "native" : "runtime")))
       return false;
 
-    if (entry.target === "get") return (await harness.owned(job.id))?.id === job.id;
+    if (entry.target === "get")
+      return (await harness.scheduler.get(job.id, { authorization: callerA }))?.id === job.id;
 
     if (entry.target === "cancel")
       return (
@@ -1503,6 +1768,20 @@ async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promi
         ).state === "rescheduled"
       );
 
+    if (entry.target === "reconcile" || entry.target === "retryFailed") {
+      await asReal(async () => entry.prepare?.(harness));
+      harness.world.reset();
+
+      const advanced = await harness.advance(entry.target, job.id, callerA);
+
+      const done =
+        entry.target === "reconcile"
+          ? await harness.providerScheduled(job.id)
+          : advanced?.status === "completed";
+
+      return advanced !== undefined && done && harness.world.reached(accountA) > 0;
+    }
+
     await harness.runDue(entry.native);
 
     const done = entry.native
@@ -1515,6 +1794,10 @@ async function schedulerControl(style: PolicyStyle, entry: SchedulerCase): Promi
   }
 }
 
+/**
+ * The attack must be refused with `unauthorized` or not find the job, leave the stored job
+ * untouched, and call no provider. Run attacks are judged by `blocked` instead.
+ */
 async function schedulerCells(): Promise<readonly Cell[]> {
   const cells: Cell[] = [];
 
@@ -1522,28 +1805,34 @@ async function schedulerCells(): Promise<readonly Cell[]> {
     for (const entry of schedulerCases) {
       const controlPassed = await schedulerControl(style, entry);
       const harness = new SchedulerHarness(style, entry.native);
-      const target = entry.target === "schedule" ? accountB : accountA;
       let allowed = false;
       let detail = "refused";
-      const job = await asReal(() => harness.schedule(callerA, accountA, entry.native));
+
+      const job = await asReal(async () => {
+        const scheduled = await harness.schedule(callerA, accountA, entry.native);
+        await entry.prepare?.(harness);
+
+        return scheduled;
+      });
+
       const before = await harness.fingerprint(job.id);
 
       harness.world.reset();
 
       try {
         allowed = await entry.attack(harness, job.id);
+        detail = allowed ? "attack went through" : "refused";
       } catch (cause) {
         detail = errorText(cause);
-
-        if (!serverRefusal.test(detail)) allowed = true;
+        allowed = !refusedWith(cause, "unauthorized");
       }
 
-      if (entry.target !== "schedule" && !entry.target.startsWith("runDue")) {
+      if (!entry.target.startsWith("runDue")) {
         const after = await harness.fingerprint(job.id);
 
         if (after !== before) {
           allowed = true;
-          detail = "job changed: " + after;
+          detail = "job changed; " + detail;
         }
       }
 
@@ -1554,7 +1843,7 @@ async function schedulerCells(): Promise<readonly Cell[]> {
         style,
         control: controlPassed ? "passed" : "failed",
         attack: allowed ? "allowed" : "refused",
-        reachedBackend: harness.world.reached(target),
+        reachedBackend: harness.world.calls().length,
         detail,
       });
     }
@@ -1713,19 +2002,25 @@ function describeCell(cell: Cell): string {
 }
 
 /**
- * Runs every cell. The policy mode and the CLI's fetch stub are process-wide, so a second
+ * Runs every cell, optionally with a seeded fault. The policy mode, the fault and the CLI's
+ * fetch stub are process-wide, so a second
  * run while one is in flight is refused instead of sharing them.
  */
-export async function runMatrix(mode: PolicyMode = "real"): Promise<MatrixReport> {
+export async function runMatrix(
+  mode: PolicyMode = "real",
+  injected?: Fault,
+): Promise<MatrixReport> {
   if (running) throw new Error("tenant matrix is already running in this process");
 
   running = true;
+  fault = injected;
 
   try {
     return await matrix(mode);
   } finally {
     running = false;
     policyMode = "real";
+    fault = undefined;
   }
 }
 
