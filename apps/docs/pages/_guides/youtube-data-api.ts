@@ -1,11 +1,11 @@
 // The YouTube Data API guide. Facts cite Google's own YouTube Data API pages,
-// read on the date below; every page showed "Last updated 2026-11-03". No
-// prices. Both examples type-check against the published npm package and were
-// run against a stubbed fetch.
+// re-read on the date below (their "Last updated" dates run from 2026-11-12 to
+// 2026-12-03). No prices. Both examples type-check against the published npm
+// package and were run against a stubbed fetch.
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
-const fetched = "9 November 2026";
+const fetched = "3 December 2026";
 
 const yt = "https://developers.google.com/youtube/v3";
 
@@ -29,6 +29,10 @@ const revisionHistory = `${yt}/revision_history`;
 
 const quotaForm = "https://support.google.com/youtube/contact/yt_api_form";
 
+const videosList = `${yt}/docs/videos/list`;
+
+const batchGetStats = `${yt}/docs/videos/batchGetStats`;
+
 const firstRequest =
   'curl "https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=VIDEO_ID&fields=items(id,snippet/title,statistics/viewCount)&key=YOUR_API_KEY"\n# 200 OK\n# {"items": [{"id": "VIDEO_ID", "snippet": {"title": "..."}, "statistics": {"viewCount": "..."}}]}';
 
@@ -48,9 +52,9 @@ export const youtubeDataApi: Guide = {
   summary:
     "The YouTube Data API v3 from the ground up: getting an API key, when you need OAuth, quota costs per method, parts and fields, pagination, common errors, the 2026 changes, and TypeScript examples.",
   heading: "The YouTube Data API, explained",
-  lede: "The YouTube Data API v3 is Google's REST API for YouTube data: videos, channels, playlists, search, comments, captions, and subscriptions, all under <code>/youtube/v3/</code> on <code>www.googleapis.com</code>. Reading public data needs only an API key from a Google Cloud project with the API enabled. Anything private to a user, and every insert, update, or delete, needs OAuth 2.0. Each project gets a default daily quota of 10,000 units for most methods, where a read usually costs 1 unit and a write 50, plus separate allowances of 100 <code>search.list</code> calls and 100 <code>videos.insert</code> calls.",
+  lede: "The YouTube Data API v3 is Google's REST API for YouTube data: videos, channels, playlists, search, comments, captions, and subscriptions, all under <code>/youtube/v3/</code> on <code>www.googleapis.com</code>. Reading public data needs only an API key from a Google Cloud project with the API enabled. Anything private to a user, and every insert, update, or delete, needs OAuth 2.0. Each project gets a default daily quota of 10,000 units for most methods, where a read usually costs 1 unit and a write 50, plus separate allowances of 100 <code>search.list</code> calls and 100 <code>videos.insert</code> calls. To stay under it, read statistics with <code>videos.batchGetStats</code>, put up to 50 video IDs in each call, and list a channel's uploads playlist instead of searching.",
   published: "2026-11-09",
-  updated: "2026-11-09",
+  updated: "2026-12-03",
   content: `
           <h2 id="what-it-covers">What the API covers</h2>
           <p>
@@ -134,6 +138,7 @@ export const youtubeDataApi: Guide = {
             <thead><tr><th>Call</th><th>Cost</th></tr></thead>
             <tbody>
               <tr><td><code>videos.list</code>, <code>channels.list</code>, <code>playlists.list</code>, <code>playlistItems.list</code>, <code>commentThreads.list</code>, <code>comments.list</code>, <code>subscriptions.list</code></td><td>1 unit</td></tr>
+              <tr><td><code>videos.batchGetStats</code></td><td>1 of its own 10,000 calls a day</td></tr>
               <tr><td><code>search.list</code></td><td>1 of its own 100 calls a day</td></tr>
               <tr><td><code>videos.insert</code></td><td>1 of its own 100 calls a day</td></tr>
               <tr><td><code>videos.update</code>, <code>videos.rate</code>, <code>videos.delete</code>, <code>playlists.insert</code>, <code>playlistItems.insert</code>, <code>commentThreads.insert</code>, <code>comments.insert</code>, <code>thumbnails.set</code></td><td>50 units</td></tr>
@@ -144,11 +149,62 @@ export const youtubeDataApi: Guide = {
           <p>
             Paging costs quota too: each extra page of results is a new request at the full cost.
             With 10,000 units you can make about 10,000 list calls a day, or about 200 writes at 50
-            units each, but only 100 searches however much of the main bucket is left. When a
-            playlist or a known set of video IDs can answer the question, read it with
-            <code>playlistItems.list</code> or <code>videos.list</code> instead of searching. Your
-            current usage is on the Quotas page in the Cloud console, and you can ask for more
-            through the <a href="${quotaForm}">quota extension request form</a>.
+            units each, but only 100 searches however much of the main bucket is left. Your
+            current usage is on the Quotas page in the Cloud console.
+          </p>
+
+          <h2 id="avoid-running-out">How to avoid running out of quota</h2>
+          <p>
+            Quota goes furthest when you make fewer, larger requests and move work into the
+            separate buckets:
+          </p>
+          <ol>
+            <li>
+              <strong>Read statistics with <code>videos.batchGetStats</code>.</strong> It returns
+              view, like, and comment counts for up to 50 video IDs per call, costs 1 unit from its
+              own bucket of 10,000 calls a day (600 a minute), and leaves the main 10,000 units
+              alone. Public videos need only an API key, and invalid or inaccessible IDs are left out
+              of the result instead of failing the call (<a href="${batchGetStats}">videos.batchGetStats</a>).
+            </li>
+            <li>
+              <strong>Batch IDs.</strong> <code>videos.list</code> takes up to 50 comma-separated
+              IDs in <code>id</code> for the same 1 unit (<a href="${videosList}">videos.list</a>).
+              Fifty separate calls cost 50 units.
+            </li>
+            <li>
+              <strong>Don't search for things you can list.</strong> <code>search.list</code> is
+              capped at 100 calls a day. To get every upload on a channel, read
+              <code>contentDetails.relatedPlaylists.uploads</code> from <code>channels.list</code>
+              once, then page through that playlist with <code>playlistItems.list</code> at 1 unit a
+              page.
+            </li>
+            <li>
+              <strong>Ask for big pages.</strong> Set <code>maxResults</code> to the method's
+              maximum (50 for <code>search.list</code> and <code>channels.list</code>, 100 for
+              <code>commentThreads.list</code>) so you pay for fewer pages.
+            </li>
+            <li>
+              <strong>Cache, and stop polling.</strong> Store what you read with its
+              <code>etag</code> and send it back in <code>If-None-Match</code>; Google says unchanged
+              resources then come back faster and with less bandwidth
+              (<a href="${overview}">YouTube Data API overview</a>). Google doesn't say that saves quota, so count
+              each request as a call either way and poll less often.
+            </li>
+            <li>
+              <strong>Validate before you call.</strong> Invalid requests still cost at least 1
+              unit, so check IDs and parameters in your own code first.
+            </li>
+            <li>
+              <strong>Tell the two 403s apart.</strong> <code>quotaExceeded</code> means the day's
+              quota is gone, so stop until midnight Pacific Time. <code>rateLimitExceeded</code>
+              means you sent requests too fast; wait and retry (<a href="${errors}">errors</a>).
+            </li>
+          </ol>
+          <p>
+            If you still need more, ask through the <a href="${quotaForm}">quota extension request
+            form</a>. Since 1 June 2026 Google moves methods into their own buckets so it can
+            approve increases for the specific methods you use (<a href="${revisionHistory}">revision
+            history</a>).
           </p>
 
           <h2 id="first-request">Your first request</h2>
@@ -158,7 +214,7 @@ export const youtubeDataApi: Guide = {
           </p>
           ${code(firstRequest)}
           <p>
-            Pass several video IDs, comma-separated, in <code>id</code> to read them in one call
+            Pass up to 50 video IDs, comma-separated, in <code>id</code> to read them in one call
             for the same 1 unit.
           </p>
 
@@ -204,6 +260,7 @@ export const youtubeDataApi: Guide = {
             <thead><tr><th>Reason</th><th>What it means</th></tr></thead>
             <tbody>
               <tr><td><code>quotaExceeded</code> (403)</td><td>The project spent its quota for the day. Retrying won't help until midnight Pacific Time.</td></tr>
+              <tr><td><code>rateLimitExceeded</code> (403)</td><td>You sent requests too fast. Wait and retry.</td></tr>
               <tr><td><code>forbidden</code> (403)</td><td>Access forbidden: the request may not be properly authorized. Check that the token has a scope that covers the call.</td></tr>
               <tr><td><code>commentsDisabled</code> (403)</td><td>From <code>commentThreads.list</code>: the video has comments turned off.</td></tr>
               <tr><td><code>channelNotFound</code> (403)</td><td>The channel in the request can't be found.</td></tr>
@@ -214,11 +271,14 @@ export const youtubeDataApi: Guide = {
           <p>Older tutorials miss these (<a href="${revisionHistory}">revision history</a>):</p>
           <ul>
             <li><strong>1 June:</strong> <code>search.list</code> and <code>videos.insert</code> moved to their own quota buckets, the start of a more granular quota system. Since 2014 a search had cost 100 units of the shared 10,000.</li>
-            <li><strong>3 June:</strong> new <code>videos.batchGetStats</code> method for video statistics, with its own 10,000-unit daily bucket.</li>
+            <li><strong>3 June:</strong> new <code>videos.batchGetStats</code> method for video statistics, with its own bucket of 10,000 calls a day.</li>
             <li><strong>1 September:</strong> <code>videos.getRating</code> accepts the <code>youtube.readonly</code> scope.</li>
             <li><strong>14 September:</strong> custom thumbnails can be up to 50 MB, up from 2 MB.</li>
             <li><strong>2 November:</strong> videos uploaded with <code>videos.insert</code> from unverified API projects are no longer locked to private, reversing the 2020 policy.</li>
             <li><strong>3 November:</strong> <code>thumbnails.set</code> can set custom thumbnails for Shorts once processing is complete.</li>
+            <li><strong>16 November:</strong> public <code>viewCount</code> values, including from <code>videos.batchGetStats</code>, count co-views (several people watching on one TV), so view counts can jump compared with older data.</li>
+            <li><strong>16 November:</strong> <code>paidProductPlacementDetails.hasPaidProductPlacement</code> no longer defaults to <code>false</code>. Set it to <code>false</code> explicitly in <code>videos.insert</code> or <code>videos.update</code> to declare a video free of paid placement.</li>
+            <li><strong>16 November:</strong> a new <code>posts</code> resource for YouTube posts, open only to approved pilot projects for now; Google plans wider access in 2027.</li>
           </ul>
 
           <h2 id="social-sdk">Calling the YouTube Data API with Social SDK</h2>
@@ -235,7 +295,7 @@ export const youtubeDataApi: Guide = {
           <pre><code>npm install @opencoredev/social-sdk</code></pre>
           ${code(sdkExample)}
           <p>
-            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.5.0 from
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
             npm and ran it on ${fetched} with Node.js 24 and Bun against a stub
             <code>fetch</code>. It sent two requests, both with the bearer token:
             <code>GET /youtube/v3/search</code> with <code>part=snippet</code>,
@@ -281,6 +341,14 @@ export const youtubeDataApi: Guide = {
               Call <code>channels.list</code> with <code>forHandle</code> set to the handle, with or
               without the @. The channel resource in the response has the <code>id</code>.
             </dd>
+            <dt>How do I avoid running out of YouTube API quota?</dt>
+            <dd>
+              Read statistics with <code>videos.batchGetStats</code> (its own 10,000 calls a day, up
+              to 50 IDs per call), batch up to 50 IDs in <code>videos.list</code>, page through a
+              channel's uploads playlist instead of calling <code>search.list</code>, set
+              <code>maxResults</code> to the maximum, cache responses, and don't retry
+              <code>quotaExceeded</code> before midnight Pacific Time.
+            </dd>
             <dt>When does the YouTube API quota reset?</dt>
             <dd>At midnight Pacific Time, every day.</dd>
             <dt>How much quota does a search cost?</dt>
@@ -297,11 +365,13 @@ export const youtubeDataApi: Guide = {
           </dl>
 
           <h2 id="sources">Sources</h2>
-          <p>Google's YouTube Data API pages, read on ${fetched}; each showed "Last updated 3 November 2026":</p>
+          <p>Google's YouTube Data API pages, read again on ${fetched} (last updated between 12 November and 3 December 2026):</p>
           <ul>
-            <li><a href="${overview}">YouTube Data API overview</a>: resources, operations, default quota, <code>part</code> and <code>fields</code></li>
+            <li><a href="${overview}">YouTube Data API overview</a>: resources, operations, default quota, <code>part</code> and <code>fields</code>, ETags</li>
             <li><a href="${authorization}">Implement authorization</a>: API keys vs OAuth 2.0, project setup, key restrictions</li>
             <li><a href="${quotaCost}">Quota costs</a>: per-method costs, buckets, reset time, paging cost</li>
+            <li><a href="${videosList}">videos.list</a> and <a href="${batchGetStats}">videos.batchGetStats</a>: the 50-ID limit, the batch stats bucket and its per-minute limit</li>
+            
             <li><a href="${pagination}">Pagination</a>: <code>maxResults</code>, <code>pageToken</code></li>
             <li><a href="${searchList}">search.list</a>, <a href="${channelsList}">channels.list</a>, <a href="${commentThreadsList}">commentThreads.list</a>: parameters and limits</li>
             <li><a href="${errors}">Errors</a>: core and per-method error reasons</li>
