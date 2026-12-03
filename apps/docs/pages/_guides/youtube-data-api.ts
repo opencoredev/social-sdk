@@ -1,6 +1,5 @@
 // The YouTube Data API guide. Facts cite Google's own YouTube Data API pages,
-// re-read on the date below (their "Last updated" dates run from 2026-11-12 to
-// 2026-12-03). No prices. Both examples type-check against the published npm
+// re-read on the date below. No prices. Both examples type-check against the published npm
 // package and were run against a stubbed fetch.
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
@@ -30,6 +29,8 @@ const commentThreadsList = `${yt}/docs/commentThreads/list`;
 const revisionHistory = `${yt}/revision_history`;
 
 const quotaForm = "https://support.google.com/youtube/contact/yt_api_form";
+
+const audits = `${yt}/guides/quota_and_compliance_audits`;
 
 const videosList = `${yt}/docs/videos/list`;
 
@@ -140,7 +141,7 @@ export const youtubeDataApi: Guide = {
             <thead><tr><th>Call</th><th>Cost</th></tr></thead>
             <tbody>
               <tr><td><code>videos.list</code>, <code>channels.list</code>, <code>playlists.list</code>, <code>playlistItems.list</code>, <code>commentThreads.list</code>, <code>comments.list</code>, <code>subscriptions.list</code></td><td>1 unit</td></tr>
-              <tr><td><code>videos.batchGetStats</code></td><td>1 of its own 10,000 calls a day</td></tr>
+              <tr><td><code>videos.batchGetStats</code></td><td>1 of its own 10,000 calls a day by default</td></tr>
               <tr><td><code>search.list</code></td><td>1 of its own 100 calls a day</td></tr>
               <tr><td><code>videos.insert</code></td><td>1 of its own 100 calls a day</td></tr>
               <tr><td><code>videos.update</code>, <code>videos.rate</code>, <code>videos.delete</code>, <code>playlists.insert</code>, <code>playlistItems.insert</code>, <code>commentThreads.insert</code>, <code>comments.insert</code>, <code>thumbnails.set</code></td><td>50 units</td></tr>
@@ -151,20 +152,16 @@ export const youtubeDataApi: Guide = {
           <p>
             Paging costs quota too: each extra page of results is a new request at the full cost.
             With 10,000 units you can make about 10,000 list calls a day, or about 200 writes at 50
-            units each, but only 100 searches however much of the main bucket is left. Your
+            units each, but by default only 100 searches however much of the main bucket is left. Your
             current usage is on the Quotas page in the Cloud console.
           </p>
 
           <h2 id="avoid-running-out">How to avoid running out of quota</h2>
-          <p>
-            Quota goes furthest when you make fewer, larger requests and move work into the
-            separate buckets:
-          </p>
           <ol>
             <li>
               <strong>Read statistics with <code>videos.batchGetStats</code>.</strong> With <code>part=statistics</code> it returns
               view, like, and comment counts for up to 50 video IDs per call, costs 1 unit from its
-              own bucket of 10,000 calls a day (600 a minute), and leaves the main 10,000 units
+              own bucket (by default 10,000 calls a day and 600 a minute), and leaves the main 10,000 units
               alone. Public videos need only an API key, and invalid or inaccessible IDs are left out
               of the result instead of failing the call (<a href="${batchGetStats}">videos.batchGetStats</a>).
             </li>
@@ -175,10 +172,10 @@ export const youtubeDataApi: Guide = {
             </li>
             <li>
               <strong>Don't search for things you can list.</strong> <code>search.list</code> gets
-              100 calls a day by default. To get every upload on a channel, read
-              <code>contentDetails.relatedPlaylists.uploads</code> from <code>channels.list</code>
-              once, then page through that playlist with <code>playlistItems.list</code> at 1 unit a
-              page.
+              100 calls a day by default. To list the uploads your credentials can access, call
+              <code>channels.list</code> with <code>part=contentDetails</code> once, then page
+              through the playlist named in <code>contentDetails.relatedPlaylists.uploads</code>
+              with <code>playlistItems.list</code> at 1 unit a page.
             </li>
             <li>
               <strong>Ask for big pages.</strong> On paginated calls that accept
@@ -188,28 +185,31 @@ export const youtubeDataApi: Guide = {
               take <code>maxResults</code> together with <code>id</code>). You pay for fewer pages.
             </li>
             <li>
-              <strong>Cache, and stop polling.</strong> Serve recent responses from your own cache
-              instead of calling again. When you do call, send the stored <code>etag</code> in
-              <code>If-None-Match</code>; an unchanged resource comes back as
-              <code>304 Not Modified</code>, so reuse your cached body
-              (<a href="${overview}">YouTube Data API overview</a>). Google's developer policies let
-              you keep data read with an API key for at most 30 calendar days before you refresh or
-              delete it (<a href="${policies}">developer policies</a>).
+              <strong>Serve from a cache.</strong> Every API request costs quota, so a response you
+              serve from your own cache without calling the API saves units. Google's developer
+              policies allow storing limited amounts of data read without user authorization only
+              as long as you need it, and for no more than 30 calendar days before you refresh or
+              delete it (<a href="${policies}">developer policies</a>). When you do refresh, sending
+              the stored <code>etag</code> in <code>If-None-Match</code> gets a
+              <code>304 Not Modified</code> for an unchanged resource, which Google says cuts
+              latency and bandwidth (<a href="${overview}">YouTube Data API overview</a>).
             </li>
             <li>
               <strong>Validate before you call.</strong> Invalid requests still cost at least 1
               unit, so check IDs and parameters in your own code first.
             </li>
             <li>
-              <strong>Tell the two 403s apart.</strong> <code>quotaExceeded</code> means a daily quota
-              bucket is used up, so pause the calls that draw on that bucket until midnight Pacific
-              Time. <code>rateLimitExceeded</code>
-              means you sent requests too fast; wait and retry (<a href="${errors}">errors</a>).
+              <strong>Tell the two 403s apart.</strong> <code>quotaExceeded</code> means you have
+              exceeded a quota. If the Quotas page in the Cloud console shows a daily bucket used up,
+              pause only the calls that draw on that bucket until midnight Pacific Time.
+              <code>rateLimitExceeded</code> means you sent requests too fast; wait and retry (<a href="${errors}">errors</a>).
             </li>
           </ol>
           <p>
-            If you still need more, ask through the <a href="${quotaForm}">quota extension request
-            form</a>. Since 1 June 2026 Google moves methods into their own buckets so it can
+            Quota above the default allocation needs a compliance audit first: start one with the
+            <a href="${quotaForm}">Audit and Quota Extension Form</a>, or use the same form to ask for
+            an additional extension if your project passed an audit in the last 12 months
+            (<a href="${audits}">quota and compliance audits</a>). Since 1 June 2026 Google moves methods into their own buckets so it can
             approve increases for the specific methods you use (<a href="${revisionHistory}">revision
             history</a>).
           </p>
@@ -310,7 +310,7 @@ export const youtubeDataApi: Guide = {
             <code>maxResults=10</code>, then <code>GET /youtube/v3/playlists</code> with
             <code>mine=true</code> and <code>maxResults=50</code>, and printed only the two counts,
             since playlists can be private. Against the live API, those two requests would use one search call and one unit from the shared quota. A search
-            returns only videos that match the query; to list every upload, read the playlist
+            returns only videos that match the query; to list the uploads your token can access, read the playlist
             named in the channel's <code>contentDetails.relatedPlaylists.uploads</code> with
             <code>playlistItems</code> instead. The adapter doesn't take API keys or refresh tokens; the SDK's
             <code>youtubeOAuth</code> server helper handles Google's authorization code flow
@@ -350,29 +350,31 @@ export const youtubeDataApi: Guide = {
             </dd>
             <dt>How do I avoid running out of YouTube API quota?</dt>
             <dd>
-              Read statistics with <code>videos.batchGetStats</code> (its own 10,000 calls a day, up
-              to 50 IDs per call), batch up to 50 IDs in <code>videos.list</code>, page through a
+              Read statistics with <code>videos.batchGetStats</code> (its own bucket, by default 10,000
+              calls a day, up to 50 IDs per call), batch up to 50 IDs in <code>videos.list</code>, page through a
               channel's uploads playlist instead of calling <code>search.list</code>, use the
-              largest <code>maxResults</code> a paginated call accepts, cache responses, and don't
-              retry calls on an exhausted bucket before midnight Pacific Time.
+              largest <code>maxResults</code> a paginated call accepts, cache responses, and once a
+              daily bucket is used up, pause the calls that use it until midnight Pacific Time.
             </dd>
             <dt>When does the YouTube API quota reset?</dt>
             <dd>At midnight Pacific Time, every day.</dd>
             <dt>How much quota does a search cost?</dt>
             <dd>
-              Since 1 June 2026, one call from <code>search.list</code>'s own bucket of 100 calls a
-              day. It no longer comes out of the 10,000-unit bucket. Each extra page of results is
+              Since 1 June 2026, one call from <code>search.list</code>'s own bucket, by default 100
+              calls a day. It no longer comes out of the 10,000-unit bucket. Each extra page of results is
               another call.
             </dd>
             <dt>How do I get more YouTube API quota?</dt>
             <dd>
-              Fill in Google's <a href="${quotaForm}">quota extension request form</a> for YouTube
-              API Services. Check your current usage on the Quotas page in the Cloud console first.
+              Complete a compliance audit by submitting Google's
+              <a href="${quotaForm}">Audit and Quota Extension Form</a>; if your project passed an
+              audit in the last 12 months, the same form requests an additional extension. Check
+              your current usage on the Quotas page in the Cloud console first.
             </dd>
           </dl>
 
           <h2 id="sources">Sources</h2>
-          <p>Google's YouTube Data API pages, read again on ${fetched} (last updated between 12 November and 3 December 2026):</p>
+          <p>Google's YouTube Data API pages, read again on ${fetched}:</p>
           <ul>
             <li><a href="${overview}">YouTube Data API overview</a>: resources, operations, default quota, <code>part</code> and <code>fields</code>, ETags</li>
             <li><a href="${authorization}">Implement authorization</a>: API keys vs OAuth 2.0, project setup, key restrictions</li>
@@ -382,6 +384,7 @@ export const youtubeDataApi: Guide = {
             <li><a href="${pagination}">Pagination</a>: <code>maxResults</code>, <code>pageToken</code></li>
             <li><a href="${searchList}">search.list</a>, <a href="${channelsList}">channels.list</a>, <a href="${commentThreadsList}">commentThreads.list</a>: parameters and limits</li>
             <li><a href="${errors}">Errors</a>: core and per-method error reasons</li>
+            <li><a href="${audits}">Quota and compliance audits</a>: audits and extension requests</li>
             <li><a href="${policies}">Developer policies</a>: the 30-day limit on stored API-key data</li>
             <li><a href="${revisionHistory}">Revision history</a>: the 2026 changes listed above</li>
           </ul>`,
