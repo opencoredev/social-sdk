@@ -1,11 +1,12 @@
 // The YouTube Data API guide. Facts cite Google's own YouTube Data API pages,
-// read on the date below; every page showed "Last updated 2026-11-03". No
-// prices. Both examples type-check against the published npm package and were
-// run against a stubbed fetch.
+// re-read on the date below. No prices. Both examples type-check against the published npm
+// package and were run against a stubbed fetch.
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
-const fetched = "9 November 2026";
+const fetched = "3 December 2026";
+
+const policies = "https://developers.google.com/youtube/terms/developer-policies";
 
 const yt = "https://developers.google.com/youtube/v3";
 
@@ -29,11 +30,17 @@ const revisionHistory = `${yt}/revision_history`;
 
 const quotaForm = "https://support.google.com/youtube/contact/yt_api_form";
 
+const audits = `${yt}/guides/quota_and_compliance_audits`;
+
+const videosList = `${yt}/docs/videos/list`;
+
+const batchGetStats = `${yt}/docs/videos/batchGetStats`;
+
 const firstRequest =
   'curl "https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=VIDEO_ID&fields=items(id,snippet/title,statistics/viewCount)&key=YOUR_API_KEY"\n# 200 OK\n# {"items": [{"id": "VIDEO_ID", "snippet": {"title": "..."}, "statistics": {"viewCount": "..."}}]}';
 
 const fetchExample =
-  '// Public data only: an API key is enough. Restrict the key in the Cloud console.\nconst apiKey = process.env["YOUTUBE_API_KEY"];\nif (!apiKey) throw new Error("Set YOUTUBE_API_KEY");\n\ntype VideoStats = { id: string; title: string; views: string | undefined };\n\nconst knownReasons = new Set(["quotaExceeded", "forbidden", "videoNotFound"]);\n\nfunction isRecord(value: unknown): value is Record<string, unknown> {\n  return typeof value === "object" && value !== null;\n}\n\n// Report only reasons we recognize, so nothing else from the response reaches logs.\nfunction errorReason(body: unknown): string {\n  if (!isRecord(body) || !isRecord(body["error"])) return "unknown";\n  const errors = body["error"]["errors"];\n  const first: unknown = Array.isArray(errors) ? errors[0] : undefined;\n  const reason = isRecord(first) ? first["reason"] : undefined;\n  return typeof reason === "string" && knownReasons.has(reason) ? reason : "unknown";\n}\n\nfunction toVideoStats(item: unknown): VideoStats[] {\n  if (!isRecord(item) || typeof item["id"] !== "string" || !isRecord(item["snippet"])) return [];\n  const title = item["snippet"]["title"];\n  const stats = item["statistics"];\n  const views = isRecord(stats) && typeof stats["viewCount"] === "string" ? stats["viewCount"] : undefined;\n  return typeof title === "string" ? [{ id: item["id"], title, views }] : [];\n}\n\nexport async function videoStats({ apiKey, ids }: { apiKey: string; ids: readonly string[] }): Promise<VideoStats[]> {\n  const url = new URL("https://www.googleapis.com/youtube/v3/videos");\n  url.searchParams.set("part", "snippet,statistics"); // videos.list: 1 unit per call\n  url.searchParams.set("id", ids.join(","));\n  url.searchParams.set("fields", "items(id,snippet/title,statistics/viewCount)");\n  url.searchParams.set("key", apiKey);\n\n  const response = await fetch(url);\n  const body: unknown = await response.json().catch(() => undefined);\n  // quotaExceeded (403) lasts until midnight Pacific Time; don\'t retry it.\n  if (!response.ok) throw new Error(`videos.list failed: ${response.status} ${errorReason(body)}`);\n  // A 200 without an items array is not "no videos": fail instead of returning [].\n  if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error("videos.list returned an unexpected response");\n\n  return body["items"].flatMap(toVideoStats);\n}\n\nconsole.log(await videoStats({ apiKey, ids: ["dQw4w9WgXcQ"] }));';
+  '// Public data only: an API key is enough. Restrict the key in the Cloud console.\nconst apiKey = process.env["YOUTUBE_API_KEY"];\nif (!apiKey) throw new Error("Set YOUTUBE_API_KEY");\n\ntype VideoStats = { id: string; title: string; views: string | undefined };\n\nconst knownReasons = new Set(["quotaExceeded", "forbidden", "videoNotFound"]);\n\nfunction isRecord(value: unknown): value is Record<string, unknown> {\n  return typeof value === "object" && value !== null;\n}\n\n// Report only reasons we recognize, so nothing else from the response reaches logs.\nfunction errorReason(body: unknown): string {\n  if (!isRecord(body) || !isRecord(body["error"])) return "unknown";\n  const errors = body["error"]["errors"];\n  const first: unknown = Array.isArray(errors) ? errors[0] : undefined;\n  const reason = isRecord(first) ? first["reason"] : undefined;\n  return typeof reason === "string" && knownReasons.has(reason) ? reason : "unknown";\n}\n\nfunction toVideoStats(item: unknown): VideoStats[] {\n  if (!isRecord(item) || typeof item["id"] !== "string" || !isRecord(item["snippet"])) return [];\n  const title = item["snippet"]["title"];\n  const stats = item["statistics"];\n  const views = isRecord(stats) && typeof stats["viewCount"] === "string" ? stats["viewCount"] : undefined;\n  return typeof title === "string" ? [{ id: item["id"], title, views }] : [];\n}\n\nexport async function videoStats({ apiKey, ids }: { apiKey: string; ids: readonly string[] }): Promise<VideoStats[]> {\n  const url = new URL("https://www.googleapis.com/youtube/v3/videos");\n  url.searchParams.set("part", "snippet,statistics"); // videos.list: 1 unit per call\n  url.searchParams.set("id", ids.join(","));\n  url.searchParams.set("fields", "items(id,snippet/title,statistics/viewCount)");\n  url.searchParams.set("key", apiKey);\n\n  const response = await fetch(url);\n  const body: unknown = await response.json().catch(() => undefined);\n  // quotaExceeded (403): check the Quotas page; if the daily bucket is used up, retry after midnight Pacific Time.\n  if (!response.ok) throw new Error(`videos.list failed: ${response.status} ${errorReason(body)}`);\n  // A 200 without an items array is not "no videos": fail instead of returning [].\n  if (!isRecord(body) || !Array.isArray(body["items"])) throw new Error("videos.list returned an unexpected response");\n\n  return body["items"].flatMap(toVideoStats);\n}\n\nconsole.log(await videoStats({ apiKey, ids: ["dQw4w9WgXcQ"] }));';
 
 const sdkExample =
   'import { createSocial } from "@opencoredev/social-sdk";\nimport { youtube } from "@opencoredev/social-sdk/youtube";\n\nconst accessToken = process.env["YOUTUBE_ACCESS_TOKEN"]; // OAuth token with the youtube.readonly scope\nconst channelId = process.env["YOUTUBE_CHANNEL_ID"];\nif (!accessToken || !channelId) throw new Error("Set YOUTUBE_ACCESS_TOKEN and YOUTUBE_CHANNEL_ID");\n\nconst social = createSocial({ backend: youtube({ auth: { accessToken, channelId } }) });\n\n// Native calls bypass client middleware: check your own user\'s access to this channel first.\nconst native = social.native("default", { acknowledgeUnsafe: true });\nif (!native) throw new Error("YouTube native operations are unavailable");\n\nconst context = () => ({\n  backendInstance: "default",\n  correlationId: crypto.randomUUID(),\n  retryBudget: { maxAttempts: 1, maxElapsedMs: 30_000 },\n});\n\n// search.list: 1 call from the 100-a-day search bucket. Finds this channel\'s videos\n// that match the phrase, newest first; it is not a list of every upload.\nconst matches = await native.search({ q: "release notes", channelId, type: "video", order: "date", maxResults: 10, context: context() });\n\n// playlists.list: 1 unit from the shared 10,000-unit bucket.\nconst playlists = await native.playlists({ action: "list", mine: true, maxResults: 50, context: context() });\n\n// Playlists can be private: log counts, not their contents.\nconst count = (page: Record<string, unknown>) => (Array.isArray(page["items"]) ? page["items"].length : 0);\nconsole.log(`${count(matches)} matching videos, ${count(playlists)} playlists`);';
@@ -48,9 +55,9 @@ export const youtubeDataApi: Guide = {
   summary:
     "The YouTube Data API v3 from the ground up: getting an API key, when you need OAuth, quota costs per method, parts and fields, pagination, common errors, the 2026 changes, and TypeScript examples.",
   heading: "The YouTube Data API, explained",
-  lede: "The YouTube Data API v3 is Google's REST API for YouTube data: videos, channels, playlists, search, comments, captions, and subscriptions, all under <code>/youtube/v3/</code> on <code>www.googleapis.com</code>. Reading public data needs only an API key from a Google Cloud project with the API enabled. Anything private to a user, and every insert, update, or delete, needs OAuth 2.0. Each project gets a default daily quota of 10,000 units for most methods, where a read usually costs 1 unit and a write 50, plus separate allowances of 100 <code>search.list</code> calls and 100 <code>videos.insert</code> calls.",
+  lede: "The YouTube Data API v3 is Google's REST API for YouTube data: videos, channels, playlists, search, comments, captions, and subscriptions, all under <code>/youtube/v3/</code> on <code>www.googleapis.com</code>. Reading public video metadata and search results needs only an API key from a Google Cloud project with the API enabled; caption methods need OAuth even for public videos. Anything private to a user, and every insert, update, or delete, needs OAuth 2.0. Each project gets a default daily quota of 10,000 units for most methods, where a read usually costs 1 unit and a write 50, plus separate default allowances of 100 <code>search.list</code> calls, 100 <code>videos.insert</code> calls, and 10,000 <code>videos.batchGetStats</code> calls. To stay under it, read statistics with <code>videos.batchGetStats</code>, put up to 50 video IDs in each call, and list a channel's uploads playlist instead of searching.",
   published: "2026-11-09",
-  updated: "2026-11-09",
+  updated: "2026-12-03",
   content: `
           <h2 id="what-it-covers">What the API covers</h2>
           <p>
@@ -134,6 +141,7 @@ export const youtubeDataApi: Guide = {
             <thead><tr><th>Call</th><th>Cost</th></tr></thead>
             <tbody>
               <tr><td><code>videos.list</code>, <code>channels.list</code>, <code>playlists.list</code>, <code>playlistItems.list</code>, <code>commentThreads.list</code>, <code>comments.list</code>, <code>subscriptions.list</code></td><td>1 unit</td></tr>
+              <tr><td><code>videos.batchGetStats</code></td><td>1 of its own 10,000 calls a day by default</td></tr>
               <tr><td><code>search.list</code></td><td>1 of its own 100 calls a day</td></tr>
               <tr><td><code>videos.insert</code></td><td>1 of its own 100 calls a day</td></tr>
               <tr><td><code>videos.update</code>, <code>videos.rate</code>, <code>videos.delete</code>, <code>playlists.insert</code>, <code>playlistItems.insert</code>, <code>commentThreads.insert</code>, <code>comments.insert</code>, <code>thumbnails.set</code></td><td>50 units</td></tr>
@@ -144,11 +152,66 @@ export const youtubeDataApi: Guide = {
           <p>
             Paging costs quota too: each extra page of results is a new request at the full cost.
             With 10,000 units you can make about 10,000 list calls a day, or about 200 writes at 50
-            units each, but only 100 searches however much of the main bucket is left. When a
-            playlist or a known set of video IDs can answer the question, read it with
-            <code>playlistItems.list</code> or <code>videos.list</code> instead of searching. Your
-            current usage is on the Quotas page in the Cloud console, and you can ask for more
-            through the <a href="${quotaForm}">quota extension request form</a>.
+            units each, but by default only 100 searches however much of the main bucket is left. Your
+            current usage is on the Quotas page in the Cloud console.
+          </p>
+
+          <h2 id="avoid-running-out">How to avoid running out of quota</h2>
+          <ol>
+            <li>
+              <strong>Read statistics with <code>videos.batchGetStats</code>.</strong> With <code>part=statistics</code> it returns
+              view, like, and comment counts for up to 50 video IDs per call, costs 1 unit from its
+              own bucket (by default 10,000 calls a day and 600 a minute), and leaves the main 10,000 units
+              alone. Public videos need only an API key, and invalid or inaccessible IDs are left out
+              of the result instead of failing the call (<a href="${batchGetStats}">videos.batchGetStats</a>).
+            </li>
+            <li>
+              <strong>Batch IDs.</strong> <code>videos.list</code> takes up to 50 comma-separated
+              IDs in <code>id</code> for the same 1 unit (<a href="${videosList}">videos.list</a>).
+              Fifty separate calls cost 50 units.
+            </li>
+            <li>
+              <strong>Don't search for things you can list.</strong> <code>search.list</code> gets
+              100 calls a day by default. To list the uploads your credentials can access, call
+              <code>channels.list</code> with <code>part=contentDetails</code> once, then page
+              through the playlist named in <code>contentDetails.relatedPlaylists.uploads</code>
+              with <code>playlistItems.list</code> at 1 unit a page.
+            </li>
+            <li>
+              <strong>Ask for big pages.</strong> On paginated calls that accept
+              <code>maxResults</code>, use the maximum: 50 for <code>search.list</code>,
+              <code>channels.list</code>, and <code>playlistItems.list</code> with
+              <code>playlistId</code>, and 100 for <code>commentThreads.list</code> (which doesn't
+              take <code>maxResults</code> together with <code>id</code>). You pay for fewer pages.
+            </li>
+            <li>
+              <strong>Serve from a cache.</strong> Every API request costs quota, so a response you
+              serve from your own cache without calling the API saves units. Google's developer
+              policies allow storing limited amounts of data read without user authorization only
+              as long as you need it, and for no more than 30 calendar days before you refresh or
+              delete it (<a href="${policies}">developer policies</a>). When you do refresh, sending
+              the stored <code>etag</code> in <code>If-None-Match</code> gets a
+              <code>304 Not Modified</code> for an unchanged resource, which Google says cuts
+              latency and bandwidth (<a href="${overview}">YouTube Data API overview</a>).
+            </li>
+            <li>
+              <strong>Validate before you call.</strong> Invalid requests still cost at least 1
+              unit, so check IDs and parameters in your own code first.
+            </li>
+            <li>
+              <strong>Tell the two 403s apart.</strong> <code>quotaExceeded</code> means you have
+              exceeded a quota. If the Quotas page in the Cloud console shows a daily bucket used up,
+              pause only the calls that draw on that bucket until midnight Pacific Time.
+              <code>rateLimitExceeded</code> means you sent requests too fast; wait and retry (<a href="${errors}">errors</a>).
+            </li>
+          </ol>
+          <p>
+            Quota above the default allocation needs a compliance audit first: start one with the
+            <a href="${quotaForm}">Audit and Quota Extension Form</a>, or use the same form to ask for
+            an additional extension if your project passed an audit in the last 12 months
+            (<a href="${audits}">quota and compliance audits</a>). Since 1 June 2026 Google moves methods into their own buckets so it can
+            approve increases for the specific methods you use (<a href="${revisionHistory}">revision
+            history</a>).
           </p>
 
           <h2 id="first-request">Your first request</h2>
@@ -158,7 +221,7 @@ export const youtubeDataApi: Guide = {
           </p>
           ${code(firstRequest)}
           <p>
-            Pass several video IDs, comma-separated, in <code>id</code> to read them in one call
+            Pass up to 50 video IDs, comma-separated, in <code>id</code> to read them in one call
             for the same 1 unit.
           </p>
 
@@ -203,7 +266,8 @@ export const youtubeDataApi: Guide = {
           <table>
             <thead><tr><th>Reason</th><th>What it means</th></tr></thead>
             <tbody>
-              <tr><td><code>quotaExceeded</code> (403)</td><td>The project spent its quota for the day. Retrying won't help until midnight Pacific Time.</td></tr>
+              <tr><td><code>quotaExceeded</code> (403)</td><td>You exceeded a quota. If the Quotas page in the Cloud console shows a daily bucket used up, calls that use that bucket fail until midnight Pacific Time.</td></tr>
+              <tr><td><code>rateLimitExceeded</code> (403)</td><td>You sent requests too fast. Wait and retry.</td></tr>
               <tr><td><code>forbidden</code> (403)</td><td>Access forbidden: the request may not be properly authorized. Check that the token has a scope that covers the call.</td></tr>
               <tr><td><code>commentsDisabled</code> (403)</td><td>From <code>commentThreads.list</code>: the video has comments turned off.</td></tr>
               <tr><td><code>channelNotFound</code> (403)</td><td>The channel in the request can't be found.</td></tr>
@@ -214,11 +278,14 @@ export const youtubeDataApi: Guide = {
           <p>Older tutorials miss these (<a href="${revisionHistory}">revision history</a>):</p>
           <ul>
             <li><strong>1 June:</strong> <code>search.list</code> and <code>videos.insert</code> moved to their own quota buckets, the start of a more granular quota system. Since 2014 a search had cost 100 units of the shared 10,000.</li>
-            <li><strong>3 June:</strong> new <code>videos.batchGetStats</code> method for video statistics, with its own 10,000-unit daily bucket.</li>
+            <li><strong>3 June:</strong> new <code>videos.batchGetStats</code> method for video statistics, with its own bucket of 10,000 calls a day.</li>
             <li><strong>1 September:</strong> <code>videos.getRating</code> accepts the <code>youtube.readonly</code> scope.</li>
             <li><strong>14 September:</strong> custom thumbnails can be up to 50 MB, up from 2 MB.</li>
             <li><strong>2 November:</strong> videos uploaded with <code>videos.insert</code> from unverified API projects are no longer locked to private, reversing the 2020 policy.</li>
             <li><strong>3 November:</strong> <code>thumbnails.set</code> can set custom thumbnails for Shorts once processing is complete.</li>
+            <li><strong>16 November:</strong> public <code>viewCount</code> values, including from <code>videos.batchGetStats</code>, count co-views (several people watching together on one TV screen).</li>
+            <li><strong>16 November:</strong> <code>paidProductPlacementDetails.hasPaidProductPlacement</code> no longer defaults to <code>false</code>. Set it to <code>false</code> explicitly in <code>videos.insert</code> or <code>videos.update</code> to declare a video free of paid placement.</li>
+            <li><strong>16 November:</strong> a new <code>posts</code> resource for YouTube posts, open only to approved pilot projects for now; Google plans wider access in 2027.</li>
           </ul>
 
           <h2 id="social-sdk">Calling the YouTube Data API with Social SDK</h2>
@@ -235,15 +302,15 @@ export const youtubeDataApi: Guide = {
           <pre><code>npm install @opencoredev/social-sdk</code></pre>
           ${code(sdkExample)}
           <p>
-            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.5.0 from
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
             npm and ran it on ${fetched} with Node.js 24 and Bun against a stub
             <code>fetch</code>. It sent two requests, both with the bearer token:
             <code>GET /youtube/v3/search</code> with <code>part=snippet</code>,
             <code>type=video</code>, the channel ID, <code>order=date</code> and
             <code>maxResults=10</code>, then <code>GET /youtube/v3/playlists</code> with
             <code>mine=true</code> and <code>maxResults=50</code>, and printed only the two counts,
-            since playlists can be private. That run cost 1 search call and 1 unit. A search
-            returns only videos that match the query; to list every upload, read the playlist
+            since playlists can be private. Against the live API, those two requests would use one search call and one unit from the shared quota. A search
+            returns only videos that match the query; to list the uploads your token can access, read the playlist
             named in the channel's <code>contentDetails.relatedPlaylists.uploads</code> with
             <code>playlistItems</code> instead. The adapter doesn't take API keys or refresh tokens; the SDK's
             <code>youtubeOAuth</code> server helper handles Google's authorization code flow
@@ -267,44 +334,58 @@ export const youtubeDataApi: Guide = {
             <dt>How many requests can I make with the YouTube Data API per day?</dt>
             <dd>
               By default, 10,000 quota units a day for most methods, plus 100
-              <code>search.list</code> calls and 100 <code>videos.insert</code> calls in their own
-              buckets. Most reads cost 1 unit and most writes 50, so the number of requests depends
+              <code>search.list</code> calls, 100 <code>videos.insert</code> calls, and 10,000
+              <code>videos.batchGetStats</code> calls in their own buckets. Most reads cost 1 unit and most writes 50, so the number of requests depends
               on which methods you call.
             </dd>
             <dt>Do I need OAuth to read public YouTube data?</dt>
             <dd>
-              No. An API key is enough for public videos, channels, playlists, search results, and
-              comments. You need OAuth 2.0 for private data and for anything that changes data.
+              It depends on the method. An API key is enough for public videos, channels, playlists, search results, and
+              comments. Caption methods such as <code>captions.list</code> need OAuth 2.0 even for public videos, and so do private data and anything that changes data.
             </dd>
             <dt>How do I get a channel ID from a handle?</dt>
             <dd>
               Call <code>channels.list</code> with <code>forHandle</code> set to the handle, with or
               without the @. The channel resource in the response has the <code>id</code>.
             </dd>
+            <dt>How do I avoid running out of YouTube API quota?</dt>
+            <dd>
+              Read statistics with <code>videos.batchGetStats</code> (its own bucket, by default 10,000
+              calls a day, up to 50 IDs per call), batch up to 50 IDs in <code>videos.list</code>, page through a
+              channel's uploads playlist instead of calling <code>search.list</code>, use the
+              largest <code>maxResults</code> a paginated call accepts, cache responses, and once a
+              daily bucket is used up, pause the calls that use it until midnight Pacific Time.
+            </dd>
             <dt>When does the YouTube API quota reset?</dt>
             <dd>At midnight Pacific Time, every day.</dd>
             <dt>How much quota does a search cost?</dt>
             <dd>
-              Since 1 June 2026, one call from <code>search.list</code>'s own bucket of 100 calls a
-              day. It no longer comes out of the 10,000-unit bucket. Each extra page of results is
+              Since 1 June 2026, one call from <code>search.list</code>'s own bucket, by default 100
+              calls a day. It no longer comes out of the 10,000-unit bucket. Each extra page of results is
               another call.
             </dd>
             <dt>How do I get more YouTube API quota?</dt>
             <dd>
-              Fill in Google's <a href="${quotaForm}">quota extension request form</a> for YouTube
-              API Services. Check your current usage on the Quotas page in the Cloud console first.
+              Complete a compliance audit by submitting Google's
+              <a href="${quotaForm}">Audit and Quota Extension Form</a>; if your project passed an
+              audit in the last 12 months, the same form requests an additional extension. Check
+              your current usage on the Quotas page in the Cloud console first.
             </dd>
           </dl>
 
           <h2 id="sources">Sources</h2>
-          <p>Google's YouTube Data API pages, read on ${fetched}; each showed "Last updated 3 November 2026":</p>
+          <p>Google's YouTube Data API pages, read again on ${fetched}:</p>
           <ul>
-            <li><a href="${overview}">YouTube Data API overview</a>: resources, operations, default quota, <code>part</code> and <code>fields</code></li>
+            <li><a href="${overview}">YouTube Data API overview</a>: resources, operations, default quota, <code>part</code> and <code>fields</code>, ETags</li>
             <li><a href="${authorization}">Implement authorization</a>: API keys vs OAuth 2.0, project setup, key restrictions</li>
             <li><a href="${quotaCost}">Quota costs</a>: per-method costs, buckets, reset time, paging cost</li>
+            <li><a href="${videosList}">videos.list</a> and <a href="${batchGetStats}">videos.batchGetStats</a>: the 50-ID limit, the batch stats bucket and its per-minute limit</li>
+            
             <li><a href="${pagination}">Pagination</a>: <code>maxResults</code>, <code>pageToken</code></li>
             <li><a href="${searchList}">search.list</a>, <a href="${channelsList}">channels.list</a>, <a href="${commentThreadsList}">commentThreads.list</a>: parameters and limits</li>
             <li><a href="${errors}">Errors</a>: core and per-method error reasons</li>
+            <li><a href="${audits}">Quota and compliance audits</a>: audits and extension requests</li>
+            <li><a href="${policies}">Developer policies</a>: the 30-day limit on stored API-key data</li>
             <li><a href="${revisionHistory}">Revision history</a>: the 2026 changes listed above</li>
           </ul>`,
 };
