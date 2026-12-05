@@ -1,11 +1,14 @@
 ---
 title: Buffer
 description: Configure the Buffer managed backend with an API key or OAuth token for GraphQL publishing, queues, drafts, platform metadata, post status and metrics.
+seo:
+  title: Buffer API Backend for TypeScript
+  description: Publish, schedule, and queue posts through the Buffer GraphQL API from TypeScript with an API key or OAuth app, or switch routes on the same SDK.
 ---
 
 [Buffer](https://buffer.com) is an optional managed backend. Buffer holds the social channels connected to a Buffer organization and publishes or queues posts through its GraphQL API at `https://api.buffer.com`. Create a personal API key under Settings → API, or let other people approve your Buffer OAuth app. The key or access token stays on the server and is sent as `Authorization: Bearer`.
 
-For Buffer's API access rules, scheduling modes, and rate limits per plan in one place, read the <a href="/guides/buffer-api">Buffer API guide</a>.
+Use this adapter when you or your users already schedule in Buffer and want your app to feed Buffer's queues. If you need direct platform credentials or want to combine providers, the same `social.posts.publish` call works with direct [platform adapters](/platforms) or the other [managed backends](/backends). For Buffer's API access rules, media upload service, scheduling modes, and rate limits per plan in one place, read the <a href="/guides/buffer-api">Buffer API guide</a>.
 
 ```ts
 import {
@@ -82,7 +85,7 @@ A reminder post never reports `published`: when Buffer marks it `sent`, the outc
 
 ## Media is a public HTTPS URL
 
-Buffer has no upload mutation. Host the file yourself and pass a stable public HTTPS URL. Buffer fetches the file when the post publishes, which can be hours or days later, so expiring or signed URLs fail after create. This adapter maps image and video assets, including an ordered multi-image carousel when the destination supports it, and document assets on LinkedIn: a document needs an HTTPS `thumbnail` and a `caption` or `filename` for its title (see below).
+Buffer's GraphQL API has no upload mutation; Buffer added GraphQL asset-ID inputs on November 30, 2026 and documents a separate tus upload service at `https://uploads.buffer.com` (checked December 5, 2026) that returns an asset ID for `createPost`, while GraphQL asset inputs still accept a public HTTPS `url`. This adapter sends stable public HTTPS URLs through those `url` fields and does not call `uploads.buffer.com` yet. Host the file yourself at a stable public HTTPS URL that stays reachable when Buffer fetches it, which can be hours or days later, so expiring or signed URLs fail after create. This adapter maps image and video assets, including an ordered multi-image carousel when the destination supports it, and document assets on LinkedIn: a document needs an HTTPS `thumbnail` and a `caption` or `filename` for its title (see below).
 
 Buffer rejects custom video thumbnail images. To pick the cover frame of a single video on Instagram, TikTok, or Pinterest, set the `thumbnailOffset` option in milliseconds; the adapter sends it as the video's `metadata.thumbnailOffset`. To tag Instagram accounts on an image, set `userTags` to a list of `{ username, x, y, mediaIndex? }`: `username` with or without the `@` (sent as Buffer's `handle`), `x` and `y` as fractions of the image width and height from 0 to 1, and `mediaIndex` the image's position in `media` (default 0). Buffer's own names, `handle` without the `@` and `imageIndex`, also work; use one name of each pair per tag. Buffer's image metadata requires alt text, so set `altText` on each tagged image; an empty `altText` is sent as `""` with the tags.
 
@@ -329,7 +332,7 @@ The API key reaches the whole workspace, and the SDK cannot tell which accounts 
 - Tags: Buffer's experimental `createTag`, `updateTag`, and `deleteTag` mutations are not wrapped. Pass existing tag IDs as `tagIds`, and manage tags in Buffer or with a raw request.
 - Post templates, collaboration notes, snippets, and content items: these are Buffer beta and experimental Create-space features with no publishing role here. Request the `snippets:*` or `notes:*` scopes and call Buffer's API directly if you need them.
 - Instagram audio on posts: see `searchInstagramAudio` above.
-- Uploads: host media yourself, as described above.
+- Uploads: this adapter does not call Buffer's separate `uploads.buffer.com` tus upload service yet; pass a stable public HTTPS URL as described above.
 - Removing a published post: Buffer's `deletePost` removes the Buffer record; it is not advertised as native network removal.
 - Publishing to WhatsApp: WhatsApp channels are listed, but this adapter does not publish to them.
 
