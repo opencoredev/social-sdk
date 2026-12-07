@@ -3,7 +3,7 @@ title: NestJS
 description: Provide the Social SDK client through NestJS dependency injection, publish from services, and verify webhooks with a raw-body controller.
 ---
 
-In NestJS, Social SDK becomes an injectable provider: one client instance constructed from configuration, shared across services, with a controller that keeps webhook bodies raw for verification.
+In NestJS, Social SDK becomes an injectable provider: one client instance constructed from configuration, shared across services, with a controller that keeps webhook bodies raw for verification. The example below wires the [X direct adapter](/platforms/x) into a module you can swap for another backend later.
 
 ## Install
 
