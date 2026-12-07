@@ -30,12 +30,13 @@ export function splitSummary(result: SplitResult): string {
 
   const noun = count === 1 ? "post" : "posts";
 
-  const singleNote =
-    count === 1
+  const statusNote = result.hasOverflow
+    ? " One or more posts exceed the limit because a single URL is longer than the cap; shorten that link first."
+    : count === 1
       ? " Fits in one post (no numbering added)."
       : ` Fits ${targetLimitText(result.target)}.`;
 
-  return `${count} ${noun} for ${label}.${singleNote}`;
+  return `${count} ${noun} for ${label}.${statusNote}`;
 }
 
 function metricLabel(post: SplitPost, target: ThreadTarget): string {
@@ -60,7 +61,11 @@ export function renderSplitPosts(result: SplitResult): string {
     .map((post) => {
       const id = `split-post-${post.index}`;
 
-      const note = post.hardBroken ? `<span class="split-note">Long word split to fit</span>` : "";
+      const note = !post.metrics.fits
+        ? `<span class="split-note">Over limit: URL exceeds the post cap; shorten this link before posting.</span>`
+        : post.hardBroken
+          ? `<span class="split-note">Long word split to fit</span>`
+          : "";
 
       return `<li class="split-item">
                 <div class="split-head">

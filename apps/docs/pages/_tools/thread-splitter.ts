@@ -31,7 +31,7 @@ Instead of maintaining three separate REST clients for X, Bluesky, and Threads, 
 
 Here is the catch when you post a thread across all three networks: X counts every URL as 23 weighted characters and emoji as 2 against 280. Bluesky counts 300 graphemes and 3,000 UTF-8 bytes with full URL length. Threads allows 500 graphemes.
 
-If you split once to the shortest limit, social.posts.publishSequence with replyToPrevious: true chains each network independently, so a failed post on one platform does not block the other two.`;
+If you split once to the shortest limit, social.posts.publishSequence with replyToPrevious: true and stopOnFailure: false chains each network independently, so a failed post on one platform does not block the other two.`;
 
 export const DEFAULT_TARGET: ThreadTarget = "all";
 
@@ -63,6 +63,9 @@ const splitterStyles = `<style>
         margin: 0;
         font-size: 16px;
         color: var(--ink-soft);
+      }
+      .summary.over {
+        color: var(--marker-text);
       }
       .split-list {
         list-style: none;
@@ -162,7 +165,7 @@ const faqItems: readonly { readonly question: string; readonly answer: string }[
   {
     question: "How do I publish a thread to X, Bluesky, and Threads from Node.js with one API?",
     answer:
-      "Use @opencoredev/social-sdk with the direct X, Bluesky, and Threads adapters and call social.posts.publishSequence with replyToPrevious set to true. Each destination chains its own replies independently, so a failure on one platform leaves the other chains running.",
+      "Use @opencoredev/social-sdk with the direct X, Bluesky, and Threads adapters and call social.posts.publishSequence with replyToPrevious set to true and stopOnFailure set to false. Each destination chains its own replies independently, so a failure on one platform leaves the other chains running.",
   },
   {
     question: "Do URLs count as 23 characters on Bluesky and Threads too?",
@@ -172,7 +175,7 @@ const faqItems: readonly { readonly question: string; readonly answer: string }[
   {
     question: "What scopes or permissions do X, Bluesky, and Threads need for threaded replies?",
     answer:
-      "X requires tweet.write on an OAuth 2.0 user token (self-serve apps can reply to their own posts; replying to another account requires a mention or quote). Bluesky uses an app password or atproto OAuth session and chains replies using the parent URI and CID. Threads requires threads_manage_replies in addition to threads_content_publish when passing reply_to_id.",
+      "X requires tweet.write on an OAuth 2.0 user token; on self-serve API access, X allows replies only when the parent post's author mentioned or quoted the replying account (Enterprise access is exempt). Bluesky uses an app password or atproto OAuth session and chains replies using the parent URI and CID. Threads requires threads_manage_replies in addition to threads_content_publish when passing reply_to_id.",
   },
 ];
 
@@ -242,7 +245,7 @@ function splitterForm(result: SplitResult): string {
             <span class="tape" aria-hidden="true"></span>
             <h2 id="output-heading">Split thread</h2>
             <div class="summary-row">
-              <p class="summary" id="summary" aria-live="polite">${escapeHtml(splitSummary(result))}</p>
+              <p class="summary${result.hasOverflow ? " over" : ""}" id="summary" aria-live="polite">${escapeHtml(splitSummary(result))}</p>
               <button type="button" class="copy" id="copy-all">Copy all</button>
             </div>
             <ol class="split-list" id="posts-list">
@@ -336,8 +339,8 @@ export function renderThreadSplitter(): string {
             <ul>
               <li><b>Exact SDK counters.</b> The splitter calls the same <code>xWeightedLength</code> function the X adapter uses (including X's domain list for bare URLs) and checks Bluesky graphemes, Bluesky UTF-8 bytes, and Threads graphemes on every candidate chunk.</li>
               <li><b>Numbering space is reserved upfront.</b> When a thread needs 10 or more posts, the splitter re-runs with the two-digit suffix width (<code>10/10</code> or <code>(10/10)</code>) so no numbered post overflows. A single post never gets a <code>1/1</code> suffix.</li>
-              <li><b>URLs stay intact.</b> Splitting prefers explicit <code>---</code> lines, then blank-line paragraph breaks, then sentence boundaries, then spaces. Only an unbroken token longer than an entire post is split on grapheme boundaries.</li>
-              <li><b>Reply permissions differ by network.</b> On X, self-serve API access lets an account reply to its own thread; replying to another account needs a mention or quote. On Threads, passing <code>reply_to_id</code> requires <code>threads_manage_replies</code>. On Bluesky, adding links or hashtags requires facets, which the SDK adds automatically or you can inspect in the <a href="${TOOLS_PATH}/bluesky-facets">Bluesky facets builder</a>.</li>
+              <li><b>URLs stay intact.</b> Splitting prefers explicit <code>---</code> lines, then blank-line paragraph breaks, then sentence boundaries, then spaces. An unbroken non-URL word longer than an entire post is split on grapheme boundaries; a URL longer than a platform's cap is kept intact and flagged over the limit so you can shorten it first.</li>
+              <li><b>Reply permissions differ by network.</b> On X, self-serve API access can reply only when the parent post's author mentioned or quoted the replying account; Enterprise access is exempt (<a href="https://docs.x.com/x-api/posts/create-post">X create post</a> and <a href="https://docs.x.com/changelog">X changelog</a>). On Threads, passing <code>reply_to_id</code> requires <code>threads_manage_replies</code>. On Bluesky, adding links or hashtags requires facets, which the SDK adds automatically or you can inspect in the <a href="${TOOLS_PATH}/bluesky-facets">Bluesky facets builder</a>.</li>
             </ul>
             <p>
               Limits come from the platform specs in this repo: X (${sourcesFor("x")}), Bluesky

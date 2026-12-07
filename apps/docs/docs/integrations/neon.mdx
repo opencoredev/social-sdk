@@ -3,7 +3,7 @@ title: Neon
 description: Run Social SDK inside a Neon Function next to Neon Postgres, and reconcile deliveries on a scheduled Function Trigger.
 ---
 
-Neon Functions run Node.js 24, one of the SDK's tested runtimes, so the SDK runs inside the function itself. The example below configures the [Threads direct adapter](/platforms/threads) alongside Neon Postgres in the same region with `DATABASE_URL` injected. Reconciliation runs on a scheduled Function Trigger, so you don't need an outside scheduler. Connected accounts, publication records, delivery references, and the webhook inbox live in your own Postgres tables.
+Neon Functions run Node.js 24, one of the SDK's tested runtimes, so the SDK runs inside the function itself. The function runs in the same region as its branch's Postgres and gets `DATABASE_URL` injected. Reconciliation runs on a scheduled Function Trigger, so you don't need an outside scheduler. Connected accounts, publication records, delivery references, and the webhook inbox live in your own Postgres tables.
 
 ## Install
 

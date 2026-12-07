@@ -108,11 +108,47 @@ test("generates Social SDK publishSequence snippets for each target", () => {
   assert.ok(allCode.includes("@opencoredev/social-sdk/threads"));
   assert.ok(allCode.includes("social.posts.publishSequence"));
   assert.ok(allCode.includes("replyToPrevious: true"));
+  assert.ok(allCode.includes("stopOnFailure: false"));
+
+  const xOnly = splitThread(SAMPLE_THREAD, { target: "x", numbering: "slash" });
+  const xCode = threadSnippet(xOnly.posts, "x");
+
+  assert.ok(xCode.includes("stopOnFailure: true"));
 
   const singleResult = splitThread("One short post.", { target: "x", numbering: "slash" });
   const singleCode = threadSnippet(singleResult.posts, "x");
   assert.ok(singleCode.includes("social.posts.publish("));
   assert.ok(!singleCode.includes("publishSequence"));
+});
+
+test("keeps a 310-char tracking URL intact and flags overflow on Bluesky and All", () => {
+  const longUrl = `https://example.com/launch?utm_source=newsletter&token=${"a".repeat(255)}`;
+
+  assert.ok(longUrl.length >= 310);
+
+  const bsky = splitThread(`Read more: ${longUrl}`, { target: "bluesky", numbering: "slash" });
+
+  assert.equal(bsky.hasOverflow, true);
+  assert.ok(
+    bsky.posts.some((post) => post.text.includes(longUrl)),
+    "URL kept intact on Bluesky",
+  );
+  assert.ok(bsky.posts.some((post) => post.oversizedUrl && !post.metrics.fits));
+
+  const all = splitThread(`Read more: ${longUrl}`, { target: "all", numbering: "slash" });
+
+  assert.equal(all.hasOverflow, true);
+  assert.ok(
+    all.posts.some((post) => post.text.includes(longUrl)),
+    "URL kept intact in All mode",
+  );
+  assert.ok(threadSnippet(all.posts, "all").includes("Over limit:"));
+
+  const xOnly = splitThread(`Read more: ${longUrl}`, { target: "x", numbering: "slash" });
+
+  assert.equal(xOnly.hasOverflow, false);
+  assert.equal(xOnly.posts.length, 1);
+  assert.equal(xOnly.posts[0]?.metrics.fits, true);
 });
 
 test("renders /tools/thread-splitter HTML with title <= 47 chars and JSON-LD", () => {

@@ -48,6 +48,7 @@ function update(): void {
   });
 
   summary.textContent = splitSummary(latest);
+  summary.classList.toggle("over", latest.hasOverflow);
   postsList.innerHTML = renderSplitPosts(latest);
   snippet.textContent = threadSnippet(latest.posts, latest.target);
   copyAllButton.disabled = latest.posts.length === 0;

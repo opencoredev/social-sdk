@@ -71,6 +71,7 @@ export type SplitPost = {
   readonly total: number;
   readonly text: string;
   readonly hardBroken: boolean;
+  readonly oversizedUrl: boolean;
   readonly metrics: PostMetrics;
 };
 
@@ -78,6 +79,7 @@ export type SplitResult = {
   readonly target: ThreadTarget;
   readonly numbering: NumberingStyle;
   readonly posts: readonly SplitPost[];
+  readonly hasOverflow: boolean;
 };
 
 let graphemeSegmenter: Intl.Segmenter | undefined;
@@ -136,10 +138,15 @@ export function formatSuffix(index: number, total: number, style: NumberingStyle
 type RawChunk = {
   readonly text: string;
   readonly hardBroken: boolean;
+  readonly oversizedUrl: boolean;
 };
 
 function fitsWithReserve(text: string, reserve: string, target: ThreadTarget): boolean {
   return measureForTarget(`${text}${reserve}`, target).fits;
+}
+
+function isUrlToken(token: string): boolean {
+  return /^[(["'“‘]*https?:\/\/\S+$/i.test(token) || xWeightedLength(token).urls > 0;
 }
 
 function splitLongToken(token: string, reserve: string, target: ThreadTarget): RawChunk[] {
@@ -151,14 +158,14 @@ function splitLongToken(token: string, reserve: string, target: ThreadTarget): R
     const next = `${current}${ch}`;
 
     if (current.length > 0 && !fitsWithReserve(next, reserve, target)) {
-      out.push({ text: current, hardBroken: true });
+      out.push({ text: current, hardBroken: true, oversizedUrl: false });
       current = ch;
     } else {
       current = next;
     }
   }
 
-  if (current.length > 0) out.push({ text: current, hardBroken: true });
+  if (current.length > 0) out.push({ text: current, hardBroken: true, oversizedUrl: false });
 
   return out;
 }
@@ -177,12 +184,15 @@ function splitByWords(segment: string, reserve: string, target: ThreadTarget): R
     }
 
     if (current.length > 0) {
-      out.push({ text: current, hardBroken: false });
+      out.push({ text: current, hardBroken: false, oversizedUrl: false });
       current = "";
     }
 
     if (fitsWithReserve(word, reserve, target)) {
       current = word;
+    } else if (isUrlToken(word)) {
+      // Never truncate a URL mid-token: keep it intact and let metrics.fits report the overflow.
+      out.push({ text: word, hardBroken: false, oversizedUrl: true });
     } else {
       const broken = splitLongToken(word, reserve, target);
       const tail = broken.pop();
@@ -198,13 +208,14 @@ function splitByWords(segment: string, reserve: string, target: ThreadTarget): R
     }
   }
 
-  if (current.length > 0) out.push({ text: current, hardBroken: false });
+  if (current.length > 0) out.push({ text: current, hardBroken: false, oversizedUrl: false });
 
   return out;
 }
 
 function splitParagraph(paragraph: string, reserve: string, target: ThreadTarget): RawChunk[] {
-  if (fitsWithReserve(paragraph, reserve, target)) return [{ text: paragraph, hardBroken: false }];
+  if (fitsWithReserve(paragraph, reserve, target))
+    return [{ text: paragraph, hardBroken: false, oversizedUrl: false }];
 
   // Split on sentence boundaries followed by whitespace so URLs are never split.
   const sentences = paragraph
@@ -226,7 +237,7 @@ function splitParagraph(paragraph: string, reserve: string, target: ThreadTarget
     }
 
     if (current.length > 0) {
-      out.push({ text: current, hardBroken: false });
+      out.push({ text: current, hardBroken: false, oversizedUrl: false });
       current = "";
     }
 
@@ -237,7 +248,7 @@ function splitParagraph(paragraph: string, reserve: string, target: ThreadTarget
     }
   }
 
-  if (current.length > 0) out.push({ text: current, hardBroken: false });
+  if (current.length > 0) out.push({ text: current, hardBroken: false, oversizedUrl: false });
 
   return out;
 }
@@ -260,7 +271,7 @@ function splitSection(section: string, reserve: string, target: ThreadTarget): R
     }
 
     if (current.length > 0) {
-      out.push({ text: current, hardBroken: false });
+      out.push({ text: current, hardBroken: false, oversizedUrl: false });
       current = "";
     }
 
@@ -271,7 +282,7 @@ function splitSection(section: string, reserve: string, target: ThreadTarget): R
     }
   }
 
-  if (current.length > 0) out.push({ text: current, hardBroken: false });
+  if (current.length > 0) out.push({ text: current, hardBroken: false, oversizedUrl: false });
 
   return out;
 }
@@ -294,7 +305,7 @@ export function splitThread(
   const normalized = input.replace(/\r\n?/g, "\n").trim();
 
   if (normalized.length === 0) {
-    return { target: options.target, numbering: options.numbering, posts: [] };
+    return { target: options.target, numbering: options.numbering, posts: [], hasOverflow: false };
   }
 
   // Lines containing only "---" act as explicit thread breaks.
@@ -304,7 +315,7 @@ export function splitThread(
     .filter((part) => part.length > 0);
 
   if (sections.length === 0) {
-    return { target: options.target, numbering: options.numbering, posts: [] };
+    return { target: options.target, numbering: options.numbering, posts: [], hasOverflow: false };
   }
 
   // If the entire text fits in one post (and has no manual breaks), skip numbering.
@@ -320,9 +331,11 @@ export function splitThread(
           total: 1,
           text,
           hardBroken: false,
+          oversizedUrl: false,
           metrics: measureForTarget(text, options.target),
         },
       ],
+      hasOverflow: false,
     };
   }
 
@@ -359,11 +372,14 @@ export function splitThread(
       total,
       text,
       hardBroken: chunk.hardBroken,
+      oversizedUrl: chunk.oversizedUrl,
       metrics: measureForTarget(text, options.target),
     };
   });
 
-  return { target: options.target, numbering: options.numbering, posts };
+  const hasOverflow = posts.some((post) => !post.metrics.fits);
+
+  return { target: options.target, numbering: options.numbering, posts, hasOverflow };
 }
 
 type BackendSetup = {
@@ -423,6 +439,13 @@ export function threadSnippet(posts: readonly SplitPost[], target: ThreadTarget)
   const emptyNote =
     posts.length === 0 ? "// Paste text above to replace these placeholder posts.\n" : "";
 
+  const overflowIndexes = posts.flatMap((post) => (post.metrics.fits ? [] : [post.index]));
+
+  const overflowNote =
+    overflowIndexes.length > 0
+      ? `// Over limit: post ${overflowIndexes.join(", ")} has an intact URL longer than the platform cap; shorten it before publishing.\n`
+      : "";
+
   const threadsScopeNote = platforms.includes("threads")
     ? "// Threads replies require threads_manage_replies in addition to threads_content_publish.\n"
     : "";
@@ -449,7 +472,9 @@ export function threadSnippet(posts: readonly SplitPost[], target: ThreadTarget)
   ];
 
   if (sampleTexts.length === 1) {
-    if (emptyNote || threadsScopeNote) lines.push(`${emptyNote}${threadsScopeNote}`.trimEnd());
+    const notes = `${emptyNote}${overflowNote}${threadsScopeNote}`.trimEnd();
+
+    if (notes.length > 0) lines.push(notes);
     lines.push(
       `const result = await social.posts.publish({`,
       `  targets,`,
@@ -462,15 +487,22 @@ export function threadSnippet(posts: readonly SplitPost[], target: ThreadTarget)
       `}`,
     );
   } else {
+    const stopFlag = platforms.length > 1 ? "false" : "true";
+
+    const chainComment =
+      platforms.length > 1
+        ? `// stopOnFailure: false lets healthy destinations keep chaining if one network fails.`
+        : `// Chains each post as a reply to the previous published post.`;
+
     lines.push(
-      `${emptyNote}${threadsScopeNote}const posts = ${JSON.stringify(sampleTexts, null, 2)};`,
+      `${emptyNote}${overflowNote}${threadsScopeNote}const posts = ${JSON.stringify(sampleTexts, null, 2)};`,
       "",
-      `// Each destination chains its own replies independently.`,
+      chainComment,
       `const sequence = await social.posts.publishSequence({`,
       `  items: posts.map((text) => ({ targets, content: { text } })),`,
       `  idempotencyKey: "thread-2026-12-07",`,
       `  replyToPrevious: true,`,
-      `  stopOnFailure: true,`,
+      `  stopOnFailure: ${stopFlag},`,
       `});`,
       "",
       `for (const failure of sequence.failures) {`,
