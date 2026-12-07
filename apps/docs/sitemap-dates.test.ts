@@ -158,6 +158,7 @@ test("dates every tool page from its own modules and the shared tool shell", () 
     "/tools/api-cost-calculator",
     "/tools/platform-limits",
     "/tools/bluesky-facets",
+    "/tools/thread-splitter",
   ]) {
     const source = pageSources.get(path);
 
@@ -174,6 +175,7 @@ test("dates every tool page from its own modules and the shared tool shell", () 
   assert.ok(pageSources.get("/tools/platform-limits")?.files.includes("_tools/preflight.ts"));
   assert.ok(pageSources.get("/tools/platform-limits")?.files.includes("_tools/media-input.ts"));
   assert.ok(pageSources.get("/tools/bluesky-facets")?.files.includes("_tools/facets.ts"));
+  assert.ok(pageSources.get("/tools/thread-splitter")?.files.includes("_tools/split.ts"));
   assert.ok(
     pageSources
       .get("/tools/platform-limits")

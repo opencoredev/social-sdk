@@ -1,0 +1,17 @@
+---
+// Thread splitter for X, Bluesky, and Threads. The markup lives in
+// _tools/thread-splitter.ts and the live splitter in _tools/split.client.ts,
+// which Astro bundles into the script rendered just before </body>.
+import { withAnalytics } from "../../analytics";
+import { withFonts } from "../_home/fonts";
+import { renderThreadSplitter } from "../_tools/thread-splitter";
+import { splitAtBodyEnd } from "../_tools/tools";
+
+const [page, end] = splitAtBodyEnd(withAnalytics(withFonts(renderThreadSplitter())));
+---
+
+<Fragment set:html={page} />
+<script>
+  import "../_tools/split.client";
+</script>
+<Fragment set:html={end} />

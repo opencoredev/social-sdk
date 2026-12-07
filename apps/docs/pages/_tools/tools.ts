@@ -55,7 +55,22 @@ export const blueskyFacets: Tool = {
     "Paste a Bluesky post and get every link, mention, and hashtag as a facet with UTF-8 byte offsets, plus the post record and TypeScript to send it.",
 };
 
-export const tools: readonly Tool[] = [costCalculator, platformLimits, blueskyFacets];
+export const threadSplitter: Tool = {
+  slug: "thread-splitter",
+  title: "Thread splitter for X, Bluesky, and Threads",
+  description:
+    "Split a long post into numbered thread posts for X, Bluesky, and Threads using each platform's own character counter, plus Social SDK TypeScript.",
+  heading: "Thread splitter for X, Bluesky, and Threads",
+  summary:
+    "Paste a long post and split it into a numbered thread for X, Bluesky, or Threads using each platform's own counting rule, with copy buttons and TypeScript.",
+};
+
+export const tools: readonly Tool[] = [
+  costCalculator,
+  platformLimits,
+  blueskyFacets,
+  threadSplitter,
+];
 
 export function toolPath(tool: Pick<Tool, "slug">): string {
   return `${TOOLS_PATH}/${tool.slug}`;
@@ -653,13 +668,17 @@ const icons = new Map([
     blueskyFacets.slug,
     `<svg viewBox="0 0 74 74" fill="none" aria-hidden="true" filter="url(#roughen)"><rect x="8" y="22" width="58" height="30" rx="5" stroke="#1c1a17" stroke-width="2.4"/><path d="M16 37h10M30 37h14M48 37h10" stroke="#1c1a17" stroke-width="2.4" stroke-linecap="round"/><path d="M30 46v6M44 46v6M30 52h14" stroke="#e8542f" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   ],
+  [
+    threadSplitter.slug,
+    `<svg viewBox="0 0 74 74" fill="none" aria-hidden="true" filter="url(#roughen)"><rect x="12" y="10" width="50" height="20" rx="4" stroke="#1c1a17" stroke-width="2.4"/><rect x="12" y="44" width="50" height="20" rx="4" stroke="#1c1a17" stroke-width="2.4"/><path d="M22 20h24M22 54h28" stroke="#1c1a17" stroke-width="2.4" stroke-linecap="round"/><path d="M24 30v14" stroke="#e8542f" stroke-width="2.8" stroke-linecap="round"/></svg>`,
+  ],
 ]);
 
 const index = {
   path: TOOLS_PATH,
   title: "Free social media API tools for developers",
   description:
-    "Free tools for developers adding social posting to an app: a social media API cost calculator, a post limits checker, and a Bluesky facets builder.",
+    "Free tools for developers adding social posting to an app: an API cost calculator, a post limits checker, a Bluesky facets builder, and a thread splitter.",
 };
 
 export function renderToolsIndex(): string {
@@ -696,7 +715,7 @@ export function renderToolsIndex(): string {
     kicker: "free, no sign-up, runs in your browser",
     heading: "Developer tools",
     wide: false,
-    lede: `Small tools for planning social media API work: what a month of posting costs, whether a post fits every platform before you send it, and the byte offsets Bluesky needs for links, mentions, and hashtags. They run in your browser; post text stays local, and calculator numbers appear in the page URL when you edit or share a scenario. The <a href="/privacy">privacy policy</a> covers site analytics.`,
+    lede: `Small tools for planning social media API work: what a month of posting costs, whether a post fits every platform before you send it, the byte offsets Bluesky needs for links, mentions, and hashtags, and how to split a long post into a thread for X, Bluesky, and Threads. They run in your browser; post text stays local, and calculator numbers appear in the page URL when you edit or share a scenario. The <a href="/privacy">privacy policy</a> covers site analytics.`,
     structuredData: [
       collection,
       breadcrumbs([
