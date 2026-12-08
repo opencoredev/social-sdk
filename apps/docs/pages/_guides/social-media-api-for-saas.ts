@@ -25,6 +25,22 @@ const bufferLimits = "https://developers.buffer.com/guides/api-limits.md";
 
 const postizDocs = "https://docs.postiz.com/public-api/introduction";
 
+const zernioOpenApi = "https://zernio.com/openapi.yaml";
+
+const postfastDocs = "https://postfa.st/docs";
+
+const metaThreads = "https://developers.facebook.com/documentation/threads/get-started";
+
+const metaInstagram =
+  "https://developers.facebook.com/documentation/instagram-platform/content-publishing";
+
+const tiktokPosting = "https://developers.tiktok.com/doc/content-posting-api-get-started";
+
+const linkedinPosts =
+  "https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api";
+
+const xPricing = "https://docs.x.com/x-api/getting-started/pricing";
+
 const multiTenantExample = `import {
   SocialError,
   connectedAccountRef,
@@ -43,7 +59,7 @@ import { MemoryIdempotencyStore, mockBackend } from "@opencoredev/social-sdk/tes
 const callbackUrl = "https://app.example.com/api/social/callback";
 const grants: ConnectionGrant[] = [];
 
-// 1. Run the OAuth connect flow per tenant on the server.
+// 1. Run the OAuth connect flow per tenant and principal on the server.
 const manager = new ConnectionManager({ store: new MemoryConnectionStore() });
 const provider: ConnectionProvider = {
   async start({ state }) {
@@ -64,6 +80,7 @@ const started = await manager.begin({
   tenantId: "tenant_acme",
   principalId: "user_1",
   platforms: ["x"],
+  capabilities: ["posts.publish"],
   redirectUri: callbackUrl,
   allowedRedirectUris: [callbackUrl],
   provider,
@@ -90,18 +107,27 @@ grants.push(...committed);
 const targetAccount = committed[0]?.account;
 if (!targetAccount) throw new Error("Expected at least one selected account");
 
-// 2. Enforce tenant grants on every facade call.
+// 2. Enforce tenant, principal, and operation grants on every facade call.
+// Shared workspaces can replace the principalId equality check with a server-side membership lookup.
 const sameAccount = (a: ConnectedAccountRef, b: ConnectedAccountRef): boolean =>
   a.backend === b.backend && a.platform === b.platform && a.accountId === b.accountId;
 
 const policy: AuthorizationPolicy = {
-  async authorizeTargets({ accounts, context }) {
+  async authorizeTargets({ operation, accounts, context }) {
     const tenantId = context.authorization?.tenantId;
+    const principalId = context.authorization?.principalId;
     return accounts.map((account) => ({
       account,
       allowed:
         tenantId !== undefined &&
-        grants.some((grant) => grant.tenantId === tenantId && sameAccount(grant.account, account)),
+        principalId !== undefined &&
+        grants.some(
+          (grant) =>
+            grant.tenantId === tenantId &&
+            grant.principalId === principalId &&
+            grant.capabilities.includes(operation) &&
+            sameAccount(grant.account, account),
+        ),
     }));
   },
 };
@@ -112,7 +138,7 @@ const social = createSocial({
   idempotencyStore: new MemoryIdempotencyStore(),
 });
 
-// Authorized tenant succeeds and gets one outcome per destination.
+// Authorized owner in tenant_acme succeeds and gets one outcome per destination.
 const result = await social.posts.publish(
   {
     targets: [{ account: targetAccount }],
@@ -121,24 +147,29 @@ const result = await social.posts.publish(
   },
   { authorization: { tenantId: "tenant_acme", principalId: "user_1" } },
 );
-console.log("tenant_acme:", result.outcomes[0]?.state);
+console.log("tenant_acme/user_1:", result.outcomes[0]?.state);
 
-// Another tenant trying to publish to the same account is denied.
-try {
-  await social.posts.publish(
-    {
-      targets: [{ account: targetAccount }],
-      content: { text: "Cross-tenant attempt." },
-      idempotencyKey: "draft_99",
-    },
-    { authorization: { tenantId: "tenant_other", principalId: "user_2" } },
-  );
-  throw new Error("Expected unauthorized error");
-} catch (error) {
-  if (error instanceof SocialError) {
-    console.log("tenant_other:", error.code);
-  } else {
-    throw error;
+// Both another user in the same tenant and another tenant are denied.
+for (const caller of [
+  { tenantId: "tenant_acme", principalId: "user_2" },
+  { tenantId: "tenant_other", principalId: "user_9" },
+]) {
+  try {
+    await social.posts.publish(
+      {
+        targets: [{ account: targetAccount }],
+        content: { text: "Unauthorized attempt." },
+        idempotencyKey: \`draft_\${caller.principalId}\`,
+      },
+      { authorization: caller },
+    );
+    throw new Error("Expected unauthorized error");
+  } catch (error) {
+    if (error instanceof SocialError) {
+      console.log(\`\${caller.tenantId}/\${caller.principalId}:\`, error.code);
+    } else {
+      throw error;
+    }
   }
 }`;
 
@@ -210,7 +241,7 @@ export const socialMediaApiForSaas: Guide = {
   updated: "2026-12-08",
   content: `
           <ul>
-            <li><strong>Direct multi-tenant OAuth (live on npm 0.6.0):</strong> Users authorize your own apps via <code>ConnectionManager</code> and <code>AuthorizationPolicy</code> with encrypted tokens in your own database.</li>
+            <li><strong>Direct multi-tenant OAuth (live on npm 0.6.0):</strong> Users authorize your own apps via <code>ConnectionManager</code> and <code>AuthorizationPolicy</code>, storing tokens in your own database (wrapped with <code>createEncryptedCredentialStore</code> for encryption at rest).</li>
             <li><strong>Pluggable managed backends (live on npm 0.6.0):</strong> Route through Zernio, PostFast, Postiz, Post for Me, or Buffer behind the same SDK client so you skip app reviews without vendor lock-in.</li>
             <li><strong>Social SDK Cloud (early-access waitlist only):</strong> Hosted OAuth apps, token refresh, and scheduling from OpenCore are in development; <a href="/cloud">join the Social SDK Cloud early-access list</a> if you do not want to run OAuth yourself.</li>
           </ul>
@@ -240,7 +271,7 @@ export const socialMediaApiForSaas: Guide = {
                 <td><strong>Direct multi-tenant OAuth</strong><br /><code>@opencoredev/social-sdk@0.6.0</code></td>
                 <td>Direct multi-tenant OAuth for teams that want white-label consent screens and zero per-profile vendor fees</td>
                 <td>You register your own apps and pass Meta, TikTok, and LinkedIn reviews</td>
-                <td>Your database (Postgres, SQLite, Redis, Supabase, Convex, Neon, SurrealDB) with <code>AuthorizationPolicy</code></td>
+                <td>Your database (Postgres, SQLite, Redis, Supabase, Convex, Neon, SurrealDB) with <code>AuthorizationPolicy</code> and <code>createEncryptedCredentialStore</code></td>
                 <td>MIT open-source library; you pay only direct platform charges (such as X pay-per-use credits)</td>
                 <td>Live today on npm <code>0.6.0</code></td>
               </tr>
@@ -273,15 +304,15 @@ export const socialMediaApiForSaas: Guide = {
 
           <h2 id="direct-oauth">Option 1: Direct multi-tenant OAuth (live on npm 0.6.0)</h2>
           <p>
-            Direct adapters give your SaaS true white-label OAuth: customers see your product name on every consent screen, credentials stay encrypted in your own store, and adding a thousand customer accounts adds zero middleware fees.
+            Direct adapters give your SaaS true white-label OAuth: customers see your product name on every consent screen, credentials stay in your own database (encrypted at rest when you configure <code>createEncryptedCredentialStore</code>), and adding a thousand customer accounts adds zero middleware fees.
           </p>
           <p>
             Published <code>@opencoredev/social-sdk@0.6.0</code> ships eight direct adapters: Bluesky, Facebook Pages, Instagram, LinkedIn, Threads, TikTok, X, and YouTube. (Pinterest is implemented on the repository's <code>main</code> branch and is not exported in npm <code>0.6.0</code> yet.) Under <code>@opencoredev/social-sdk/server</code>, the package includes:
           </p>
           <ul>
             <li><strong>OAuth lifecycle and web routes.</strong> <code>ConnectionManager</code> and framework-neutral <code>createOAuthConnectHandlers</code> handle <code>begin</code>, <code>callback</code>, <code>select</code>, and <code>disconnect</code>, keeping PKCE verifiers and secret provider state on the server and correlating attempts through an HttpOnly <code>__Host-</code> cookie.</li>
-            <li><strong>Server-enforced tenant grants.</strong> Pass an <code>AuthorizationPolicy</code> to <code>createSocial</code> so every publish, read, comment, message, and analytics call checks your server-owned <code>ConnectionGrant</code> table before dispatch. Without a policy, the client skips authorization checks.</li>
-            <li><strong>Durable stores and envelope encryption.</strong> <code>createSqlStores</code> (Postgres and SQLite), <code>createRedisStores</code>, and <code>createEncryptedCredentialStore</code> persist connection attempts, grants, idempotency claims, and AES-GCM encrypted tokens. Step-by-step storage recipes cover <a href="/docs/integrations/supabase">Supabase Postgres</a>, <a href="/docs/integrations/convex">Convex tables</a>, <a href="/docs/integrations/neon">Neon Postgres</a>, and <a href="/docs/integrations/surrealdb">SurrealDB live queries</a>.</li>
+            <li><strong>Server-enforced tenant grants.</strong> Pass an <code>AuthorizationPolicy</code> to <code>createSocial</code> so every publish, read, comment, message, and analytics call checks your server-owned <code>ConnectionGrant</code> table (tenant, principal or workspace membership, and operation) before dispatch. Without a policy, the client skips authorization checks.</li>
+            <li><strong>Durable stores and application-configured encryption.</strong> <code>createSqlStores</code> (Postgres and SQLite) and <code>createRedisStores</code> persist connection attempts, grants, idempotency claims, and credentials, but store credentials in plaintext by default in <code>0.6.0</code>. Wrap the credential store with <code>createEncryptedCredentialStore</code> and your own application-managed key for AES-GCM envelope encryption at rest. Step-by-step storage recipes cover <a href="/docs/integrations/supabase">Supabase Postgres</a>, <a href="/docs/integrations/convex">Convex tables</a>, <a href="/docs/integrations/neon">Neon Postgres</a>, and <a href="/docs/integrations/surrealdb">SurrealDB live queries</a>.</li>
             <li><strong>App-owned scheduling and retries.</strong> <code>SocialScheduler</code> and <code>OutcomeReconciler</code> run inside your own job runner, with guides for <a href="/docs/integrations/trigger-dev">Trigger.dev tasks</a>, <a href="/docs/integrations/inngest">Inngest durable steps</a>, and <a href="/docs/integrations/restate">Restate objects</a>.</li>
           </ul>
           <p>
@@ -293,7 +324,7 @@ export const socialMediaApiForSaas: Guide = {
             If your product needs to launch this week instead of waiting on Meta and TikTok reviews, route the same Social SDK client through a supported managed backend: <a href="/docs/backends/zernio">Zernio backend</a>, <a href="/docs/backends/postfast">PostFast backend</a>, <a href="/docs/backends/postiz">Postiz backend</a>, <a href="/docs/backends/post-for-me">Post for Me backend</a>, or <a href="/docs/backends/buffer">Buffer backend</a>. Zernio, PostFast, and Postiz sponsor Social SDK and are supported partner backends; every adapter follows the same typed outcome and authorization rules.
           </p>
           <ul>
-            <li><strong>Hosted connect links and managed apps.</strong> Zernio, PostFast, Postiz Cloud, and Post for Me hold the social platform apps and offer hosted connect links so customers can link accounts without your team passing platform reviews first. Postiz can also be self-hosted (AGPL-3.0) with your own apps. Buffer fits teams whose users already manage channels in Buffer, via an API key or Buffer OAuth app (Buffer Free API-key limits are 150 requests per 15 minutes, 600 per 24 hours, and 1,000 per channel per 30 days, up to 3,000, checked ${fetched} against <a href="${bufferLimits}">Buffer API limits</a>; Postiz Cloud limits create-post calls to 100 per hour, checked against <a href="${postizDocs}">Postiz API docs</a>).</li>
+            <li><strong>Hosted connect links and managed apps.</strong> Zernio (<code>zernioNative.createConnection</code>), PostFast (<code>native.createConnectLink</code>), Postiz Cloud (<code>native.createConnectLink</code>), and Post for Me (<code>native.createConnection</code>) hold the social platform apps and offer hosted connect links so customers can link accounts without your team passing platform reviews first. Postiz can also be self-hosted (AGPL-3.0) with your own apps. Buffer fits teams whose users already manage channels in Buffer, via an API key or Buffer OAuth app (Buffer Free API-key limits are 150 requests per 15 minutes, 600 per 24 hours, and 1,000 per channel per 30 days, up to 3,000, checked ${fetched} against <a href="${bufferLimits}">Buffer API limits</a>; Postiz Cloud limits create-post calls to 100 per hour, checked against <a href="${postizDocs}">Postiz API docs</a>).</li>
             <li><strong>Mix routes in one client.</strong> You can register multiple backends under <code>createSocial({ backends })</code>, for example routing Bluesky directly while sending Meta and TikTok through a managed backend, using the same <code>social.posts.publish</code> call and <code>AuthorizationPolicy</code>.</li>
             <li><strong>Honest migration boundary.</strong> Keeping one SDK interface avoids rewriting your publishing logic, error handling, and tenant authorization later, but moving a customer from one backend to another still requires that customer to reconnect their accounts because OAuth tokens and provider IDs do not transfer between vendors.</li>
           </ul>
@@ -309,14 +340,14 @@ export const socialMediaApiForSaas: Guide = {
           </p>
           <ol>
             <li><strong>Authenticate on the server.</strong> Derive <code>tenantId</code> and <code>principalId</code> from your verified session cookie or token, never from a browser request body.</li>
-            <li><strong>Connect and discover accounts.</strong> Call <code>manager.begin</code>, handle the OAuth redirect with <code>manager.discover</code>, and commit the user's chosen accounts with <code>manager.select</code> so browser-supplied IDs cannot forge grants.</li>
-            <li><strong>Attach an <code>AuthorizationPolicy</code>.</strong> Pass a policy to <code>createSocial</code> that checks your server-owned <code>ConnectionGrant</code> rows on every call and rejects cross-tenant requests with <code>unauthorized</code>.</li>
-            <li><strong>Publish with idempotency and inspect outcomes.</strong> Pass your draft ID as <code>idempotencyKey</code> with a durable <code>idempotencyStore</code>, then handle each destination's state (<code>published</code>, <code>processing</code>, <code>scheduled</code>, <code>failed</code>, or <code>unknown</code>) individually.</li>
+            <li><strong>Connect and discover accounts.</strong> Call <code>manager.begin</code> with explicit <code>capabilities</code>, handle the OAuth redirect with <code>manager.discover</code>, and commit the user's chosen accounts with <code>manager.select</code> so browser-supplied IDs cannot forge grants.</li>
+            <li><strong>Attach an <code>AuthorizationPolicy</code>.</strong> Pass a policy to <code>createSocial</code> that checks your server-owned <code>ConnectionGrant</code> rows (tenant, principal or workspace role, and operation) on every call and rejects unauthorized requests with <code>unauthorized</code>.</li>
+            <li><strong>Publish with idempotency and inspect outcomes.</strong> Pass your draft ID as <code>idempotencyKey</code> with a durable <code>idempotencyStore</code>, then handle each destination's state (<code>published</code>, <code>accepted</code>, <code>processing</code>, <code>scheduled</code>, <code>failed</code>, <code>not-submitted</code>, <code>cancelled</code>, or <code>unknown</code>) individually.</li>
             <li><strong>Schedule from your own runner.</strong> Drive future posts and uncertain-delivery reconciliation from Trigger.dev, Inngest, Restate, or cron using <code>SocialScheduler</code> and <code>OutcomeReconciler</code>.</li>
           </ol>
 
           <p>
-            The runnable example below runs offline with <code>mockBackend</code> against published <code>@opencoredev/social-sdk@0.6.0</code> (type-checked with <code>tsc --strict</code>). Swap <code>MemoryConnectionStore</code> and <code>MemoryIdempotencyStore</code> for <code>createSqlStores</code> or <code>createRedisStores</code> in production, and swap <code>mockBackend</code> for direct adapters or a managed backend.
+            The runnable example below runs offline with <code>mockBackend</code> against published <code>@opencoredev/social-sdk@0.6.0</code> (type-checked with <code>tsc --strict</code>). In production, replace <code>MemoryConnectionStore</code> and <code>MemoryIdempotencyStore</code> with <code>createSqlStores</code> or <code>createRedisStores</code>, and wrap their credential store with <code>createEncryptedCredentialStore</code> plus your application encryption key because the SQL and Redis stores persist credentials in plaintext by default in <code>0.6.0</code>.
           </p>
           ${code(multiTenantExample)}
 
@@ -326,13 +357,17 @@ export const socialMediaApiForSaas: Guide = {
           </dl>
 
           <h2 id="sources">Sources</h2>
-          <p>Vendor and platform documentation checked on ${fetched}:</p>
+          <p>Platform and vendor documentation checked on ${fetched}:</p>
           <ul>
-            <li><a href="${ayrshareSaas}">Ayrshare for SaaS platforms</a> and <a href="${ayrsharePricing}">Ayrshare pricing</a>: multi-tenant User Profiles, <code>Profile-Key</code> isolation, and per-profile billing</li>
-            <li><a href="${ayrshareXKeys}">Ayrshare: set up your own X API key</a>: own X developer app requirement effective March 31, 2026</li>
-            <li><a href="${bundleSaas}">bundle.social: Social Media API for SaaS</a>: hosted publishing workflows and plan structure</li>
+            <li><a href="${metaThreads}">Meta Threads API: Get started</a> and <a href="${metaInstagram}">Meta Instagram Platform: Content publishing</a>: App Review and permission requirements for external users</li>
+            <li><a href="${tiktokPosting}">TikTok Content Posting API: Get started</a>: audit requirement before posts are publicly visible</li>
+            <li><a href="${linkedinPosts}">LinkedIn Posts API</a>: Community Management API access for member and Page publishing</li>
+            <li><a href="${xPricing}">X API pay-per-usage pricing and credits</a>: prepaid credit billing for X API writes and reads</li>
+            <li><a href="${zernioOpenApi}">Zernio OpenAPI specification</a> and <a href="${postfastDocs}">PostFast API documentation</a>: hosted connect links and managed workspace accounts</li>
+            <li><a href="${postizDocs}">Postiz Public API overview</a>: connect links, Postiz Cloud 100 create-post requests/hour limit, and self-hosted <code>API_LIMIT</code></li>
             <li><a href="${postForMeSaas}">Post for Me: Social Media Integration API for SaaS Products</a>: managed multi-platform publishing and OAuth flows</li>
             <li><a href="${bufferLimits}">Buffer API limits</a>: per-plan API-key request limits and OAuth app rate-limit scaling</li>
-            <li><a href="${postizDocs}">Postiz Public API overview</a>: Postiz Cloud 100 create-post requests/hour limit and self-hosted <code>API_LIMIT</code></li>
+            <li><a href="${ayrshareSaas}">Ayrshare for SaaS platforms</a>, <a href="${ayrsharePricing}">Ayrshare pricing</a>, and <a href="${ayrshareXKeys}">Ayrshare: set up your own X API key</a>: User Profiles, <code>Profile-Key</code> isolation, per-profile billing, and the March 31, 2026 own X app requirement</li>
+            <li><a href="${bundleSaas}">bundle.social: Social Media API for SaaS</a>: hosted publishing workflows and plan structure</li>
           </ul>`,
 };
