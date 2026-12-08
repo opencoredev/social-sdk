@@ -241,7 +241,7 @@ export const socialMediaApiForSaas: Guide = {
   updated: "2026-12-08",
   content: `
           <ul>
-            <li><strong>Direct multi-tenant OAuth (live on npm 0.6.0):</strong> Users authorize your own apps via <code>ConnectionManager</code> and <code>AuthorizationPolicy</code>, storing tokens in your own database (wrapped with <code>createEncryptedCredentialStore</code> for encryption at rest).</li>
+            <li><strong>Direct multi-tenant OAuth (live on npm 0.6.0):</strong> Users authorize your own apps via <code>ConnectionManager</code> and <code>AuthorizationPolicy</code>, storing tokens in your own database (with tokens encrypted at rest when you configure <code>createEncryptedCredentialStore</code> with a credential envelope store).</li>
             <li><strong>Pluggable managed backends (live on npm 0.6.0):</strong> Route through Zernio, PostFast, Postiz, Post for Me, or Buffer behind the same SDK client so you skip app reviews without vendor lock-in.</li>
             <li><strong>Social SDK Cloud (early-access waitlist only):</strong> Hosted OAuth apps, token refresh, and scheduling from OpenCore are in development; <a href="/cloud">join the Social SDK Cloud early-access list</a> if you do not want to run OAuth yourself.</li>
           </ul>
