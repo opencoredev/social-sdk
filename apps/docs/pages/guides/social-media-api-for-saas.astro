@@ -1,0 +1,18 @@
+---
+// Multi-tenant SaaS social media API guide. Copy and FAQ JSON-LD live in
+// _guides/social-media-api-for-saas.ts.
+import { withAnalytics } from "../../analytics";
+import { renderGuide } from "../_guides/guides";
+import {
+  socialMediaApiForSaas,
+  socialMediaApiForSaasFaqJsonLd,
+} from "../_guides/social-media-api-for-saas";
+import { withFonts } from "../_home/fonts";
+
+const html = renderGuide(socialMediaApiForSaas).replace(
+  "</head>",
+  `    ${socialMediaApiForSaasFaqJsonLd}\n  </head>`,
+);
+---
+
+<Fragment set:html={withAnalytics(withFonts(html))} />
