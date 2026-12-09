@@ -1,11 +1,18 @@
 ---
 title: Overview
 description: Add typed social platform features to a TypeScript application through direct integrations or optional managed backends.
+seo:
+  title: "Social SDK Docs: TypeScript Social Media API"
+  description: "Docs for @opencoredev/social-sdk: server-only MIT TypeScript SDK for posting to X, Bluesky, Threads, LinkedIn, Instagram, TikTok, YouTube, and Facebook."
 ---
 
-Social SDK gives an application one typed model for connected accounts, content, media, publications, and destination outcomes. The selected account determines the integration route, and a failed request never moves to a different platform or account automatically.
+OpenCore's `@opencoredev/social-sdk` is a server-only, MIT-licensed TypeScript SDK for social publishing, reads, comments, and analytics, not Discord Social SDK, social.plus, or a social-login library. Published npm `0.6.0` ships eight [direct platform adapters](/platforms) (X, Bluesky, Threads, LinkedIn, Instagram, TikTok, YouTube, and Facebook Pages; Pinterest is on `main` only) and five optional [managed backends](/backends) (Zernio, Post for Me, PostFast, Postiz, and Buffer) behind one typed client for Node.js and Bun. The selected account determines the integration route, and a failed request never moves to a different platform or account automatically.
 
-For how each platform's own API works, with sources and tested TypeScript examples, read the <a href="/guides">guides</a>. To check a post against every platform's limits or estimate what posting costs, use the free <a href="/tools">tools</a>.
+```package-install
+@opencoredev/social-sdk
+```
+
+For how each platform's own API works, with sources and tested TypeScript examples, read the <a href="/guides">guides</a>. To check a post against every platform's limits, split threads, or estimate what posting costs, use the free <a href="/tools">tools</a>.
 
 ## Start here
 
@@ -83,4 +90,4 @@ Choose a direct integration when you want to call a platform with credentials yo
 Support is specific to a backend, platform, operation, content format, runtime, and evidence level. A provider's upstream feature is not treated as implemented or live-verified until Social SDK has matching code and evidence.
 :::
 
-The SDK does not provide a hosted social service, database, queue, credential proxy, scheduler worker, or billing layer. Applications supply platform or managed-provider credentials and choose the storage and job infrastructure they need.
+Direct YouTube and Facebook Pages support [native scheduling](/publishing#native-scheduling-on-direct-adapters), and [`SocialScheduler`](/publishing#schedule-with-socialscheduler) from `@opencoredev/social-sdk/server` runs inside your own server against a schedule store you provide. The SDK does not provide a hosted social service, database, queue, credential proxy, background scheduler worker, or billing layer. Applications supply platform or managed-provider credentials and choose the storage and job infrastructure they need. Teams waiting on hosted OAuth apps, token refresh, scheduling, and retries can join the <a href="/cloud">Social SDK Cloud early-access list</a>.

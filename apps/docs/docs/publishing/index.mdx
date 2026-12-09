@@ -1,9 +1,18 @@
 ---
 title: Publish content
 description: Prepare text and media, fan out to explicit account targets, and preserve independent destination outcomes through retries and reconciliation.
+seo:
+  title: "Publish and Schedule Social Posts in TypeScript"
+  description: "Publish and schedule text, images, video, and threads across social networks from Node.js or Bun with explicit per-destination outcomes and SocialScheduler."
 ---
 
-A publication request records application intent. It has shared content, explicit account targets, optional target overrides, and an idempotency key. Each target receives an independent delivery outcome.
+Call `social.posts.publish` to fan out text and media across [direct platform adapters](/platforms) and [managed backends](/backends), or `social.posts.publishSequence` for ordered threads, with an independent delivery outcome per target. For future posts, direct [YouTube](/platforms/youtube#schedule-a-video), direct [Facebook Pages](/platforms/facebook), and all five managed backends accept native provider schedules, while app-owned [`SocialScheduler`](#schedule-with-socialscheduler) (`@opencoredev/social-sdk/server`) schedules across your configured routes against a store you provide when your server calls `runDue()`.
+
+```package-install
+@opencoredev/social-sdk
+```
+
+A publication request records application intent. It has shared content, explicit account targets, optional target overrides, and an idempotency key. Each target receives an independent delivery outcome. To split long posts into per-platform threads or compare API options before coding, try the <a href="/tools/thread-splitter">thread splitter tool</a> or read the <a href="/guides/social-media-apis">social media APIs guide</a>.
 
 ## Prepare locally
 
