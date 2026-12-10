@@ -12,10 +12,10 @@
     "test": "bun test pages/_blog pages/_home pages/_tools sitemap-dates.test.ts sidebar-fragments.test.ts cloud-waitlist.test.ts analytics.test.ts"
   },
   "dependencies": {
-    "@neondatabase/serverless": "1.2.1"
+    "@neondatabase/serverless": "1.2.2"
   },
   "devDependencies": {
-    "astro": "7.4.12",
+    "astro": "7.4.14",
     "blume": "2.0.3"
   }
 }
