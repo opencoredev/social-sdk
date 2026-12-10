@@ -189,8 +189,9 @@ export const ayrshareAlternatives: Guide = {
             <a href="https://www.outstand.so">Outstand</a>,
             <a href="https://bundle.social">bundle.social</a>,
             <a href="https://zernio.com">Zernio</a>,
-            <a href="https://www.postforme.dev">Post for Me</a>, and
-            <a href="https://www.blotato.com">Blotato</a>. Some ask you to bring your own developer
+            <a href="https://www.postforme.dev">Post for Me</a>,
+            <a href="https://www.blotato.com">Blotato</a>, and
+            <a href="https://rizamo.com">Rizamo</a>. Some ask you to bring your own developer
             app for certain networks, so check each provider's docs per platform. Our
             <a href="/guides/social-media-apis">social media APIs guide</a> quotes how each one
             describes itself and lists what every native platform requires.

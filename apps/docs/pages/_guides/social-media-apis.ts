@@ -152,6 +152,7 @@ export const socialMediaApis: Guide = {
             <li><a href="https://zernio.com">Zernio</a>: marketing infrastructure for agents behind one API key, with an MCP server (getlate.dev now redirects there).</li>
             <li><a href="https://www.postforme.dev">Post for Me</a>: a unified developer API to post and schedule content across TikTok, Instagram, Facebook, X, LinkedIn, YouTube, Threads, Pinterest, and Bluesky.</li>
             <li><a href="https://www.blotato.com">Blotato</a>: a social media API and MCP server for AI agents.</li>
+            <li><a href="https://rizamo.com">Rizamo</a>: a social media API and MCP server for AI agents that publishes to Instagram, Facebook, TikTok, Threads, LinkedIn, YouTube, and Google Business Profile, with a webhook when anything changes.</li>
           </ul>
           <p>
             Schedulers with an API sit close to this group: your code feeds posts to a tool your
