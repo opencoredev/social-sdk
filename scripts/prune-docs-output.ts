@@ -187,7 +187,7 @@ const site = `
 - [Buffer API guide](https://social-sdk.dev/guides/buffer-api): Buffer's GraphQL API, API keys versus OAuth apps, scheduling posts, rate limits per plan, and alternatives.
 - [Bluesky API guide](https://social-sdk.dev/guides/bluesky-api): Hosts, app passwords and OAuth, posting with createRecord, link facets, images, video, and rate limits.
 - [Threads API guide](https://social-sdk.dev/guides/threads-api): Access and App Review, tokens, the container and publish flow, and daily publishing limits.
-- [X API pricing guide](https://social-sdk.dev/guides/x-api-pricing): Pay-per-use credits, what a post and a read cost, free credits for new accounts, spending limits, and posting rate limits.
+- [X API pricing guide](https://social-sdk.dev/guides/x-api-pricing): Pay-per-use credits, what a post and a read cost, free credits for new accounts, what happened to the Basic, Pro, and Enterprise plans, spending limits, and posting rate limits.
 - [Developer tools](https://social-sdk.dev/tools): Free in-browser tools for planning social media API work.
 - [Social media API cost calculator](https://social-sdk.dev/tools/api-cost-calculator): Estimates a month of posting through direct platform APIs, with X's pay-per-use credits, against a per-profile unified API, using rates the reader enters.
 - [Social media post limits and preflight checker](https://social-sdk.dev/tools/platform-limits): Checks a post's text, images, and video against X, Bluesky, Threads, Instagram, LinkedIn, TikTok, YouTube, and Facebook limits, with each platform's access and review rules.
