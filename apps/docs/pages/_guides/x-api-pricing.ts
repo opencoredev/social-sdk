@@ -292,10 +292,12 @@ export const xApiPricing: Guide = {
               small.
             </li>
             <li>
-              <strong>Spend-pace forecast.</strong> Since 2 December 2026, once 24 hours of
-              the billing cycle have passed, the Developer Console's Credits page shows your
-              daily burn rate and projected spend for the cycle, warns when that pace will reach your spending limit early, and flags a
-              balance that covers 14 days or fewer while auto-recharge is off.
+              <strong>Spend-pace forecast.</strong> Since 2 December 2026 the Developer
+              Console's Credits page forecasts spend. Once 24 hours of the billing cycle have
+              passed, it shows your daily burn rate and projected spend for the cycle. It also
+              warns when your current pace will reach your spending limit before the cycle ends,
+              and, while auto-recharge is off, flags a balance that covers 14 days or fewer at
+              your current burn rate.
             </li>
             <li>
               <strong>Handle 402 separately from 429.</strong> When credits run out, requests
