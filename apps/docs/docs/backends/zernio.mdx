@@ -3,10 +3,16 @@ title: Zernio
 description: Configure the Zernio managed backend with server credentials, explicit accounts, outcomes, and HMAC webhook verification.
 seo:
   title: "Zernio API in TypeScript: API key and webhooks"
-  description: "Use the Zernio API from TypeScript: keep your Zernio API key on the server, publish and schedule posts, read analytics and verify HMAC webhooks."
+  description: "Set ZERNIO_API_KEY from Zernio, connect accounts, verify X-Zernio-Signature webhooks with ZERNIO_WEBHOOK_SECRET, and publish from TypeScript."
 ---
 
-[Zernio](https://zernio.com) is an optional managed backend. Create an account and pick a plan on [zernio.com](https://zernio.com), then create an API key in its dashboard. The key stays on the server and is passed to the adapter; connected accounts are provider records that your application must map to tenants.
+[Zernio](https://zernio.com) is an optional managed backend. Sign in to [zernio.com](https://zernio.com), pick a plan, and create an API key in the Zernio dashboard. Store it on your server as `ZERNIO_API_KEY` and pass it as `apiKey` to `zernio()` from `@opencoredev/social-sdk/cloud/zernio`; the adapter sends it as an `Authorization: Bearer` header to `https://zernio.com/api`. Run `social-sdk doctor --adapter zernio` to check that `ZERNIO_API_KEY` is set locally without contacting Zernio. Connected accounts are provider records that your application must map to tenants.
+
+```package-install
+@opencoredev/social-sdk
+```
+
+The package runs on Node.js 22.12 or later and Bun (ESM-only). Connect social accounts in the Zernio dashboard or generate hosted connect links from your server with `zernioNative().createConnection()` (see [Connect accounts](#connect-accounts)). To receive webhooks, set `ZERNIO_WEBHOOK_SECRET` and verify `X-Zernio-Signature` over the raw request bytes (see [Receive webhooks](#receive-webhooks)).
 
 ```ts
 import { readFile } from "node:fs/promises";
@@ -721,3 +727,17 @@ The API key reaches the whole workspace, and the SDK cannot tell which accounts 
 - Pinning a published post (`POST /v1/posts/{id}/pin` and `/unpin`), queue slot management (`/v1/queue/slots`), webhook log redelivery (`POST /v1/webhooks/logs/redeliver`), direct and prepared media uploads (`/v1/media/upload-direct`, `/v1/media/prepare`; publishing uploads through `/v1/media/presign`), and account extras (`business-partners`, `gmb-locations/assign`, `hubspot-settings`, `slack-settings`) are not wrapped yet; use `request`.
 - Credential and invite connects other than Bluesky and Discord (Telegram, Slack, WhatsApp, Shopify, Webflow, WordPress, ad accounts, `platform-invites`), connected-app revocation and API key management: these change workspace access rather than social content, so the SDK leaves them to `request`.
 - Zernio products outside social publishing and engagement: ads (campaigns, accounts, creatives, audiences, rules, targeting, insights, conversions, lead forms, tracking tags), commerce and product catalogs, WhatsApp, SMS, RCS, iMessage, voice and phone numbers, branded calling, the business agent, creator campaigns, workflows, sequences, broadcasts, contacts and custom fields, comment automations, calendars, blogs, files, email and treasury. Zernio's [API reference](https://zernio.com/openapi.yaml) documents them; call them with `request`.
+
+## FAQ
+
+### Where do I get `ZERNIO_API_KEY` and check my setup?
+
+Create an account and pick a plan in the Zernio dashboard, then generate a workspace API key and store it on your server as `ZERNIO_API_KEY`. Run `social-sdk doctor --adapter zernio` to confirm the variable is set locally without contacting Zernio.
+
+### How do users connect social accounts with Zernio?
+
+You can connect channels directly in the Zernio dashboard, or start a hosted connection link from your server with `zernioNative({ apiKey }).createConnection({ platform, profileId, redirectUrl }, context)`. Because the API key is workspace-wide, list accounts again on the server after the callback, identify the newly connected account from the tenant's authorized connection session, and recheck its account identity before storing that `ref.accountId`, backend, and platform as a tenant grant.
+
+### How do I verify Zernio webhooks?
+
+Configure an HMAC secret in Zernio webhook settings, store it as `ZERNIO_WEBHOOK_SECRET` on your server, and pass the raw request bytes and headers to `verifyZernioWebhook` from `@opencoredev/social-sdk/server`. It checks the `X-Zernio-Signature` HMAC-SHA256 header before you call `decodeWebhook` and `acceptWebhook`.
