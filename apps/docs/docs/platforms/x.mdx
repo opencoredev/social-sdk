@@ -3,12 +3,18 @@ title: X
 description: Publish and read X posts with existing user authorization, explicit media limits, native references, and uncertain-write reconciliation.
 seo:
   title: X (Twitter) API v2 for Node.js and TypeScript
-  description: Post to X (Twitter) from Node.js or Bun with the X API v2 and one typed npm package. OAuth 2.0 tokens, media uploads, 280-character counting, per-post results.
+  description: X (Twitter) API v2 SDK for Node.js, TypeScript, and JavaScript. Post with OAuth 2.0 user tokens, upload media, count 280 weighted characters, and read posts.
 ---
 
 To post to X from a server, call the X API v2 `POST /2/tweets` endpoint with an OAuth 2.0 user access token that has the `tweet.write` scope. An app-only bearer token cannot write. The Social SDK X adapter wraps that call, media uploads through `/2/media/upload`, and X's weighted 280-character count behind `social.posts.publish`, which returns one typed outcome per post.
 
-The direct X adapter uses an existing bearer token and user ID. For a multi-user connection flow, use the server entrypoint's `xOAuth` with `ConnectionManager`; the adapter itself accepts the resulting credentials. Authorization does not transfer between backend instances. Configure the token on your server and treat the user ID as the account identity.
+```package-install
+@opencoredev/social-sdk
+```
+
+The package runs on Node.js 22.12 or later and on Bun, and is ESM-only; see [install and runtime requirements](/getting-started/installation) or start offline with the [testing quickstart](/getting-started/mock-quickstart).
+
+The direct X adapter uses an existing OAuth 2.0 user access token, sent as a Bearer token, and numeric user ID. For a multi-user connection flow, use the server entrypoint's `xOAuth` with `ConnectionManager`; the adapter itself accepts the resulting credentials. Authorization does not transfer between backend instances. Configure the token on your server and treat the user ID as the account identity.
 
 For what posts and reads cost on X's pay-per-use credits, free credits, and posting rate limits, read the <a href="/guides/x-api-pricing">X API pricing guide</a>.
 
@@ -130,8 +136,8 @@ Video (`kind: "video"` with `video/mp4`, `video/quicktime`, or `video/webm`, sen
 `media_type`) and GIF (`kind: "image"`, `image/gif`, up to 15 MiB) upload through the
 chunked `INIT → APPEND → FINALIZE → STATUS` flow with 4 MiB segments. Attach exactly one
 video or GIF per post. The local video upload ceiling is 17,179,869,184 bytes (16 GiB).
-At that ceiling, the adapter sends 4,096 segments with indices 0–4095, within X's
-0–9999 APPEND index range. Each segment stays below the recommended 5 MB chunk limit.
+At that ceiling, the adapter sends 4,096 segments with indices 0 to 4095, within X's
+0 to 9999 APPEND index range. Each segment stays below the recommended 5 MB chunk limit.
 X's own size and duration limits depend on the account's Premium or verified status; see
 [Media specifications](#media-specifications). The SDK does not infer eligibility from a token. The adapter polls `processing_info` honoring `check_after_secs`, and stops
 at the operation deadline or after 30 STATUS requests. A processing `timeout` carries the
@@ -367,7 +373,7 @@ for (const post of page.items) console.log(post["id"], post["text"]);
 ```
 
 Pass `page.nextCursor` unchanged with the same query, scope, and limit to continue. X validates the
-query and limits each recent request to its supported `max_results` range (10–100); omit `limit` to
+query and limits each recent request to its supported `max_results` range (10 to 100); omit `limit` to
 let X choose the default. Set `scope: "all"` only when the app's X plan exposes full-archive
 search; that route permits the wider provider limit and query length. Recent search is the default
 and covers X's recent index, not the complete historical archive. Retain the provider fields and
@@ -778,7 +784,7 @@ metrics, references, and attachments, with author, referenced-post, and media ex
 `metadata.includes`.
 
 User search (`searchUsers`, `GET /2/users/search`) takes a 1-50 character query of letters,
-digits, underscores, apostrophes, and spaces, returns up to 1,000 users per page, and needs a user
+digits, `_`, apostrophes, and spaces, returns up to 1,000 users per page, and needs a user
 token.
 
 ### Quotes and reposts
@@ -1777,3 +1783,21 @@ Source: X's [media best practices](https://docs.x.com/x-api/media/quickstart/bes
 - Edits other than text: `updatePost` sends only the new text with `edit_options.previous_post_id`. X's [Create or Edit Post](https://docs.x.com/x-api/posts/create-post) reference accepts the other create fields alongside `edit_options`, but neither it nor the [edit posts guide](https://docs.x.com/x-api/fundamentals/edit-posts) says which of them an edit may change, so the SDK does not offer media, poll, or reply-setting edits. To try one, send `POST /2/tweets` with `edit_options` and the fields through `native.request`, then read the post's `edit_history_tweet_ids`. (Checked 2026-11-05.)
 - Account Activity subscriptions: X is deprecating the Account Activity API in favour of the X Activity API, so the adapter has no methods to create or list Account Activity subscriptions. It still verifies and decodes their deliveries; see [Account Activity API (deprecated)](#account-activity-api-deprecated).
 - Three live broadcast fields: X's OpenAPI 2.173 marks `is_low_latency` on `POST /2/users/{id}/broadcasts` as ignored, `telecast_id` as deprecated and ignored, and `roll_forward` as deprecated (X rejects `true`), so the adapter does not send them.
+
+## FAQ
+
+### Can I post to X (Twitter) from Node.js with an app-only bearer token?
+
+No. X API v2 `POST /2/tweets` requires an OAuth 2.0 user access token with the `tweet.write` scope, plus `media.write` for media uploads. Pass `appBearerToken` only for app-only endpoints such as filtered streams, batch compliance jobs, full-archive post counts, and public-read fallbacks. Keep every token on your server.
+
+### Does the X API v2 SDK work in JavaScript, TypeScript, Node.js, and Bun?
+
+Yes. `@opencoredev/social-sdk` is an ESM-only package for Node.js 22.12 or later and Bun, with full TypeScript types for both JavaScript and TypeScript servers. Import only `@opencoredev/social-sdk` and `@opencoredev/social-sdk/x`, and verify your integration offline first with the [mock testing backend](/getting-started/mock-quickstart).
+
+### How does the X adapter count 280 characters, URLs, and threads?
+
+The adapter uses X's weighted counting rather than JavaScript string length: most Latin characters count as 1, CJK characters and emoji count as 2, and every URL counts as 23 against the 280-character limit. Set `longform: true` for eligible X Premium accounts up to 25,000 characters, or call `social.posts.publishSequence` with `replyToPrevious: true` for threads. You can preview thread breaks and limits with the <a href="/tools/thread-splitter">X thread splitter</a> and <a href="/tools/platform-limits">post limits checker</a>.
+
+### Can the X adapter schedule posts?
+
+No. X API v2 has no native scheduling field, so `posts.prepare` rejects requests with `schedule` (`x.operation`) before any network call. Run your own job runner that calls `posts.publish` at publish time, route through a managed backend that supports scheduling, or join the <a href="/cloud">Social SDK Cloud waitlist</a> for the hosted version in early development.
