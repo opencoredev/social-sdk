@@ -2,6 +2,7 @@ import { defineConfig } from "blume";
 import { script } from "blume/analytics";
 
 import { headScripts } from "./analytics";
+import { staleChunkReloadScript } from "./stale-chunk";
 import { platformTabsMarkdown } from "./components/platforms.ts";
 import { blogFeeds } from "./pages/_blog/feeds.ts";
 
@@ -276,8 +277,9 @@ export default defineConfig({
   // options (exceptions, replay off, URL stripping) are ours to set.
   // Databuddy's loader comes after it. Blume's `databuddy()` adapter always loads
   // from Databuddy's CDN, and these scripts go through our own domain, so
-  // analytics.ts holds a custom loader instead.
-  analytics: headScripts.map((content) => script({ content })),
+  // analytics.ts holds a custom loader instead. The stale-chunk reload handler
+  // goes first so it listens before any module script runs.
+  analytics: [staleChunkReloadScript, ...headScripts].map((content) => script({ content })),
   deployment: {
     site: "https://social-sdk.dev",
   },
