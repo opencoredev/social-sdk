@@ -57,8 +57,8 @@ jobs:
           node-version: 22.12.0
           package-manager-cache: false
       - run: bun install --frozen-lockfile
+      # release:ci already runs `bun run test:node` on this Node version.
       - run: bun run release:ci
-      - run: bun run test:node
 
   node-24:
     name: Node 24 tests
