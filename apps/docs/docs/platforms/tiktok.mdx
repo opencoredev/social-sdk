@@ -2,8 +2,8 @@
 title: TikTok
 description: Prepare TikTok creator choices and publish verified media URLs or local videos with Social SDK, covering consent, privacy, drafts, and processing checks.
 seo:
-  title: Post to TikTok from Node.js and TypeScript
-  description: Post videos and photos to TikTok from Node.js or Bun with the Content Posting API, including creator info, privacy choice, consent and publish status.
+  title: TikTok API for Node.js, TypeScript & Bun
+  description: TikTok Content Posting API SDK for Node.js, TypeScript, and JavaScript. Upload videos and photos with creator info, privacy consent, and status checks.
 ---
 
 To post to TikTok from a Node.js or Bun server, use TikTok's Content Posting API: query the creator's info, show the creator a preview where they choose a privacy level and consent, then initialize a Direct Post or an inbox upload and check the publish status. The Social SDK TikTok adapter makes those calls through `social.posts.publish` and `social.posts.getDelivery`, rejects a post without the creator's consent or, for Direct Post, with a privacy level the creator info does not offer, and reports `processing` or `accepted` until TikTok returns a public post ID.
@@ -573,3 +573,21 @@ The adapter rejects missing consent, changed creator choices, unverified origins
 - Creator-profile embeds: they use a separate [Embed Creator Profiles](https://developers.tiktok.com/doc/embed-creator-profiles) snippet; the SDK has no builder for it.
 
 Keep tokens server-side and treat media URLs, creator data, and publish IDs as sensitive. Repository evidence is offline contract and mocked transport coverage; no TikTok app or creator account has been live-verified.
+
+## FAQ
+
+### Does the TikTok Content Posting API SDK work in Node.js and JavaScript?
+
+Yes. `@opencoredev/social-sdk` is an ESM-only package for Node.js 22.12 or later and Bun, with full TypeScript types for both TypeScript and JavaScript servers. Import `@opencoredev/social-sdk/tiktok` for Direct Post, inbox uploads, and Display API reads, and keep all creator tokens on your server.
+
+### Why can an unaudited TikTok app only publish privately?
+
+TikTok restricts unaudited Direct Post clients to private creator accounts with `SELF_ONLY` visibility and at most five users in a 24-hour period until your app passes TikTok's audit. Setting `draft: true` with the `video.upload` scope sends an inbox draft to the creator's TikTok app instead, up to five pending shares in a 24-hour period.
+
+### Can I upload a local video file to TikTok or only a URL?
+
+Both. Direct video uploads support verified HTTPS origins (`PULL_FROM_URL`) and local `Blob` or sized stream uploads (`FILE_UPLOAD`), transferred in 5 to 64 MiB chunks up to 4 GiB for `video/mp4`, `video/quicktime`, or `video/webm` files (H.264 MP4 at 23 to 60 FPS recommended). Photo carousels of 1 to 35 JPEG or WebP images, up to 1080p and 20 MB each, require verified HTTPS URLs. Check every platform cap in the <a href="/tools/platform-limits">social media limits checker</a>.
+
+### Can the TikTok adapter schedule posts, and how long do tokens last?
+
+TikTok's Content Posting API does not support native scheduling, so the adapter rejects requests with `schedule`. Run your own job runner calling `posts.publish`, use a managed backend that supports scheduling, or join the <a href="/cloud">hosted Social SDK Cloud waitlist</a>. TikTok currently documents access tokens as valid for 2 hours and refresh tokens for 180 days, though lifetimes can change; rely on `expires_in` and `refresh_expires_in` and persist each rotated refresh token returned by `refreshOAuthToken("tiktok", ...)`.
