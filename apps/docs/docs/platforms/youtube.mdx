@@ -918,7 +918,7 @@ Pass `title`, `visibility`, and `madeForKids` as required target options, alongs
 
 ### Can the YouTube adapter schedule a video for a future publish time?
 
-Yes. Alongside Facebook Pages, YouTube is one of two direct adapters in Social SDK that accepts a future publish time. Pass `schedule: { at }` to `social.posts.publish`; the adapter uploads the video as `private` with `status.publishAt`, returns a `scheduled` outcome whose `jobId` is the video ID, and lets you cancel with `posts.cancelScheduled(job)` using the `youtube` scope and 51 quota units. If you want hosted OAuth and scheduling later, join the <a href="/cloud">Social SDK Cloud early-access list</a>.
+Yes. Alongside Facebook Pages, YouTube is one of two direct adapters in Social SDK that accepts a future publish time. Pass `schedule: { at }` to `social.posts.publish`; the adapter uploads the video as `private` with `status.publishAt` and YouTube makes it `public` at release, overriding `visibility` even when you pass `private` or `unlisted`. The call returns a `scheduled` outcome whose `jobId` is the video ID, and you can cancel before release with `posts.cancelScheduled(job)` using the `youtube` scope and 51 quota units. If you want hosted OAuth and scheduling later, join the <a href="/cloud">Social SDK Cloud early-access list</a>.
 
 ### How do YouTube upload quota and resumable sessions work?
 

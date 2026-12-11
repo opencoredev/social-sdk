@@ -1788,7 +1788,7 @@ Source: X's [media best practices](https://docs.x.com/x-api/media/quickstart/bes
 
 ### Can I post to X (Twitter) from Node.js with an app-only bearer token?
 
-No. X API v2 `POST /2/tweets` requires an OAuth 2.0 user access token with the `tweet.write` scope, plus `media.write` for media uploads. Pass `appBearerToken` only for app-only endpoints such as filtered streams, batch compliance jobs, full-archive post counts, and public-read fallbacks. Keep every token on your server.
+No. X API v2 `POST /2/tweets` requires an OAuth 2.0 user access token with the `tweet.read`, `tweet.write`, and `users.read` scopes, plus `media.write` for media uploads. Pass `appBearerToken` only for app-only endpoints such as filtered streams, batch compliance jobs, full-archive post counts, and public-read fallbacks. Keep every token on your server.
 
 ### Does the X API v2 SDK work in JavaScript, TypeScript, Node.js, and Bun?
 
