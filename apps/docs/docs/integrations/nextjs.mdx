@@ -416,4 +416,4 @@ No. `SocialScheduler` never starts background timers or hosted workers. It store
 
 ### How do I prevent duplicate posts from retried Next.js requests or overlapping cron runs?
 
-Derive `idempotencyKey` from your draft ID, pass a shared durable `idempotencyStore` with `authorization: { tenantId }`, and keep each returned delivery reference on your server. If a call returns `unknown`, reconcile the delivery with `posts.getDelivery` before retrying under a new key.
+Derive `idempotencyKey` from your draft ID, pass a shared durable `idempotencyStore` with `authorization: { tenantId }`, and keep any returned delivery reference on your server. If a call returns `unknown`, stop and check whether the post went out before retrying: call `posts.getDelivery` when the outcome includes a delivery reference, or inspect the destination account directly when no delivery reference is returned (for example on direct Bluesky). Never publish again under a new idempotency key unless you have confirmed nothing was published, because a new key dispatches a fresh request.

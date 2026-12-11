@@ -201,8 +201,9 @@ signing in for each job. Access JWTs are short-lived: before or after one expire
 `refreshBlueskySession({ service, refreshJwt })`, which calls
 `com.atproto.server.refreshSession` with the refresh token. The refresh token rotates on
 every call, so save the returned session atomically. A lost refresh response is
-`ambiguous_outcome` because the old token may already be spent, and an expired one is
-`reconnect_required`. Neither helper logs tokens.
+`ambiguous_outcome` because the old token may already be spent. An HTTP 401 rejection maps to
+`reconnect_required`, while an HTTP 400 rejection such as Bluesky's `ExpiredToken` maps to
+`upstream_failure`; in either expired-refresh case, sign in again with `createBlueskySession`. Neither helper logs tokens.
 
 A taken-down account normally cannot sign in. Pass `allowTakendown: true` to
 `createBlueskySession` so the PDS issues a session anyway, which lets the owner export their
@@ -1468,7 +1469,7 @@ No. Bluesky requires no developer app registration or API key. For a single acco
 
 ### How do I handle an expired Bluesky access token?
 
-Neither app-password auth nor `blueskyOAuthTransport` refreshes tokens automatically. For app-password sessions, call `refreshBlueskySession({ service, refreshJwt })` from `@opencoredev/social-sdk/bluesky` (`com.atproto.server.refreshSession`) and persist the rotated `refreshJwt` atomically; a lost refresh response throws `ambiguous_outcome`, and an expired refresh token returns `reconnect_required`. For OAuth sessions, call `refreshBlueskyOAuthSession(session, { clientId, ...secureRequests })` from `@opencoredev/social-sdk/server` before `expiresAt` (confidential clients also pass `clientKey`) and store rotating refresh tokens with compare-and-set; reused or expired refresh tokens require reconnecting.
+Neither app-password auth nor `blueskyOAuthTransport` refreshes tokens automatically. For app-password sessions, call `refreshBlueskySession({ service, refreshJwt })` from `@opencoredev/social-sdk/bluesky` (`com.atproto.server.refreshSession`) and persist the rotated `refreshJwt` atomically. A lost refresh response throws `ambiguous_outcome`. An HTTP 401 refresh rejection maps to `reconnect_required`, while an HTTP 400 rejection (such as the Bluesky PDS `ExpiredToken` error) maps to `upstream_failure`; in either expired-refresh case, sign in again with `createBlueskySession`. For OAuth sessions, call `refreshBlueskyOAuthSession(session, { clientId, ...secureRequests })` from `@opencoredev/social-sdk/server` before `expiresAt` (confidential clients also pass `clientKey`) and store rotating refresh tokens with compare-and-set; reused or expired refresh tokens require reconnecting.
 
 ### How do I fetch multiple Bluesky profiles with `app.bsky.actor.getProfiles`?
 
