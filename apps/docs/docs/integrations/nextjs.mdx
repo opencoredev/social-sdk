@@ -2,11 +2,11 @@
 title: Next.js
 description: Publish to social platforms from Next.js App Router route handlers and server actions with Social SDK, with raw-body webhook verification.
 seo:
-  title: Post and schedule social posts from Next.js
-  description: Publish to X, Bluesky, LinkedIn, Threads and more from Next.js route handlers and server actions, and schedule posts with a managed backend or a cron job.
+  title: Schedule and Post to Social Media from Next.js
+  description: Publish and schedule social posts from Next.js App Router route handlers and server actions using direct adapters, managed backends, or SocialScheduler.
 ---
 
-To post to social media from a Next.js app, call `social.posts.publish` from a route handler or server action, with the platform credentials kept in server-only code. A request can't wait for a future publish time, so to schedule a post you have two options. Pass `schedule` to a managed backend that stores the post and publishes it at that time. Or save the post in your database and run the same publish call when it's due, from a cron route or a durable job runner such as an [Inngest delayed function](/integrations/inngest#scheduled-publishing) or a [Trigger.dev delayed task](/integrations/trigger-dev#scheduled-publish-as-a-task). [Schedule posts](#schedule-posts) shows both.
+To post to social media from a Next.js app, call `social.posts.publish` from a Route Handler or Server Action with platform credentials kept in server-only code. Because a request cannot wait for a future publish time, scheduling works in three ways: pass `schedule` to one of the five [managed scheduling backends](/backends), use native provider scheduling on direct [YouTube](/platforms/youtube#schedule-a-video) or [Facebook Pages](/platforms/facebook#schedule-and-cancel), or schedule the other direct adapters with [`SocialScheduler`](/publishing#schedule-with-socialscheduler) (`@opencoredev/social-sdk/server`) or your own database plus a cron route, an [Inngest delayed function](/integrations/inngest#scheduled-publishing), or a [Trigger.dev delayed task](/integrations/trigger-dev#scheduled-publish-as-a-task). [Schedule posts](#schedule-posts) covers each option.
 
 Social SDK runs in Next.js server code: route handlers, server actions, and server components. It must never reach a client component, because backend credentials and connected-account references are server secrets.
 
@@ -120,11 +120,11 @@ Derive the idempotency key from your own draft identity. With the durable store 
 
 A route handler or server action stops when it returns its response, so it can't hold a post until later, and a `setTimeout` won't survive on serverless hosting. Where the schedule lives depends on how you publish:
 
-| You publish through                                                                                                   | Where the schedule lives                                                                                                                                                                                                             |
-| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A managed backend: [Zernio](/backends/zernio), [Post for Me](/backends/post-for-me) or [PostFast](/backends/postfast) | The provider. Pass `schedule` to `posts.publish` and the provider publishes the post at that time.                                                                                                                                   |
-| The direct YouTube adapter                                                                                            | YouTube. The adapter uploads the video as private with a publish time. See [schedule a video](/platforms/youtube#schedule-a-video).                                                                                                  |
-| The direct X, Threads, Bluesky, Instagram, TikTok or LinkedIn adapter                                                 | Your database. These platform APIs publish immediately, so the adapters reject `schedule` before any network call ([why](/publishing#native-scheduling-on-direct-adapters)). Store the post and publish it from a job when it's due. |
+| You publish through                                                                                                                                                                            | Where the schedule lives                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A managed backend: [Zernio](/backends/zernio), [Post for Me](/backends/post-for-me), [PostFast](/backends/postfast), [Postiz backend](/backends/postiz), or [Buffer backend](/backends/buffer) | The provider. Pass `schedule` to `posts.publish` and the provider publishes the post at that time.                                                                                                                                                                                                                                                           |
+| The direct [YouTube](/platforms/youtube#schedule-a-video) and [Facebook Pages](/platforms/facebook#schedule-and-cancel) adapters                                                               | The platform. YouTube uploads the video as private with a `publishAt` release time (and makes it public at release); Facebook Pages stores `scheduled_publish_time` (at least 10 minutes ahead, with format-specific upper limits).                                                                                                                          |
+| The direct X, Threads, Bluesky, Instagram, TikTok, or LinkedIn adapter                                                                                                                         | Your database. These platform APIs publish immediately, so the adapters reject `schedule` before any network call ([why](/publishing#native-scheduling-on-direct-adapters)). Use [`SocialScheduler`](/publishing#schedule-with-socialscheduler) (`@opencoredev/social-sdk/server`) with your own store and `runDue()`, or publish from a cron or job runner. |
 
 ### Schedule through a managed backend
 
@@ -180,7 +180,7 @@ export async function schedulePost(formData: FormData) {
 }
 ```
 
-A time that isn't in the future fails preparation with `schedule.in_past`, and `publish` throws a `SocialError` before anything is sent. A `scheduled` outcome carries a `job` reference: pass it to `managed.posts.cancelScheduled(job, { authorization })` to cancel the post while its time is still ahead. Zernio and PostFast delete the scheduled record, and Post for Me keeps it as a draft; see [cancel a schedule](/publishing#cancel-a-schedule-or-remove-content). Read a stored `delivery` with `posts.getDelivery` to learn when the post went out. PostFast only schedules, so every PostFast target needs a future `schedule.at`.
+A time that isn't in the future fails preparation with `schedule.in_past`, and `publish` throws a `SocialError` before anything is sent. A `scheduled` outcome carries a `job` reference: pass it to `managed.posts.cancelScheduled(job, { authorization })` to cancel the post while its time is still ahead. Zernio, PostFast, Postiz, and Buffer delete the future scheduled record, and Post for Me keeps it as a draft; see [cancel a schedule](/publishing#cancel-a-schedule-or-remove-content). Read a stored `delivery` with `posts.getDelivery` to learn when the post went out. PostFast only schedules, so every PostFast target needs a future `schedule.at`.
 
 ### Publish due posts from a cron job
 
@@ -248,7 +248,7 @@ For exact publish times, retries with backoff, or long video uploads, run the sa
 
 The repository's [`apps/example`](https://github.com/opencoredev/social-sdk/tree/main/apps/example) app has a complete Request/Response handler with account selection, publishing, reconciliation, and webhook intake. It is a private workspace package. It is not part of `@opencoredev/social-sdk` and is not published to npm, so there is no subpath to import it from. Copy it into your project instead.
 
-This mount exposes the example’s API routes. It does not serve the example UI: the route adapter maps requests under `/api/social` to `/api`, while the standalone UI uses `/` and `/example.js`. The copy below therefore needs no `public` directory or compiled `ui-client.js`. To run the standalone UI, follow the example app’s README with the full repository checkout.
+This mount exposes the example's API routes. It does not serve the example UI: the route adapter maps requests under `/api/social` to `/api`, while the standalone UI uses `/` and `/example.js`. The copy below therefore needs no `public` directory or compiled `ui-client.js`. To run the standalone UI, follow the example app's README with the full repository checkout.
 
 The handler opens a local PGlite database on its first request and applies the Drizzle migrations from `apps/example/drizzle`, so copy that directory along with `src`. From your project root, with a checkout of the repository at `../social-sdk`:
 
@@ -398,4 +398,22 @@ Follow the [events guide](/events) for decoding, tenant quarantine, and the dura
 
 - Deploy targets must run Node 22.12+ or Node 24. The SDK is ESM-only.
 - The edge runtime is not a tested target; keep these routes on the Node runtime.
-- Scheduling needs a managed backend, a cron job, or a durable job runner such as [Trigger.dev](/integrations/trigger-dev) or [Inngest](/integrations/inngest); a serverless route alone cannot guarantee a future publish. See [schedule posts](#schedule-posts).
+- Scheduling needs a managed backend, direct YouTube or Facebook Pages native scheduling, [`SocialScheduler`](/publishing#schedule-with-socialscheduler) with a periodic `runDue()` trigger, a cron job, or a durable job runner such as [Trigger.dev](/integrations/trigger-dev) or [Inngest](/integrations/inngest); a serverless route alone cannot hold a post until a future publish time. See [schedule posts](#schedule-posts).
+
+## FAQ
+
+### How do I schedule social media posts from a Next.js app?
+
+Use one of three paths depending on your backend. All five [managed scheduling backends](/backends) (Zernio, Post for Me, PostFast, Postiz, and Buffer) and the direct [YouTube](/platforms/youtube#schedule-a-video) and [Facebook Pages](/platforms/facebook#schedule-and-cancel) adapters accept native `schedule.at` timestamps. For the other direct adapters (X, Threads, Bluesky, Instagram, TikTok, and LinkedIn), store jobs in your database with [`SocialScheduler`](/publishing#schedule-with-socialscheduler) from `@opencoredev/social-sdk/server` and call `scheduler.runDue()` from a cron route, or publish from a cron route, Inngest, or Trigger.dev. For a hosted scheduler in early development, join the <a href="/cloud">Social SDK Cloud waitlist</a>.
+
+### Can I call Social SDK from a Next.js Client Component or the Edge runtime?
+
+No. OpenCore's `@opencoredev/social-sdk` is server-only (not Discord Social SDK or social.plus) and is tested on Node.js 22.12+, Node 24, and Bun; the Edge runtime is not a tested target. Keep backend credentials and connected-account references inside server-only modules, Route Handlers, and Server Actions.
+
+### Does Social SDK run a background scheduler worker inside Next.js?
+
+No. `SocialScheduler` never starts background timers or hosted workers. It stores jobs in a durable `ScheduleStore` you provide, hands eligible single posts to routes whose manifest declares both `posts.schedule` and `posts.cancelScheduled` as available when `preferNativeSchedule` is enabled (the default), and dispatches the remaining due work when your cron route or job runner calls `scheduler.runDue()`.
+
+### How do I prevent duplicate posts from retried Next.js requests or overlapping cron runs?
+
+Derive `idempotencyKey` from your draft ID, pass a shared durable `idempotencyStore` with `authorization: { tenantId }`, and keep each returned delivery reference on your server. If a call returns `unknown`, reconcile the delivery with `posts.getDelivery` before retrying under a new key.

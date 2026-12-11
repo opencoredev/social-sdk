@@ -2,17 +2,19 @@
 title: Bluesky
 description: Connect Bluesky accounts with AT Protocol OAuth, publish records, and use typed AT Protocol operations with explicit reconciliation.
 seo:
-  title: Post to Bluesky from TypeScript and Node.js
-  description: Post to Bluesky from Node.js or Bun through the AT Protocol, with app password or OAuth sessions, automatic link facets, images, video and typed results.
+  title: Bluesky API SDK for Node.js and TypeScript
+  description: Post to Bluesky from Node.js, TypeScript, and JavaScript via AT Protocol OAuth or app passwords, with token refresh, facets, threads, and getProfiles.
 ---
 
-To post to Bluesky from a server, create an `app.bsky.feed.post` record in the account's repository with `com.atproto.repo.createRecord`, authenticated as that account. The Social SDK Bluesky adapter makes that call through `social.posts.publish`, adds link facets for URLs in the text, uploads attached images, and returns the new record's URI and CID as a typed outcome.
+To post to Bluesky from a server, create an `app.bsky.feed.post` record in the account's repository with `com.atproto.repo.createRecord`, authenticated as that account. The Social SDK Bluesky adapter makes that call through `social.posts.publish`, adds link and hashtag facets for URLs and tags in the text, uploads attached media, and returns the new record's URI and CID as a typed outcome.
 
 For Bluesky's hosts, app passwords versus OAuth, facets, and rate limits in one place, read the <a href="/guides/bluesky-api">Bluesky API guide</a>.
 
 ```package-install
 @opencoredev/social-sdk
 ```
+
+The package runs on Node.js 22.12 or later and on Bun, and is ESM-only; see [installation setup](/getting-started/installation) or test offline with the [offline mock quickstart](/getting-started/mock-quickstart).
 
 ```ts
 import { createSocial, connectedAccountRef } from "@opencoredev/social-sdk";
@@ -608,7 +610,7 @@ Bluesky replies preserve the native AT URI and CID through the adapter's native 
 `sort` (`latest` or `top`), `since`, `until`, `mentions`, `author`, `lang`, `domain`, `url`, and
 `tags`. Pages contain provider post objects, an optional cursor, and an optional `hitsTotal`.
 Bluesky documents the cursor as best effort; it may not traverse every hit. The endpoint accepts
-1–100 results per request. The SDK sends 50 by default; the lexicon default when omitted on the wire is 25, and time bounds use ISO dates or datetimes with an
+1 to 100 results per request. The SDK sends 50 by default; the lexicon default when omitted on the wire is 25, and time bounds use ISO dates or datetimes with an
 inclusive `since` and exclusive `until`.
 
 The normalized search facade supports the provider's `recent` horizon. Bluesky does not define an
@@ -1457,3 +1459,21 @@ Sources: the [`app.bsky.embed.images`](https://github.com/bluesky-social/atproto
 - `app.bsky.contact.sendNotification`: a system endpoint that needs role authentication, so the SDK does not wrap it.
 - Starter pack edits: the Bluesky app can rename a starter pack and change its description or feeds, which replaces the `app.bsky.graph.starterpack` record. The SDK creates and deletes starter packs but has no update method. To edit one, read the record with `com.atproto.repo.getRecord` and send `com.atproto.repo.putRecord` with the read CID as `swapRecord` through `native.request`. (Lexicons checked 2026-11-05.)
 - `chat.bsky.moderation.updateActorAccess`: it changes another account's chat access and is for the chat service's moderation tooling, not for account holders, so the SDK does not wrap it.
+
+## FAQ
+
+### Do I need an API key to post to Bluesky from Node.js or TypeScript?
+
+No. Bluesky requires no developer app registration or API key. For a single account you own, mint a session with `createBlueskySession` from `@opencoredev/social-sdk/bluesky` using a Bluesky app password. For accounts your users connect, use `blueskyOAuth` from `@opencoredev/social-sdk/server` with `ConnectionManager` for the AT Protocol OAuth flow (PAR, PKCE, and DPoP-bound tokens), or read the <a href="/guides/bluesky-api">Bluesky API guide</a> for hosts and rate limits.
+
+### How do I handle an expired Bluesky access token?
+
+Neither app-password auth nor `blueskyOAuthTransport` refreshes tokens automatically. For app-password sessions, call `refreshBlueskySession({ service, refreshJwt })` from `@opencoredev/social-sdk/bluesky` (`com.atproto.server.refreshSession`) and persist the rotated `refreshJwt` atomically; a lost refresh response throws `ambiguous_outcome`, and an expired refresh token returns `reconnect_required`. For OAuth sessions, call `refreshBlueskyOAuthSession(session, { clientId, ...secureRequests })` from `@opencoredev/social-sdk/server` before `expiresAt` (confidential clients also pass `clientKey`) and store rotating refresh tokens with compare-and-set; reused or expired refresh tokens require reconnecting.
+
+### How do I fetch multiple Bluesky profiles with `app.bsky.actor.getProfiles`?
+
+Call `native.getProfiles({ account, actors })` on the Bluesky adapter's native surface with 1 to 25 non-empty DIDs or handles. The adapter validates the batch locally and throws `SocialError` with `code: "invalid_input"` if `actors` is empty, has more than 25 items, or contains blank entries; otherwise it calls `app.bsky.actor.getProfiles` and returns the `profiles` array. Because `native` bypasses normalized middleware, enforce tenant authorization around the call.
+
+### How do Bluesky facets, threads, media limits, and scheduling work?
+
+The adapter enforces 300 graphemes and 3,000 UTF-8 bytes, computes UTF-8 byte-offset `facet#link` and `facet#tag` facets automatically, supports 1 to 4 images (`app.bsky.embed.images`), 5 to 10 gallery images (`app.bsky.embed.gallery`, requiring `width` and `height`), or one `video/mp4` up to 300,000,000 bytes, and publishes self-threads with `social.posts.publishSequence` (`replyToPrevious: true`). AT Protocol has no native scheduling, so `posts.prepare` rejects `schedule` with `schedule.unsupported`; schedule posts with [`SocialScheduler`](/publishing#schedule-with-socialscheduler) (`@opencoredev/social-sdk/server`) plus a cron or job runner, route through a managed backend, or join the <a href="/cloud">Social SDK Cloud waitlist</a>. Preview UTF-8 facet byte offsets and thread splits with the <a href="/tools/bluesky-facets">Bluesky facets builder</a>, <a href="/tools/thread-splitter">thread splitter</a>, and <a href="/tools/platform-limits">post limits checker</a>.
