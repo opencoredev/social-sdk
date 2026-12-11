@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded pull request runs; runs on main always finish.
+# Cancel superseded pull request runs. Every other run gets its own group, so
+# pushes to main never cancel or replace each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   changeset:
