@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded pull request runs; runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changeset:
     name: Changeset
@@ -19,8 +24,9 @@ jobs:
       !(github.head_ref == 'changeset-release/main' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.pull_request.user.login == 'github-actions[bot]')
-    # Fork pull requests cannot use the private runner label, so they fall back to GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'tenki-standard-medium-4c-8g' }}
+    # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -34,8 +40,9 @@ jobs:
 
   verify:
     name: Offline verification
-    # Fork pull requests cannot use the private runner label, so they fall back to GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'tenki-standard-medium-4c-8g' }}
+    # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -53,8 +60,9 @@ jobs:
 
   node-24:
     name: Node 24 tests
-    # Fork pull requests cannot use the private runner label, so they fall back to GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'tenki-standard-medium-4c-8g' }}
+    # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
