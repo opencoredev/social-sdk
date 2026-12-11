@@ -41,7 +41,9 @@ jobs:
   verify:
     name: Offline verification
     # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    # instabox-large: on instabox-medium the CLI bin-symlink test (12 node+tsx spawns) runs past
+    # bun's 5 s test timeout; it took 4.7 s on the old 4-core Tenki runner.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-large' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
