@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded pull request runs. Every other run gets its own group, so
+# pushes to main never cancel or replace each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   changeset:
     name: Changeset
@@ -19,8 +25,9 @@ jobs:
       !(github.head_ref == 'changeset-release/main' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
         github.event.pull_request.user.login == 'github-actions[bot]')
-    # Fork pull requests cannot use the private runner label, so they fall back to GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'tenki-standard-medium-4c-8g' }}
+    # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -34,8 +41,11 @@ jobs:
 
   verify:
     name: Offline verification
-    # Fork pull requests cannot use the private runner label, so they fall back to GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'tenki-standard-medium-4c-8g' }}
+    # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
+    # instabox-large: on instabox-medium the CLI bin-symlink test (12 node+tsx spawns) runs past
+    # bun's 5 s test timeout; it took 4.7 s on the old 4-core Tenki runner.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-large' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -48,13 +58,14 @@ jobs:
           node-version: 22.12.0
           package-manager-cache: false
       - run: bun install --frozen-lockfile
+      # release:ci already runs `bun run test:node` on this Node version.
       - run: bun run release:ci
-      - run: bun run test:node
 
   node-24:
     name: Node 24 tests
-    # Fork pull requests cannot use the private runner label, so they fall back to GitHub's.
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'tenki-standard-medium-4c-8g' }}
+    # Fork pull requests fall back to GitHub's runner so strangers can't spend Instabox credits.
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'instabox-medium' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
