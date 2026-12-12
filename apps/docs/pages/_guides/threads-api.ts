@@ -4,21 +4,21 @@
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
-const fetched = "28 October 2026";
+const fetched = "12 December 2026";
 
 const meta = "https://developers.facebook.com/documentation/threads";
 
-const createContainer = `curl -X POST "https://graph.threads.net/v1.0/<THREADS_USER_ID>/threads" \
-  -d "media_type=TEXT" \
-  --data-urlencode "text=Hello from the Threads API" \
+const createContainer = `curl -X POST "https://graph.threads.net/v1.0/<THREADS_USER_ID>/threads" \\
+  -d "media_type=TEXT" \\
+  --data-urlencode "text=Hello from the Threads API" \\
   -d "access_token=<ACCESS_TOKEN>"
 # {"id": "<CONTAINER_ID>"}`;
 
 const checkContainer = `curl "https://graph.threads.net/v1.0/<CONTAINER_ID>?fields=status,error_message&access_token=<ACCESS_TOKEN>"
 # {"status": "FINISHED", "id": "<CONTAINER_ID>"}`;
 
-const publishContainer = `curl -X POST "https://graph.threads.net/v1.0/<THREADS_USER_ID>/threads_publish" \
-  -d "creation_id=<CONTAINER_ID>" \
+const publishContainer = `curl -X POST "https://graph.threads.net/v1.0/<THREADS_USER_ID>/threads_publish" \\
+  -d "creation_id=<CONTAINER_ID>" \\
   -d "access_token=<ACCESS_TOKEN>"
 # {"id": "<THREADS_MEDIA_ID>"}`;
 
@@ -48,19 +48,89 @@ for (const outcome of result.outcomes) {
 
 const code = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
 
+type FaqItem = { readonly question: string; readonly answerHtml: string };
+
+const faqItems: readonly FaqItem[] = [
+  {
+    question: "Is there an official Threads API?",
+    answerHtml:
+      "Yes. Meta launched the official Threads API in June 2024 and documents it at <code>developers.facebook.com/documentation/threads</code> on both <code>graph.threads.net</code> and <code>graph.threads.com</code>.",
+  },
+  {
+    question: "How do I check my Threads API publishing limit?",
+    answerHtml:
+      "Call <code>GET /{threads-user-id}/threads_publishing_limit?fields=quota_usage,config</code> with a token that has <code>threads_basic</code> and <code>threads_content_publish</code>. Each profile gets 250 published posts per rolling 24 hours; add <code>reply_quota_usage</code> (1,000/24h) or <code>delete_quota_usage</code> (100/24h) to inspect the other quotas.",
+  },
+  {
+    question: "Can I schedule Threads posts through the API?",
+    answerHtml:
+      "Not directly. <code>threads_publish</code> takes only the container ID and publishes immediately, and Meta tells scheduling apps to enforce the 250-post daily limit themselves. Schedule in your own job runner (for example with Social SDK's <code>SocialScheduler</code>) or route through a managed backend that handles scheduling.",
+  },
+  {
+    question: "Why does my container stay IN_PROGRESS?",
+    answerHtml:
+      "Meta is still processing the media. Check the container status once a minute for up to five minutes. <code>ERROR</code> carries an <code>error_message</code> naming the failure, such as an invalid frame rate or a media URL Meta could not download.",
+  },
+  {
+    question: "Can I post for any Threads user while my app is in development?",
+    answerHtml:
+      "No. Only invited Threads testers under your app roles can grant permissions until each permission passes App Review and the app is published.",
+  },
+];
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const faqHtml = faqItems
+  .map(
+    (item) => `            <dt>${escapeHtml(item.question)}</dt>
+            <dd>
+              ${item.answerHtml}
+            </dd>`,
+  )
+  .join("\n");
+
+export const threadsApiFaqJsonLd = `<script type="application/ld+json">${JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  mainEntity: faqItems.map((item) => ({
+    "@type": "Question",
+    name: item.question,
+    acceptedAnswer: {
+      "@type": "Answer",
+      text: stripTags(item.answerHtml),
+    },
+  })),
+}).replaceAll("<", "\\u003c")}</script>`;
+
 export const threadsApi: Guide = {
   slug: "threads-api",
-  title: "Threads API guide: access, tokens, limits, and posting",
+  title: "Threads API: access, tokens, limits, and posting",
   description:
-    "How Meta's Threads API works: app setup, permissions, tokens, the two-step publish flow, the 250-post daily limit, and a tested TypeScript example.",
+    "Meta's Threads API end to end: app review, 60-day tokens, two-step container publishing, 250-post daily limit, and a tested TypeScript SDK example.",
   summary:
     "Meta's Threads API end to end: getting access, token lifetimes, the container and publish flow, the daily publishing limits, and a TypeScript example.",
   heading: "The Threads API, explained",
-  lede: "The Threads API is Meta's official REST API for Threads. It lets your app publish text, images, video, and carousels for a Threads user who authorized it, and read their posts, replies, and insights. Publishing takes two calls, a profile can publish 250 posts a day through it, and you need App Review before users outside your app's roles can grant access.",
+  lede: "The Threads API is Meta's official REST API for Threads. Publishing takes two calls (create a container, then publish it), a profile can publish 250 posts in 24 hours, and public users need App Review before granting access.",
   published: "2026-10-28",
-  updated: "2026-11-21",
+  updated: "2026-12-12",
   content: `
-          <h2 id="how-to-publish">How to publish a post with the Threads API</h2>
+          <ul>
+            <li><strong>Two-step publish:</strong> Create a container with <code>POST /{threads-user-id}/threads</code>, check for <code>FINISHED</code>, then publish with <code>POST /{threads-user-id}/threads_publish</code>.</li>
+            <li><strong>Core limits:</strong> <strong>500 characters</strong> and <strong>5 unique links</strong> per post, <strong>2 to 20 items</strong> per carousel, and <strong>250 API posts</strong> or <strong>1,000 replies</strong> per rolling 24 hours.</li>
+            <li><strong>TypeScript SDK:</strong> Install <code>@opencoredev/social-sdk</code> (<a href="/docs/getting-started/installation">installation guide</a>), test offline with the <a href="/docs/getting-started/mock-quickstart">mock quickstart</a>, or use the <a href="/docs/platforms/threads">Threads adapter</a> to handle containers and <code>processing</code> states in one call.</li>
+          </ul>
+
+          <h2 id="how-to-publish">How do I publish a post with the Threads API?</h2>
+          <p>
+            Authenticate a Threads user with <code>threads_basic</code> and
+            <code>threads_content_publish</code>, create a container, wait for media processing,
+            and publish the container ID.
+          </p>
           <ol>
             <li>
               Get a Threads user access token with the <code>threads_basic</code> and
@@ -168,18 +238,20 @@ export const threadsApi: Guide = {
             <code>POST /{threads-user-id}/threads</code>, setting <code>media_type</code> to
             <code>TEXT</code>, <code>IMAGE</code>, or <code>VIDEO</code>. Images and videos are
             passed as public URLs (<code>image_url</code>, <code>video_url</code>), because Meta
-            downloads the media itself.
+            downloads the media itself. To self-disclose AI-generated content, pass
+            <code>is_made_with_ai=true</code> when creating the post container (not on
+            <code>threads_publish</code>).
           </p>
           ${code(createContainer)}
           <p>
             Meta's examples pass the token as the <code>access_token</code> parameter, so keep
-            these requests out of URL and proxy logs. Meta recommends waiting about 30 seconds before publishing so it can process the
-            media. Rather than sleeping blindly, read the container's status. It moves from
-            <code>IN_PROGRESS</code> to <code>FINISHED</code>, or to <code>ERROR</code> with an
-            <code>error_message</code> such as <code>FAILED_DOWNLOADING_VIDEO</code>. A container
-            not published within 24 hours becomes <code>EXPIRED</code>. Meta suggests checking
-            once a minute for at most five minutes
-            (<a href="${meta}/troubleshooting">troubleshooting</a>).
+            these requests out of URL and proxy logs. Meta recommends waiting about 30 seconds
+            before publishing so it can process the media. Rather than sleeping blindly, read the
+            container's status. It moves from <code>IN_PROGRESS</code> to <code>FINISHED</code>,
+            or to <code>ERROR</code> with an <code>error_message</code> such as
+            <code>FAILED_DOWNLOADING_VIDEO</code>. A container not published within 24 hours
+            becomes <code>EXPIRED</code>. Meta suggests checking once a minute for at most five
+            minutes (<a href="${meta}/troubleshooting">troubleshooting</a>).
           </p>
           ${code(checkContainer)}
           <p>Then publish the finished container:</p>
@@ -188,13 +260,16 @@ export const threadsApi: Guide = {
             Carousels add a step: create one container per item with
             <code>is_carousel_item=true</code>, then a <code>CAROUSEL</code> container listing
             them in <code>children</code>, then publish that. A carousel holds 2 to 20 images or
-            videos and counts as one post.
+            videos and counts as one post. For AI-generated carousels, set
+            <code>is_made_with_ai=true</code> on the parent <code>CAROUSEL</code> container only;
+            setting it on an <code>is_carousel_item=true</code> child returns an error.
           </p>
           <p>
             One trap: if <code>threads_publish</code> fails or times out, the post may still have
-            gone out. Check the container status before retrying. A status of
-            <code>PUBLISHED</code> means it did, and creating a new container to try again would
-            post twice.
+            gone out. Check the container status before retrying. If it is <code>PUBLISHED</code>,
+            repeating <code>threads_publish</code> with the same <code>creation_id</code> returns
+            the existing post ID instead of publishing again, whereas creating a new container to
+            try again would post twice.
           </p>
 
           <h2 id="limits">Rate limits and media limits</h2>
@@ -211,9 +286,9 @@ export const threadsApi: Guide = {
               <tr><td>Location searches</td><td>500 per 24 hours</td></tr>
               <tr><td>API calls per app and user</td><td>4,800 × the account's impressions in the last 24 hours, counting at least 10 impressions</td></tr>
               <tr><td>Text</td><td>500 characters. Meta's docs count emojis by their UTF-8 bytes, but a post of 400 🙂 (1,600 bytes) has published. Social SDK counts graphemes; whether Threads counts a flag or joined emoji as one character has not been tested live</td></tr>
-              <tr><td>Links</td><td>5 unique links per post; since 22 December 2025, a container with more fails to create</td></tr>
-              <tr><td>Images</td><td>JPEG or PNG, up to 8 MB; Meta scales images narrower than 320 pixels up and larger than 4096 × 4096 down</td></tr>
-              <tr><td>Video</td><td>MOV or MP4, up to 5 minutes and 1 GB, 23 to 60 fps</td></tr>
+              <tr><td>Links</td><td>5 unique links across <code>text</code> and <code>link_attachment</code>; since 22 December 2025, more than 5 fails container creation with <code>THREADS_API__LINK_LIMIT_EXCEEDED</code>. A Threads post URL in <code>link_attachment</code> quotes that post instead of creating a link card</td></tr>
+              <tr><td>Images</td><td>JPEG or PNG, up to 8 MB; Meta scales images narrower than 320 pixels up, larger than 4096 × 4096 down, and 2:1 or wider images down to about 16.8 megapixels</td></tr>
+              <tr><td>Video</td><td>MOV or MP4, up to 5 minutes and 1 GB, 23 to 60 fps, max 1920 px width</td></tr>
             </tbody>
           </table>
           <p>
@@ -222,7 +297,9 @@ export const threadsApi: Guide = {
             with <code>threads_publishing_limit</code>; add <code>reply_quota_usage</code> or
             <code>delete_quota_usage</code> to the fields for the other quotas. Meta can also
             limit an app by the total CPU time its calls use per day, which scales with
-            impressions the same way.
+            impressions the same way. Check limits across platforms with the
+            <a href="/tools/platform-limits">post limits checker</a>, or split a longer draft into
+            a numbered thread with the <a href="/tools/thread-splitter">thread splitter</a>.
           </p>
           ${code(checkQuota)}
 
@@ -239,51 +316,36 @@ export const threadsApi: Guide = {
           <pre><code>npm install @opencoredev/social-sdk</code></pre>
           ${code(sdkExample)}
           <p>
-            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.5.0 from npm
-            and ran it on ${fetched} with a stub <code>fetch</code> standing in for Meta. It made
-            the three calls above in order and printed the new post ID. It runs on Node.js 22.12
-            or later and Bun. Running the script again is a new publish. To make retries safe,
-            give the client a durable <a href="/docs/concepts/idempotency">idempotency store</a>
-            and pass an <code>idempotencyKey</code>; without the store, the key doesn't
-            deduplicate anything. The token comes from your own OAuth flow; the
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
+            npm and ran it on ${fetched} on Node.js 24 and Bun with a stub <code>fetch</code>
+            standing in for Meta. It made the three calls above in order and printed the new post
+            ID. It runs on Node.js 22.12 or later and Bun. Running the script again is a new
+            publish. To make retries safe, give the client a durable
+            <a href="/docs/concepts/idempotency">idempotency store</a> and pass an
+            <code>idempotencyKey</code>; without the store, the key doesn't deduplicate
+            anything. The token comes from your own OAuth flow; the
             <a href="/docs/authentication">authentication guide</a> covers the SDK's
             <code>threadsOAuth</code> and token refresh helpers.
           </p>
           <p>
             Images, videos, carousels, reply controls, and the persistent store that lets a
-            <code>processing</code> post resume after a restart are on the
-            <a href="/docs/platforms/threads">Threads platform page</a>. To build without a Meta
-            app at all, start with the <a href="/docs/getting-started/mock-quickstart">mock quickstart</a>.
-            The same client can also post to X, Bluesky, and the other
-            <a href="/docs/platforms">supported platforms</a> in the same call.
+            <code>processing</code> post resume after a restart are documented on the Threads
+            platform reference linked at the top of this page. The same client can also post to X,
+            Bluesky, and the other <a href="/docs/platforms">supported platforms</a> in one call,
+            or route through <a href="/docs/backends">managed publishing backends</a> when you want hosted
+            account connections and scheduling.
           </p>
 
           <h2 id="faq">Common questions</h2>
           <dl class="faq">
-            <dt>Is there an official Threads API?</dt>
-            <dd>Yes. Meta has run it since June 2024, and it is documented at developers.facebook.com/docs/threads.</dd>
-            <dt>Can I schedule Threads posts through the API?</dt>
-            <dd>
-              Not directly. <code>threads_publish</code> takes only the container ID and publishes
-              when you call it, and Meta's overview tells apps that schedule posts to enforce the
-              publishing limit themselves. Schedule in your own job runner and publish at the
-              chosen time, keeping the 250-post limit in mind.
-            </dd>
-            <dt>Why does my container stay IN_PROGRESS?</dt>
-            <dd>
-              Meta is still processing the media. Keep checking the status once a minute for up to
-              five minutes. <code>ERROR</code> carries an <code>error_message</code> that names the
-              problem, such as an invalid frame rate or a URL Meta couldn't download.
-            </dd>
-            <dt>Can I post for any Threads user while my app is in development?</dt>
-            <dd>No. Only invited Threads testers can grant permissions until the app passes App Review and is published.</dd>
+${faqHtml}
           </dl>
 
           <h2 id="sources">Sources</h2>
-          <p>Meta's pages, read on ${fetched} and checked again on 21 November 2026, with the update date each page showed:</p>
+          <p>Meta's pages, read on ${fetched}, with the update date each page showed:</p>
           <ul>
             <li><a href="${meta}/overview">Threads API overview</a> (updated 22 December 2025): purpose, hosts, rate limits, media specifications</li>
-            <li><a href="${meta}/posts">Threads posts</a> (updated 30 October 2026): permissions, containers, publishing, carousels, link limit</li>
+            <li><a href="${meta}/posts">Threads posts</a> (updated 9 December 2026): permissions, containers, publishing, carousels, AI disclosure label, link limit, media specifications</li>
             <li><a href="${meta}/get-started">Get started</a> (updated 30 June 2026): app setup, permissions, testers, grants</li>
             <li><a href="${meta}/get-started/long-lived-tokens">Long-lived access tokens</a> (updated 27 March 2025)</li>
             <li><a href="${meta}/troubleshooting">Troubleshooting</a> (updated 14 July 2025): container statuses and quota checks</li>
