@@ -5,9 +5,9 @@
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
-const fetched = "22 November 2026";
+const fetched = "10 December 2026";
 
-const tested = "29 October 2026";
+const tested = "10 December 2026";
 
 const docs = "https://docs.x.com";
 
@@ -22,6 +22,14 @@ const usage = `${docs}/x-api/fundamentals/post-cap`;
 const changelog = `${docs}/changelog`;
 
 const activity = `${docs}/x-api/activity/introduction`;
+
+const createPostRef = `${docs}/x-api/posts/create-post`;
+
+const enterpriseForm = `${docs}/forms/enterprise-api-interest`;
+
+const gettingAccess = `${docs}/x-api/getting-started/getting-access`;
+
+const errors = `${docs}/x-api/fundamentals/response-codes-and-errors`;
 
 const createPost = `curl -X POST "https://api.x.com/2/tweets" \\
   -H "Authorization: Bearer <USER_ACCESS_TOKEN>" \\
@@ -64,13 +72,13 @@ export const xApiPricing: Guide = {
   slug: "x-api-pricing",
   title: "X (Twitter) API pricing 2026: costs, free tier, limits",
   description:
-    "X (Twitter) API pricing on pay-per-use credits: what posting a tweet and reading cost, monthly examples, whether a free tier exists, and rate limits.",
+    "X (Twitter) API pricing on pay-per-use credits: what a tweet and a read cost, monthly examples, free tier, Basic, Pro and Enterprise plans, rate limits.",
   summary:
-    "X (formerly Twitter) API pricing on pay-per-use credits: what a post and a read cost, the URL surcharge, monthly cost examples, webhook event billing, free credits for new accounts, spending limits, posting rate limits, and a TypeScript example.",
+    "X (formerly Twitter) API pricing on pay-per-use credits: what a post and a read cost, the URL surcharge, monthly cost examples, webhook event billing, free credits for new accounts, what happened to the Basic, Pro, and Enterprise plans, spending limits, posting rate limits, and a TypeScript example.",
   heading: "X (Twitter) API pricing, explained",
-  lede: "The X API, formerly the Twitter API, has no subscription tiers for new developers. Since February 2026 it bills pay-per-use: you buy credits in the Developer Console and each request deducts from them. On X's pricing page, read 22 November 2026, creating a post costs $0.015, or $0.20 if the post contains a URL, and reading a post costs $0.005. New accounts can earn up to $70 in free credits, but there is no general free tier. X says Public Utility Apps keep free access.",
+  lede: "The X API, formerly the Twitter API, has no subscription tiers for new developers. Since February 2026 it bills pay-per-use: you buy credits in the Developer Console and each billable request deducts from them. On X's pricing page, read 10 December 2026, creating a post costs $0.015, or $0.20 if the post contains a URL, and reading a post costs $0.005. New accounts can earn up to $70 in free credits, but there is no general free tier. X says Public Utility Apps keep free access.",
   published: "2026-10-29",
-  updated: "2026-11-22",
+  updated: "2026-12-10",
   content: `
           <p>
             Prices on this page are quoted from X's documentation as read on ${fetched}. X says
@@ -155,7 +163,9 @@ export const xApiPricing: Guide = {
             as <code>GET /2/users/{id}/tweets</code> where <code>{id}</code> is the
             authenticated owner. That makes a dashboard of your own account five times cheaper
             per post than reading someone else's timeline. Reading posts from other accounts is
-            the expensive part of most X apps, and it is where the 3 million cap applies.
+            the expensive part of most X apps. The 3 million cap counts post reads from X's
+            tracked endpoints, your own timeline and mentions included
+            (<a href="${usage}">usage and billing</a>).
           </p>
 
           <h2 id="monthly-cost">What the X API costs per month</h2>
@@ -207,8 +217,8 @@ export const xApiPricing: Guide = {
 
           <h2 id="free-tier">Is there a free X API tier?</h2>
           <p>
-            Not for new developers. X's pricing and getting-access pages describe only
-            pay-per-use credits and Enterprise. When X launched pay-per-use on 6 February 2026,
+            Not for new developers. X's pricing page describes only pay-per-use credits and
+            Enterprise. When X launched pay-per-use on 6 February 2026,
             it gave recently active Legacy Free tier users a one-time $10 voucher, said Public
             Utility Apps keep free access, and said Basic and Pro subscribers could opt in to
             pay-per-use (<a href="${changelog}">changelog</a>). Guides that still describe a
@@ -234,6 +244,40 @@ export const xApiPricing: Guide = {
             $500, and 20% from $1,000, once you link an xAI team to the developer account.
           </p>
 
+          <h2 id="tiers">What happened to the Basic, Pro, and Enterprise plans?</h2>
+          <p>
+            X's pricing page offers pay-per-use credits and, above its read cap, a custom
+            Enterprise plan. It lists no Basic, Pro, or Premium API plan and no price for one
+            (<a href="${pricing}">pricing</a>, <a href="${changelog}">changelog</a>).
+          </p>
+          <table>
+            <thead><tr><th>Plan</th><th>On X's pricing page (${fetched})</th><th>What X's docs say</th></tr></thead>
+            <tbody>
+              <tr><td>Pay-per-use</td><td>Yes, the default</td><td>Prepaid credits, priced per request or per resource as above. Capped at 3 million post reads per billing cycle.</td></tr>
+              <tr><td>Legacy Free</td><td>No free tier listed</td><td>At the pay-per-use launch on 6 February 2026, recently active Legacy Free users got a one-time $10 voucher. Public Utility Apps keep free access.</td></tr>
+              <tr><td>Basic and Pro</td><td>Not listed, no price</td><td>The February 2026 launch note said Basic and Pro plans remain available and existing subscribers can opt in to pay-per-use.</td></tr>
+              <tr><td>Enterprise</td><td>Yes, custom pricing</td><td>Custom pricing that X doesn't publish. You apply through the <a href="${enterpriseForm}">Enterprise access form</a> with company details, use case, and expected data volume. It's X's answer to the 3 million post-read cap, and some features, such as Filtered Stream Webhooks, are Enterprise-only.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            <strong>X Premium is not an API plan.</strong> It's the paid subscription on an X
+            account. It changes what that account can post through the API, for example videos
+            up to 6 hours and 16 GB instead of 20 minutes and 512 MB, but X says those limits
+            follow the posting user's status, not your developer plan
+            (<a href="${createPostRef}">create a post</a>). The pricing page has no Premium
+            rate: API usage is billed to your developer account's credits at the same rates.
+          </p>
+
+          <h2 id="get-started">How do I start using the X API on pay-per-use?</h2>
+          <p>Sign in to the Developer Console, create an app, and buy credits; requests deduct from the balance as soon as you have one.</p>
+          <ol>
+            <li>Sign in at <a href="https://console.x.com">console.x.com</a> with your X account and accept the Developer Agreement and Policy.</li>
+            <li>Create an app and save its credentials, which X shows only once. New apps use OAuth 2.0, because X has disabled OAuth 1.0a for them (<a href="${gettingAccess}">getting access</a>).</li>
+            <li>Add a payment method and buy credits. An eligible new account may also earn <a href="#free-tier">free credits</a>, which X says are still rolling out.</li>
+            <li>Set a spending limit for the billing cycle before you send real traffic.</li>
+            <li>Turn on auto-recharge if you want automatic top-ups.</li>
+          </ol>
+
           <h2 id="controls">Keeping the bill under control</h2>
           <ul>
             <li>
@@ -246,6 +290,21 @@ export const xApiPricing: Guide = {
               It fires at most once per 5 minutes and doesn't run at a zero or negative balance,
               so a burst of traffic can still hit "out of credits" if the recharge amount is
               small.
+            </li>
+            <li>
+              <strong>Spend-pace forecast.</strong> Since 2 December 2026 the Developer
+              Console's Credits page forecasts spend. Once 24 hours of the billing cycle have
+              passed, it shows your daily burn rate and projected spend for the cycle. It also
+              warns when your current pace will reach your spending limit before the cycle ends,
+              and, while auto-recharge is off, flags a balance that covers 14 days or fewer at
+              your current burn rate.
+            </li>
+            <li>
+              <strong>Handle 402 separately from 429.</strong> When credits run out, requests
+              fail with HTTP 402 Payment Required, and since 2 December 2026 the error body
+              includes a <code>billing_url</code> pointing at the console
+              (<a href="${errors}">response codes and errors</a>). Stop and alert on a 402
+              instead of retrying it like a rate limit.
             </li>
             <li><strong>Usage endpoint.</strong> Read daily post consumption from your code:</li>
           </ul>
@@ -273,8 +332,10 @@ export const xApiPricing: Guide = {
             </tbody>
           </table>
           <p>
-            Requests over a limit get HTTP 429. Read the <code>x-rate-limit-reset</code> header
-            to see when the window resets.
+            Requests over a limit get HTTP 429. Since 1 December 2026 the response includes a
+            <code>retry-after</code> header with the seconds to wait, covering the 15-minute and
+            24-hour windows; <code>x-rate-limit-reset</code> still gives the 15-minute reset as
+            a Unix timestamp.
           </p>
 
           <h2 id="replies">Reply, like, and follow rules</h2>
@@ -313,7 +374,7 @@ export const xApiPricing: Guide = {
           <pre><code>npm install @opencoredev/social-sdk</code></pre>
           ${code(sdkExample)}
           <p>
-            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.5.0 from
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
             npm and ran it on ${tested} with a stub <code>fetch</code> standing in for
             <code>api.x.com</code>. It made one <code>POST /2/tweets</code> call with the user
             token and printed the new post ID. When the stub returned no post ID, it printed the
@@ -356,9 +417,21 @@ export const xApiPricing: Guide = {
             </dd>
             <dt>Do Basic and Pro plans still exist?</dt>
             <dd>
-              X's February 2026 launch note said Basic and Pro remained available to existing
-              subscribers, who could opt in to pay-per-use. X's current pricing documentation
-              describes only pay-per-use and Enterprise.
+              X's February 2026 launch note said Basic and Pro plans remain available and that
+              existing subscribers can opt in to pay-per-use. X's current pricing documentation
+              describes only pay-per-use and Enterprise, with no Basic or Pro price.
+            </dd>
+            <dt>How much does the X API Enterprise plan cost?</dt>
+            <dd>
+              X doesn't publish Enterprise prices. You apply through its Enterprise access form,
+              and pricing is set per contract. Pay-per-use covers posting; Enterprise is for read
+              volume above the 3 million post-read cap and for Enterprise-only features.
+            </dd>
+            <dt>Does X Premium include API access?</dt>
+            <dd>
+              No. X Premium is a subscription for an X account, not a developer plan, and API
+              usage is billed to your developer account's credits either way. Premium does
+              raise what that account can post, such as longer and larger videos.
             </dd>
             <dt>Am I charged for failed requests?</dt>
             <dd>
@@ -381,7 +454,10 @@ export const xApiPricing: Guide = {
             <li><a href="${activity}">X Activity API</a>: webhook event delivery, billed per event</li>
             <li><a href="${usage}">Usage and billing</a>: tracked endpoints and the failed-request FAQ</li>
             <li><a href="${rateLimits}">Rate limits</a>: per-app and per-user limits for posting, deleting, search, and timelines</li>
-            <li><a href="${docs}/x-api/getting-started/getting-access">Getting access</a>: Developer Console, apps, and credentials</li>
-            <li><a href="${changelog}">Changelog</a>: pay-per-use launch (6 February 2026), reply restrictions (23 February 2026), price update and Owned Reads (16 April 2026, effective 20 April), free credits (2 October 2026)</li>
+            <li><a href="${gettingAccess}">Getting access</a>: Developer Console, apps, credentials, and OAuth 1.0a disabled for new apps</li>
+            <li><a href="${enterpriseForm}">Enterprise access form</a>: how to apply for Enterprise</li>
+            <li><a href="${errors}">Response codes and errors</a>: 402 credits-depleted and 429 error details</li>
+            <li><a href="${createPostRef}">Create a post</a>: video duration and size limits for default and X Premium accounts</li>
+            <li><a href="${changelog}">Changelog</a>: pay-per-use launch (6 February 2026), reply restrictions (23 February 2026), price update and Owned Reads (16 April 2026, effective 20 April), free credits (2 October 2026), <code>retry-after</code> on 429 (1 December 2026), spend-pace forecasting and structured 402 and 429 errors (2 December 2026)</li>
           </ul>`,
 };
