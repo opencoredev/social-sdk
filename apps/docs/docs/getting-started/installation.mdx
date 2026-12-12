@@ -1,6 +1,9 @@
 ---
 title: Installation
 description: Install Social SDK, keep credentials server-side, and select only the integration modules your application uses.
+seo:
+  title: Install Social SDK on Node.js, TypeScript, Bun
+  description: Install @opencoredev/social-sdk on Node.js 22.12+ or Bun. ESM-only TypeScript social media SDK with subpath exports, doctor CLI, and offline mock testing.
 ---
 
 Social SDK targets server-side TypeScript applications on Node.js 22.12 or later (including Node.js 24) and Bun. The package is ESM-only: import it with `import`, from an ES module (`"type": "module"` or `.mts`). It has no CommonJS build. Keep platform access tokens, managed-provider keys, OAuth client secrets, and webhook secrets out of browser bundles.
@@ -11,7 +14,16 @@ Social SDK targets server-side TypeScript applications on Node.js 22.12 or later
 @opencoredev/social-sdk
 ```
 
+After installing, test your publish flow with zero API keys using the [offline mock quickstart](/getting-started/mock-quickstart), then wire up [direct platform adapters](/platforms) or [hosted provider backends](/backends).
+
 Import the core client from the package root. Import each direct integration or managed backend from its documented subpath so unrelated adapters do not enter the application bundle. Every JavaScript entry point has `import` and `default` conditions that point at the same ES module. `@opencoredev/social-sdk/package.json` is also exported, so tools can read the installed package metadata, such as its version.
+
+| Import group                  | Published subpaths (`@opencoredev/social-sdk`)                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Core and offline testing      | `.`, `./testing`                                                                                                         |
+| Direct platform adapters      | `./x`, `./bluesky`, `./threads`, `./linkedin`, `./instagram`, `./facebook`, `./tiktok`, `./youtube`                      |
+| Managed backends              | `./cloud/zernio`, `./cloud/zernio-native`, `./cloud/post-for-me`, `./cloud/postfast`, `./cloud/postiz`, `./cloud/buffer` |
+| Server, agents, and utilities | `./server`, `./ai`, `./mcp`, `./inbox`, `./media-staging`, `./package.json`                                              |
 
 ## Check your setup
 
@@ -29,4 +41,22 @@ Managed services are optional. A direct integration does not require a Zernio, P
 
 Create clients inside trusted server code. A browser may send an authenticated application request that names content and an application-owned account selection, but it must not receive backend credentials or an unrestricted connected-account reference.
 
-Next, use the [quickstart](/getting-started/mock-quickstart) to verify your application without external side effects, then [choose an integration](/getting-started/choose-an-integration).
+Next, read how to [choose an integration](/getting-started/choose-an-integration) for your app.
+
+## FAQ
+
+### Does `@opencoredev/social-sdk` ship a CommonJS build?
+
+No. The package ships ESM-only entry points with no CommonJS build. Social SDK targets ES module `import` usage inside projects using `"type": "module"` or `.mts` files on Node.js 22.12+ or Bun.
+
+### Which Node.js and Bun versions are supported?
+
+Social SDK requires Node.js 22.12 or later (including Node.js 24) or Bun, and targets trusted server code only. Never import platform tokens, OAuth client secrets, webhook secrets, or managed-provider keys into browser bundles.
+
+### Do I need a Social SDK account or managed backend to install and publish?
+
+No. Direct platform adapters talk to each platform API using your own credentials with no vendor proxy, and `./testing` runs offline without keys. Optional managed backends use your own provider account; teams waiting on hosted OAuth and scheduling can join the <a href="/cloud">Social SDK Cloud early-access waitlist</a>.
+
+### How can I check adapter config locally without posting anything?
+
+Run `social-sdk doctor --adapter <name>` to verify required environment variable names locally without printing secrets or contacting any platform. Disable anonymous CLI usage telemetry with `social-sdk telemetry disable`, `DO_NOT_TRACK=1`, or `SOCIAL_SDK_TELEMETRY_DISABLED=1`.
