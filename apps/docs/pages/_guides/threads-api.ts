@@ -115,7 +115,7 @@ export const threadsApi: Guide = {
   summary:
     "Meta's Threads API end to end: getting access, token lifetimes, the container and publish flow, the daily publishing limits, and a TypeScript example.",
   heading: "The Threads API, explained",
-  lede: "The Threads API is Meta's official REST API for Threads. Publishing takes two calls (create a container, then publish it), a profile can publish 250 posts in 24 hours, and public users need App Review before granting access.",
+  lede: "The Threads API is Meta's official REST API for Threads. Publishing takes two calls (create a container, then publish it), a profile can publish 250 posts in 24 hours, and your app must pass App Review and be published before users outside its tester roles can grant permissions.",
   published: "2026-10-28",
   updated: "2026-12-12",
   content: `
