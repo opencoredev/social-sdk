@@ -1,9 +1,12 @@
 ---
 title: Supabase
 description: Store Social SDK connections, delivery outcomes, idempotency claims, and webhook events in Supabase Postgres from a Node or Bun server.
+seo:
+  title: Supabase Social Media API Guide (TypeScript)
+  description: Store Social SDK accounts, delivery outcomes, idempotency claims, and webhooks in Supabase Postgres from a Node.js or Bun server with RLS and tenant scoping.
 ---
 
-Supabase pairs with Social SDK as the durable store: Postgres holds connected accounts, publication records, delivery references, the idempotency claims, and the webhook inbox, while your Node or Bun server runs the SDK itself.
+Supabase pairs with Social SDK as the durable store: Postgres holds connected accounts, publication records, delivery references, the idempotency claims, and the webhook inbox, while your Node or Bun server runs the SDK itself. Start with [package installation](/getting-started/installation) or test your publishing flow offline with the [mock quickstart](/getting-started/mock-quickstart), then pair Supabase Postgres with either direct [platform adapters](/platforms) or [hosted backend adapters](/backends).
 
 ## Install
 
@@ -92,7 +95,7 @@ const pool = new Pool({ connectionString: process.env.SUPABASE_DB_URL });
 const social = createSocial({
   backend: linkedin({
     auth: { accessToken: process.env.LINKEDIN_ACCESS_TOKEN!, author },
-    apiVersion: "202609",
+    apiVersion: "202610",
   }),
   idempotencyStore: postgresIdempotencyStore(pool),
 });
@@ -173,3 +176,21 @@ Accept verified provider events into an `events_inbox` table with a unique dedup
 
 - Use the service-role key only in server code; the anon key never authorizes publishing.
 - Supabase Auth identifies your user; the `connected_accounts` row is what authorizes a platform account for that tenant. Keep the two checks separate, as described in [authentication](/authentication).
+
+## FAQ
+
+### Can I run Social SDK inside Supabase Edge Functions?
+
+No. Supabase Edge Functions run on Deno, which is not one of OpenCore's `@opencoredev/social-sdk` tested runtimes (Node.js 22.12+, Node 24, and Bun). Keep Social SDK calls on your Node.js or Bun server and use Supabase Postgres as the durable store.
+
+### Does enabling RLS protect my server-side service_role queries?
+
+No. Enabling row-level security with no policies blocks the `anon` and `authenticated` roles from reading `connected_accounts`, `deliveries`, or `idempotency_claims`, but `service_role` bypasses RLS completely. Every server query using `service_role` must filter by the verified `tenant_id`, or use a user-scoped client with RLS policies.
+
+### How do I schedule social posts with Supabase Postgres?
+
+Managed backends (Zernio, Post for Me, PostFast, Postiz, and Buffer) plus direct YouTube and Facebook Pages support native `schedule.at` timestamps. For other direct adapters, store scheduled jobs in Supabase Postgres using [scheduling with SocialScheduler](/publishing#schedule-with-socialscheduler) (`@opencoredev/social-sdk/server`, in npm 0.6.0) and trigger `scheduler.runDue()` from `pg_cron` calling your server endpoint or from a job runner; the SDK does not run a background worker.
+
+### Can I use Supabase with both direct adapters and hosted backends?
+
+Yes. The same `connected_accounts`, `deliveries`, and `idempotency_claims` schema works whether a row's `backend` points to a direct platform adapter or one of the five [hosted backend adapters](/backends). Teams waiting on hosted OAuth apps and token refresh can also join the <a href="/cloud">Social SDK Cloud early-access waitlist</a>.
