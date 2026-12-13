@@ -178,7 +178,7 @@ export const socialMediaApis: Guide = {
             <li>Install <code>@opencoredev/social-sdk</code> and verify your first call locally with the <a href="/docs/getting-started/mock-quickstart">mock backend</a> before registering platform apps.</li>
             <li>Register developer apps for the direct networks you need (or obtain an API key from a supported <a href="/docs/backends">managed provider backend</a>) and keep tokens on your server.</li>
             <li>Check text and media limits per platform with the <a href="/tools/platform-limits">post limits checker</a> or split long posts with the <a href="/tools/thread-splitter">thread splitter</a>.</li>
-            <li>Call <code>social.posts.publish</code> with an <code>idempotencyKey</code> and inspect each per-destination outcome (<code>published</code>, <code>processing</code>, <code>failed</code>, or <code>unknown</code>) before retrying.</li>
+            <li>Configure a <a href="/docs/concepts/idempotency">durable idempotency store</a>, call <code>social.posts.publish</code> with an <code>idempotencyKey</code>, and inspect each per-destination outcome (<code>published</code>, <code>accepted</code>, <code>processing</code>, <code>scheduled</code>, <code>failed</code>, or <code>unknown</code>) before retrying.</li>
           </ol>
 
           <h2 id="native">Native platform APIs: what each one requires</h2>
@@ -194,7 +194,7 @@ export const socialMediaApis: Guide = {
               <tr><td><a href="/guides/bluesky-api">Bluesky</a></td><td>No developer account or key. Log in as the account (app password or OAuth). About 1,666 new records an hour per account.</td></tr>
               <tr><td><a href="/guides/threads-api">Threads</a></td><td>A Meta app with <code>threads_content_publish</code>, App Review for users outside your app's roles. 250 API posts per profile per 24 hours.</td></tr>
               <tr><td><a href="/docs/platforms/instagram">Instagram</a></td><td>A professional (Business or Creator) account and a Meta app. 100 API-published posts per account in a moving 24 hours; a carousel counts as one.</td></tr>
-              <tr><td><a href="/guides/facebook-page-access-token">Facebook Pages</a></td><td>A Meta app with <code>pages_manage_posts</code> and <code>pages_show_list</code>, plus a Page access token fetched from <code>/me/accounts</code> (<a href="/docs/platforms/facebook">Facebook adapter docs</a>).</td></tr>
+              <tr><td><a href="/guides/facebook-page-access-token">Facebook Pages</a></td><td>A Meta app with <code>pages_manage_posts</code>, <code>pages_read_engagement</code>, and <code>pages_show_list</code>, plus a Page access token fetched from <code>/me/accounts</code> (<a href="/docs/platforms/facebook">Facebook adapter docs</a>).</td></tr>
               <tr><td><a href="/docs/platforms/linkedin">LinkedIn</a></td><td><code>w_member_social</code> to post as a member, or <code>w_organization_social</code> plus an admin or poster role on the Page.</td></tr>
               <tr><td><a href="/docs/platforms/tiktok">TikTok</a></td><td>A TikTok app with <code>video.publish</code>. Until TikTok audits the app, everything it posts is private.</td></tr>
               <tr><td><a href="/docs/platforms/youtube">YouTube</a></td><td>A Google Cloud project and an OAuth token with <code>youtube.upload</code>. 100 <code>videos.insert</code> calls a day by default.</td></tr>
