@@ -121,7 +121,7 @@ Keep the successful delivery and display the failed target's `code`, `message`, 
 
 | Scenario                        | What `social.posts.publish` returns or throws                                                                                            |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `immediate-text-success`        | `complete` with `published` (or `scheduled` when `schedule` is passed). Default scenario.                                                |
+| `immediate-text-success`        | `complete` with `published` (or `pending` with `scheduled` when `schedule` is passed). Default scenario.                                 |
 | `media-processing-then-success` | `pending` with `processing` (`PROCESSING_MEDIA`) until `mock.testing.advanceProcessing()`, then `getDelivery` returns `published`.       |
 | `mixed-success-failure`         | `partial`: even targets return `published`; odd targets return `failed` (`mock.rejected`, retry `never`).                                |
 | `rate-limited`                  | `partial` with `failed` (`rate_limited`, retry `after-delay` of `1_000` ms).                                                             |
@@ -150,7 +150,7 @@ Mock state is process-local. `mock.testing.reset()` clears the mock's call histo
 
 ### How do I test social media posting in CI without API keys?
 
-Pass `mockBackend()` and `new MemoryIdempotencyStore()` from `@opencoredev/social-sdk/testing` into `createSocial`. Your code executes the same `social.posts.publish`, `posts.getDelivery`, `accounts`, `comments`, and `webhooks` calls with zero credentials, zero HTTP requests, and a deterministic clock.
+Pass `mockBackend()` and `new MemoryIdempotencyStore()` from `@opencoredev/social-sdk/testing` into `createSocial`. Your code executes the same `social.posts.publish`, `posts.getDelivery`, `accounts`, and `comments` calls, plus adapter webhook verification with `mock.testing.webhookFixtures`, with zero credentials, zero HTTP requests, and a deterministic clock.
 
 ### How do I test async media processing, rate limits, and webhooks offline?
 

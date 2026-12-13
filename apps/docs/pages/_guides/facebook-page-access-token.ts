@@ -162,6 +162,7 @@ import {
   exchangeFacebookToken,
   facebook,
   inspectFacebookToken,
+  type FacebookPageGrant,
 } from "@opencoredev/social-sdk/facebook";
 
 function requireEnv(name: string): string {
@@ -173,18 +174,27 @@ function requireEnv(name: string): string {
 const appId = requireEnv("META_APP_ID");
 const appSecret = requireEnv("META_APP_SECRET");
 const userToken = requireEnv("FACEBOOK_USER_TOKEN");
+const targetPageId = requireEnv("FACEBOOK_PAGE_ID");
 
 const longLived = await exchangeFacebookToken({
   appId,
   appSecret,
   accessToken: userToken,
 });
-const pages = await discoverFacebookPages({
-  userAccessToken: longLived.accessToken,
-  appSecret,
-});
-const page = pages.items.find((item) => item.canPublish);
-if (!page) throw new Error("No publishable Facebook Page found.");
+
+// Follow pagination until the explicitly chosen publishable Page is found.
+let page: FacebookPageGrant | undefined;
+let cursor: string | undefined;
+do {
+  const pages = await discoverFacebookPages({
+    userAccessToken: longLived.accessToken,
+    appSecret,
+    ...(cursor ? { cursor } : {}),
+  });
+  page = pages.items.find((item) => item.pageId === targetPageId && item.canPublish);
+  cursor = page ? undefined : pages.nextCursor;
+} while (cursor);
+if (!page) throw new Error("Selected Facebook Page was not found or cannot publish.");
 
 const info = await inspectFacebookToken({
   appId,
@@ -556,8 +566,10 @@ export const facebookPageAccessToken: Guide = {
           <p>
             We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
             npm and ran it on ${sampleChecked} on Node.js 24 and Bun with a stub <code>fetch</code>.
-            It exchanged the user token, discovered pages with <code>appsecret_proof</code>,
-            verified the token with <code>debug_token</code>, and sent a signed
+            It exchanged the user token, paginated <code>/me/accounts</code> with
+            <code>appsecret_proof</code> past another publishable Page to find the selected
+            <code>FACEBOOK_PAGE_ID</code>, verified that Page's token with
+            <code>debug_token</code>, and sent a signed
             <code>POST /v27.0/{page-id}/feed</code> call that printed
             <code>facebook published</code>.
           </p>
