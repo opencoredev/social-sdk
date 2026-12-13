@@ -2,19 +2,19 @@
 title: Quickstart
 description: Build and verify your first Social SDK flow without credentials, platform calls, or billable provider requests.
 seo:
-  title: Test social posting without API keys
-  description: Test social media posting code without API keys or network calls. Social SDK's mock backend returns scripted published, processing and failed outcomes.
+  title: Test social posting without API keys (Node/TS)
+  description: Test social media posting in Node.js or Bun without API keys or network calls. Social SDK's mock backend ships 18 deterministic scenarios and a fake clock.
 ---
 
 To test social posting code without real API keys, give `createSocial` the `mockBackend` from `@opencoredev/social-sdk/testing` instead of a platform adapter. Your code makes the same `social.posts.publish` call it makes in production, with no credentials and no network request, and the scenario you pick decides the result: an immediate `published` outcome, media that reports `processing` until your test calls `mock.testing.advanceProcessing()`, a rate-limited `failed` outcome, or a mixed batch where every second target fails.
 
-The deterministic testing backend is the safe first integration target. It ships with built-in accounts and webhook fixtures and takes a scenario and a fake clock, so the same input produces the same observable result in local development and CI.
+The deterministic testing backend is the safe first integration target for OpenCore's server-only `@opencoredev/social-sdk`. It ships with built-in accounts, webhook fixtures, 18 typed scenarios, and a fake clock, so the same input produces the same observable result in local development and CI.
 
 ```package-install
 @opencoredev/social-sdk
 ```
 
-Social SDK runs on Node.js 22.12 or later and on Bun. The package is ESM-only and these examples use top-level `await`, so on Node.js set `"type": "module"` in `package.json` (`npm pkg set type=module`) before you run it with `tsx`, or, in an existing CommonJS project, give the file a `.mts` extension. Without either, `tsx` fails with "Top-level await is currently not supported with the "cjs" output format". Bun runs either way. The [installation guide](/getting-started/installation) covers the runtime requirements and the `social-sdk doctor` setup check.
+Social SDK runs on Node.js 22.12 or later and on Bun. The package is ESM-only and these examples use top-level `await`, so on Node.js set `"type": "module"` in `package.json` (`npm pkg set type=module`) before you run it with `tsx`, or, in an existing CommonJS project, give the file a `.mts` extension. Without either, `tsx` fails with "Top-level await is currently not supported with the "cjs" output format". Bun runs either way. The [installation guide](/getting-started/installation) covers runtime requirements and the `social-sdk doctor` check; when you move past mocks, [choose an integration path](/getting-started/choose-an-integration) between [direct social adapters](/platforms) and [hosted provider backends](/backends).
 
 Save this as `quickstart.ts`, or `quickstart.mts` in an existing CommonJS project:
 
@@ -115,11 +115,29 @@ console.log(
 
 Keep the successful delivery and display the failed target's `code`, `message`, and `retryDisposition`. Calling `publish` again with the same key returns these saved outcomes without dispatching. A retry of only the failed target needs a new key; see [idempotency](/concepts/idempotency) for when that is safe.
 
+## Deterministic scenarios and helpers
+
+`mockBackend()` accepts `{ scenario, backendInstance, clock }` (the default clock returns `2026-01-01T00:00:00.000Z`). Published npm `0.6.0` ships 18 typed `MockScenario` values; these are the common ones for publish, reconciliation, and error-path tests:
+
+| Scenario                        | What `social.posts.publish` returns or throws                                                                                            |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `immediate-text-success`        | `complete` with `published` (or `scheduled` when `schedule` is passed). Default scenario.                                                |
+| `media-processing-then-success` | `pending` with `processing` (`PROCESSING_MEDIA`) until `mock.testing.advanceProcessing()`, then `getDelivery` returns `published`.       |
+| `mixed-success-failure`         | `partial`: even targets return `published`; odd targets return `failed` (`mock.rejected`, retry `never`).                                |
+| `rate-limited`                  | `partial` with `failed` (`rate_limited`, retry `after-delay` of `1_000` ms).                                                             |
+| `expired-permission`            | `partial` with `failed` (`missing_permission`, retry `after-reconnect`).                                                                 |
+| `reconnect-required`            | `partial` with `failed` (`reconnect_required`, retry `after-reconnect`); `accounts.list` marks `mock-account-2` as `reconnect-required`. |
+| `accepted-response-lost`        | `partial` with `unknown` (`reason: "ambiguous-submission"`), so your app can test reconcile-before-retry handling.                       |
+| `provider-state-unknown`        | `partial` with `unknown` (`reason: "unmapped-state"`, `backendState: "FUTURE_STATE"`).                                                   |
+| `unsupported-feature`           | Throws `SocialError` (`invalid_input`) during preparation with issue `mock.unsupported` and dispatches no targets.                       |
+
+The `mock.testing` controller also exposes `history()` to inspect recorded calls, `setScenario(next)` to switch scenarios mid-test, and `webhookFixtures` (`valid`, `duplicate`, `out-of-order`, `invalid`) for webhook verification tests. Use `mockSharedAccountAuthorization({ memberships })` from `@opencoredev/social-sdk/testing` to test tenant account authorization offline.
+
 ## Next: a real route
 
 Once the flow works against the mock, switch the backend to a real one. Each guide has a complete publish example:
 
-- Direct platforms: [X](/platforms/x), [Bluesky](/platforms/bluesky), [YouTube](/platforms/youtube), and the rest of the [platform guides](/platforms).
+- Direct platforms: [X](/platforms/x), [Bluesky](/platforms/bluesky), [YouTube](/platforms/youtube), and the remaining direct adapters.
 - Managed backends: [Zernio](/backends/zernio), [Post for Me](/backends/post-for-me), [PostFast](/backends/postfast), [Postiz](/backends/postiz), and [Buffer](/backends/buffer).
 
 The [agent integration checklist](/agents/integration-checklist) turns this mock flow into a repeatable implementation and verification sequence.
@@ -127,3 +145,21 @@ The [agent integration checklist](/agents/integration-checklist) turns this mock
 ## Cleanup
 
 Mock state is process-local. `mock.testing.reset()` clears the mock's call history and processing flag but keeps the scenario and any delivery records it created, and `MemoryIdempotencyStore.reset()` clears its claims. For full isolation, create a fresh `mockBackend` and store per test, and reset the fake clock, so outcomes do not depend on test order.
+
+## FAQ
+
+### How do I test social media posting in CI without API keys?
+
+Pass `mockBackend()` and `new MemoryIdempotencyStore()` from `@opencoredev/social-sdk/testing` into `createSocial`. Your code executes the same `social.posts.publish`, `posts.getDelivery`, `accounts`, `comments`, and `webhooks` calls with zero credentials, zero HTTP requests, and a deterministic clock.
+
+### How do I test async media processing, rate limits, and webhooks offline?
+
+Pick a matching `MockScenario` such as `media-processing-then-success` (paired with `mock.testing.advanceProcessing()`), `rate-limited`, `reconnect-required`, or `accepted-response-lost`. For webhook ingestion, pass `mock.testing.webhookFixtures` (`valid`, `duplicate`, `out-of-order`, `invalid`) through your verification and dedupe handler and assert against `mock.testing.history()`.
+
+### Can I test cross-posting to multiple networks on Bun or Node.js before connecting real accounts?
+
+Yes. `social.posts.publish` accepts any non-empty `accountId` and `platform` on the configured mock backend, and works on both Bun and Node.js 22.12+. When you are ready for real credentials, swap in direct adapters from npm `0.6.0` (X, Bluesky, Threads, Instagram, Facebook Pages, LinkedIn, TikTok, and YouTube), pick one of the five hosted provider backends, or join the <a href="/cloud">hosted Social SDK Cloud waitlist</a> for upcoming managed OAuth.
+
+### How do I keep parallel tests isolated when using mockBackend?
+
+Create a fresh `mockBackend()` and `MemoryIdempotencyStore` inside each test case instead of sharing one instance across files. `mock.testing.reset()` clears call history and the processing flag, while preserving the current scenario and saved delivery records.

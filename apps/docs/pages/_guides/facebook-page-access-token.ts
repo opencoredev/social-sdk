@@ -1,12 +1,14 @@
 // The Facebook Page access token guide. Facts about Meta's tokens, permissions
-// and errors cite Meta's own pages with the date each was read. The TypeScript
-// example type-checks under strict settings and was run against a stubbed fetch.
-// Social SDK's Facebook adapter ships in npm 0.6.0 (./facebook); the guide links
-// its platform page and shows no SDK sample for it.
+// and errors cite Meta's own pages with the date each was read (3 November 2026).
+// Both TypeScript examples (raw Graph API and @opencoredev/social-sdk/facebook
+// from npm 0.6.0) were type-checked under strict settings and run with a stubbed
+// fetch on Node.js 24 and Bun on 13 December 2026.
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
 const fetched = "3 November 2026";
+
+const sampleChecked = "13 December 2026";
 
 const docs = "https://developers.facebook.com/docs";
 
@@ -30,26 +32,26 @@ const errors = `${docs}/graph-api/guides/error-handling`;
 
 const secureRequests = `${docs}/graph-api/guides/secure-requests`;
 
-const exchangeUserToken = `curl -G "https://graph.facebook.com/v27.0/oauth/access_token" \
-  -d "grant_type=fb_exchange_token" \
-  -d "client_id=<APP_ID>" \
-  -d "client_secret=<APP_SECRET>" \
+const exchangeUserToken = `curl -G "https://graph.facebook.com/v27.0/oauth/access_token" \\
+  -d "grant_type=fb_exchange_token" \\
+  -d "client_id=<APP_ID>" \\
+  -d "client_secret=<APP_SECRET>" \\
   -d "fb_exchange_token=<SHORT_LIVED_USER_TOKEN>"
 # {"access_token": "<LONG_LIVED_USER_TOKEN>", "token_type": "bearer", "expires_in": 5183944}`;
 
-const listPages = `curl -G "https://graph.facebook.com/v27.0/me/accounts" \
-  -d "fields=id,name,tasks,access_token" \
+const listPages = `curl -G "https://graph.facebook.com/v27.0/me/accounts" \\
+  -d "fields=id,name,tasks,access_token" \\
   -d "access_token=<LONG_LIVED_USER_TOKEN>"
 # {"data": [{"id": "<PAGE_ID>", "name": "...", "tasks": ["CREATE_CONTENT", ...],
 #            "access_token": "<PAGE_ACCESS_TOKEN>"}], "paging": {...}}`;
 
-const inspectToken = `curl -G "https://graph.facebook.com/v27.0/debug_token" \
-  -d "input_token=<PAGE_ACCESS_TOKEN>" \
+const inspectToken = `curl -G "https://graph.facebook.com/v27.0/debug_token" \\
+  -d "input_token=<PAGE_ACCESS_TOKEN>" \\
   -d "access_token=<APP_ID>|<APP_SECRET>"
 # {"data": {"type": "PAGE", "is_valid": true, "expires_at": ..., "scopes": [...]}}`;
 
-const postToPage = `curl -X POST "https://graph.facebook.com/v27.0/<PAGE_ID>/feed" \
-  -H "Content-Type: application/json" \
+const postToPage = `curl -X POST "https://graph.facebook.com/v27.0/<PAGE_ID>/feed" \\
+  -H "Content-Type: application/json" \\
   -d '{"message": "Hello from the Pages API", "access_token": "<PAGE_ACCESS_TOKEN>"}'
 # {"id": "<PAGE_ID>_<POST_ID>"}`;
 
@@ -154,7 +156,131 @@ console.log(page.name, page.id, {
 });
 // Save page.id and page.accessToken in your secret store. Don't log the token.`;
 
+const sdkExample = `import { createSocial, connectedAccountRef } from "@opencoredev/social-sdk";
+import {
+  discoverFacebookPages,
+  exchangeFacebookToken,
+  facebook,
+  inspectFacebookToken,
+} from "@opencoredev/social-sdk/facebook";
+
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(\`Set \${name}\`);
+  return value;
+}
+
+const appId = requireEnv("META_APP_ID");
+const appSecret = requireEnv("META_APP_SECRET");
+const userToken = requireEnv("FACEBOOK_USER_TOKEN");
+
+const longLived = await exchangeFacebookToken({
+  appId,
+  appSecret,
+  accessToken: userToken,
+});
+const pages = await discoverFacebookPages({
+  userAccessToken: longLived.accessToken,
+  appSecret,
+});
+const page = pages.items.find((item) => item.canPublish);
+if (!page) throw new Error("No publishable Facebook Page found.");
+
+const info = await inspectFacebookToken({
+  appId,
+  appSecret,
+  inputToken: page.accessToken,
+});
+if (!info.isValid || !info.issuedToThisApp) {
+  throw new Error("Page access token is not valid for this app.");
+}
+
+const social = createSocial({
+  backend: facebook({
+    auth: { pageId: page.pageId, accessToken: page.accessToken },
+    appSecret,
+  }),
+});
+
+const result = await social.posts.publish({
+  targets: [
+    {
+      account: connectedAccountRef({
+        backend: "default",
+        platform: "facebook",
+        accountId: page.pageId,
+      }),
+    },
+  ],
+  content: { text: "Hello from Social SDK on Facebook Pages." },
+});
+
+for (const outcome of result.outcomes) {
+  console.log(outcome.account.platform, outcome.state);
+}`;
+
 const code = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
+
+type FaqItem = { readonly question: string; readonly answerHtml: string };
+
+const faqItems: readonly FaqItem[] = [
+  {
+    question: "Does a Facebook Page access token expire?",
+    answerHtml:
+      "One made from a short-lived user token expires within hours. One made from a long-lived user token has no expiration date, but it stops working if the person changes their password, loses their role on the Page, or removes your app.",
+  },
+  {
+    question: "How do I get a permanent Facebook Page access token?",
+    answerHtml:
+      "Exchange the user token for a long-lived one with <code>fb_exchange_token</code>, then call <code>/me/accounts</code> with it. For Pages your own business owns, a system user token is the other option. Neither is guaranteed forever, so handle error 190.",
+  },
+  {
+    question: "Why does /me/accounts return an empty list?",
+    answerHtml:
+      "The token lacks <code>pages_show_list</code>, the person didn't give your app access to any Page when they logged in, or they have no task on the Page. Check <code>scopes</code> and <code>granular_scopes</code> with <code>debug_token</code>.",
+  },
+  {
+    question: "Can I post as a Page with a user access token?",
+    answerHtml:
+      "No. Get the Page access token from <code>/me/accounts</code> and use that for <code>/{page-id}/feed</code>.",
+  },
+  {
+    question: "Is the Facebook access token the same as the app secret?",
+    answerHtml:
+      "No. The app secret identifies your app and must stay on your server. An app access token can be the app ID and secret joined by <code>|</code>, which is why it is server-only too.",
+  },
+];
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const faqHtml = faqItems
+  .map(
+    (item) => `            <dt>${escapeHtml(item.question)}</dt>
+            <dd>
+              ${item.answerHtml}
+            </dd>`,
+  )
+  .join("\n");
+
+export const facebookPageAccessTokenFaqJsonLd = `<script type="application/ld+json">${JSON.stringify(
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faqItems.map((item) => ({
+      "@type": "Question",
+      name: item.question,
+      acceptedAnswer: {
+        "@type": "Answer",
+        text: stripTags(item.answerHtml),
+      },
+    })),
+  },
+).replaceAll("<", "\\u003c")}</script>`;
 
 export const facebookPageAccessToken: Guide = {
   slug: "facebook-page-access-token",
@@ -166,8 +292,14 @@ export const facebookPageAccessToken: Guide = {
   heading: "Facebook Page access tokens, explained",
   lede: "A Facebook Page access token lets your server publish and read as a Page through the Graph API. You can't create one directly: a person with a task on the Page logs in to your app, you exchange their user token for a long-lived one, then call <code>/me/accounts</code>. Page tokens made from a long-lived user token have no expiration date, though Meta can still invalidate them.",
   published: "2026-11-03",
-  updated: "2026-11-26",
+  updated: "2026-12-13",
   content: `
+          <ul>
+            <li><strong>Two-step token flow:</strong> Exchange the short-lived user token with <code>fb_exchange_token</code> on your server first, then call <code>/me/accounts</code> with the 60-day user token to get a non-expiring Page access token.</li>
+            <li><strong>Required permissions and task:</strong> Request <code>pages_show_list</code>, <code>pages_manage_posts</code>, and <code>pages_read_engagement</code>, and verify the user has <code>CREATE_CONTENT</code> on the target Page.</li>
+            <li><strong>TypeScript SDK helpers:</strong> <a href="/docs/getting-started/installation">Install Social SDK</a> (<code>@opencoredev/social-sdk/facebook</code> in npm 0.6.0) for typed token exchange, Page discovery, and <code>appsecret_proof</code> signing (<a href="/docs/platforms/facebook">Facebook Page adapter docs</a>), test locally with the <a href="/docs/getting-started/mock-quickstart">offline mock quickstart</a>, route through <a href="/docs/backends">optional managed backends</a>, or join the <a href="/cloud">hosted Social SDK Cloud waitlist</a>.</li>
+          </ul>
+
           <h2 id="token-types">Which Facebook access token you need</h2>
           <p>
             Meta issues several kinds of access token, and Graph API calls fail in confusing ways
@@ -252,7 +384,12 @@ export const facebookPageAccessToken: Guide = {
             grant it (<a href="${pagesOverview}">Pages API overview</a>).
           </p>
 
-          <h2 id="get-a-token">Get a long-lived Page access token, step by step</h2>
+          <h2 id="get-a-token">How do I get a long-lived Facebook Page access token?</h2>
+          <p>
+            Exchange the user's short-lived Facebook Login token for a 60-day user token with
+            <code>fb_exchange_token</code> on your server, then call <code>/me/accounts</code> with
+            that long-lived user token to fetch a non-expiring Page access token.
+          </p>
           <ol>
             <li>
               Create a Meta app, add Facebook Login (or Facebook Login for Business, which Meta
@@ -299,12 +436,12 @@ export const facebookPageAccessToken: Guide = {
           </p>
           ${code(tokenExample)}
           <p>
-            We type-checked it with <code>strict</code> TypeScript and ran it on ${fetched} on
-            Node.js 24 and Bun, with a stub <code>fetch</code> standing in for Meta. It skipped an
-            analyze-only Page on the first page of results, followed the cursor to the second,
-            printed that Page's token type and scopes, and logged no token. A stubbed 502 with a
-            token in its body produced an error that contained no token. Bun and Node.js 24 run the
-            file as it is; on Node.js 22, use a TypeScript runner such as tsx.
+            We type-checked this script with <code>strict</code> TypeScript and ran it on
+            ${sampleChecked} on Node.js 24 and Bun, with a stub <code>fetch</code> standing in for
+            Meta. It skipped an analyze-only Page on the first page of results, followed the cursor
+            to the second, printed that Page's token type and scopes, and logged no token. A
+            stubbed 502 with a token in its body produced an error that contained no token. Bun and
+            Node.js 24 run the file as it is; on Node.js 22, use a TypeScript runner such as tsx.
           </p>
 
           <h2 id="debug">Check a token with debug_token</h2>
@@ -399,57 +536,44 @@ export const facebookPageAccessToken: Guide = {
 
           <h2 id="social-sdk">Facebook Pages in Social SDK</h2>
           <p>
-            <a href="/">Social SDK</a> is an open-source TypeScript library for posting to social
-            platforms from your own backend. Its Facebook adapter ships in the 0.6.0 npm release as
-            <code>@opencoredev/social-sdk/facebook</code>; the
-            <a href="/docs/platforms/facebook">Facebook platform page</a> documents it.
+            <a href="/">Social SDK</a> (OpenCore's server-only <code>@opencoredev/social-sdk</code>)
+            is an open-source TypeScript library for posting to social platforms from your own
+            backend. Its Facebook adapter ships in the 0.6.0 npm release as
+            <code>@opencoredev/social-sdk/facebook</code>; the Facebook platform page documents it.
             <code>discoverFacebookPages</code> lists the Pages a user token can manage, with each
             Page token and a <code>canPublish</code> flag set when the person has
             <code>CREATE_CONTENT</code>. The adapter takes one Page ID and token, rejects any other
             Page, and turns error <code>190</code> into a failed outcome with the code
-            <code>reconnect_required</code>.
-            Pass your app secret as <code>appSecret</code> and every Graph call from the adapter
-            carries <code>appsecret_proof</code>, so you can keep Require App Secret turned on;
-            <code>discoverFacebookPages</code> takes the same option. Server helpers
-            (<code>exchangeFacebookCode</code>, <code>exchangeFacebookToken</code>, and
-            <code>inspectFacebookToken</code>) cover the login, exchange, and
+            <code>reconnect_required</code>. Pass your app secret as <code>appSecret</code> and
+            every Graph call from the adapter carries <code>appsecret_proof</code>, so you can keep
+            Require App Secret turned on; <code>discoverFacebookPages</code> takes the same option.
+            Server helpers (<code>exchangeFacebookCode</code>, <code>exchangeFacebookToken</code>,
+            and <code>inspectFacebookToken</code>) cover the login, exchange, and
             <code>debug_token</code> steps above.
           </p>
+          <pre><code>npm install @opencoredev/social-sdk</code></pre>
+          ${code(sdkExample)}
           <p>
-            The same release also posts to Instagram, X, LinkedIn, Bluesky, Threads, TikTok, and
-            YouTube (see the <a href="/docs/platforms">supported platforms</a>), or build without
-            any credentials using the <a href="/docs/getting-started/mock-quickstart">mock quickstart</a>.
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
+            npm and ran it on ${sampleChecked} on Node.js 24 and Bun with a stub <code>fetch</code>.
+            It exchanged the user token, discovered pages with <code>appsecret_proof</code>,
+            verified the token with <code>debug_token</code>, and sent a signed
+            <code>POST /v27.0/{page-id}/feed</code> call that printed
+            <code>facebook published</code>.
+          </p>
+          <p>
+            The same 0.6.0 release posts directly to Instagram, X, LinkedIn, Bluesky, Threads,
+            TikTok, and YouTube (see the <a href="/docs/platforms">supported social platforms</a>),
+            checks post limits with the <a href="/tools/platform-limits">post limits checker</a>,
+            and runs offline through the mock quickstart above. Related
+            guides: <a href="/guides/social-media-apis">social media APIs overview</a>,
+            <a href="/guides/threads-api">Threads API guide</a>, and our
+            <a href="/guides/ayrshare-alternatives">Ayrshare alternatives comparison</a>.
           </p>
 
           <h2 id="faq">Common questions</h2>
           <dl class="faq">
-            <dt>Does a Facebook Page access token expire?</dt>
-            <dd>
-              One made from a short-lived user token expires within hours. One made from a
-              long-lived user token has no expiration date, but it stops working if the person
-              changes their password, loses their role on the Page, or removes your app.
-            </dd>
-            <dt>How do I get a permanent Facebook Page access token?</dt>
-            <dd>
-              Exchange the user token for a long-lived one with <code>fb_exchange_token</code>,
-              then call <code>/me/accounts</code> with it. For Pages your own business owns, a
-              system user token is the other option. Neither is guaranteed forever, so handle
-              error 190.
-            </dd>
-            <dt>Why does /me/accounts return an empty list?</dt>
-            <dd>
-              The token lacks <code>pages_show_list</code>, the person didn't give your app access
-              to any Page when they logged in, or they have no task on the Page. Check
-              <code>scopes</code> and <code>granular_scopes</code> with <code>debug_token</code>.
-            </dd>
-            <dt>Can I post as a Page with a user access token?</dt>
-            <dd>No. Get the Page access token from <code>/me/accounts</code> and use that for <code>/{page-id}/feed</code>.</dd>
-            <dt>Is the Facebook access token the same as the app secret?</dt>
-            <dd>
-              No. The app secret identifies your app and must stay on your server. An app access
-              token can be the app ID and secret joined by <code>|</code>, which is why it is
-              server-only too.
-            </dd>
+${faqHtml}
           </dl>
 
           <h2 id="sources">Sources</h2>
