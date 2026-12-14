@@ -6,47 +6,55 @@ seo:
   description: Test social media posting in Node.js or Bun without API keys or network calls. Social SDK's mock backend ships 18 deterministic scenarios and a fake clock.
 ---
 
-To test social posting code without real API keys, give `createSocial` the `mockBackend` from `@opencoredev/social-sdk/testing` instead of a platform adapter. Your code makes the same `social.posts.publish` call it makes in production, with no credentials and no network request, and the scenario you pick decides the result: an immediate `published` outcome, media that reports `processing` until your test calls `mock.testing.advanceProcessing()`, a rate-limited `failed` outcome, or a mixed batch where every second target fails.
+Run `social.posts.publish` against a local mock. You don't need API keys, and nothing goes to a social network.
 
-The deterministic testing backend is the safe first integration target for OpenCore's server-only `@opencoredev/social-sdk`. It ships with built-in accounts, webhook fixtures, 18 typed scenarios, and a fake clock, so the same input produces the same observable result in local development and CI.
+Use Node.js 22.12 or later and Bash or Zsh. In an empty directory, install the SDK:
 
 ```package-install
 @opencoredev/social-sdk
 ```
 
-Social SDK runs on Node.js 22.12 or later and on Bun. The package is ESM-only and these examples use top-level `await`, so on Node.js set `"type": "module"` in `package.json` (`npm pkg set type=module`) before you run it with `tsx`, or, in an existing CommonJS project, give the file a `.mts` extension. Without either, `tsx` fails with "Top-level await is currently not supported with the "cjs" output format". Bun runs either way. The [installation guide](/getting-started/installation) covers runtime requirements and the `social-sdk doctor` check; when you move past mocks, [choose an integration path](/getting-started/choose-an-integration) between [direct social adapters](/platforms) and [hosted provider backends](/backends).
+## Run the mock
 
-Save this as `quickstart.ts`, or `quickstart.mts` in an existing CommonJS project:
+In the same directory, paste the whole command, including the final `JS` line. It runs offline.
 
-```ts
+```bash
+node --input-type=module <<'JS'
 import { createSocial, connectedAccountRef } from "@opencoredev/social-sdk";
 import { MemoryIdempotencyStore, mockBackend } from "@opencoredev/social-sdk/testing";
 
-const mock = mockBackend({ scenario: "immediate-text-success" });
+const mock = mockBackend();
 const social = createSocial({
   backend: mock,
   idempotencyStore: new MemoryIdempotencyStore(),
 });
-
+const account = connectedAccountRef({
+  backend: "default",
+  platform: "x",
+  accountId: "mock-account-1",
+});
 const result = await social.posts.publish({
-  targets: [
-    {
-      account: connectedAccountRef({
-        backend: "default",
-        platform: "x",
-        accountId: "mock-account-1",
-      }),
-    },
-  ],
+  targets: [{ account }],
   content: { text: "Hello from the deterministic mock." },
   idempotencyKey: "docs-quickstart-1",
 });
-
 console.log(result.status, result.outcomes[0]?.state);
-// complete published
+JS
 ```
 
-Run it with `bun quickstart.ts`, or on Node.js with `npx tsx quickstart.ts` (`npx tsx quickstart.mts` for the `.mts` file). It runs without credentials and makes no network request. The repository keeps a tested copy in [`examples/snippets/mock-quickstart.ts`](https://github.com/opencoredev/social-sdk/blob/main/examples/snippets/mock-quickstart.ts).
+Expected output:
+
+```text
+complete published
+```
+
+`complete` is the status of the whole request. `published` is the mock's result for the X account. No real post was published.
+
+## Run the example from a file
+
+For the exercises below, save just the JavaScript between the `node` command and the final `JS` as `quickstart.mts`. Run it with `npx tsx quickstart.mts` or `bun quickstart.mts`. The first `npx` run may download `tsx`.
+
+The SDK is ESM-only. The `.mts` extension lets `tsx` use top-level `await` even in a CommonJS project. If your `package.json` already sets `"type": "module"`, you can use `quickstart.ts` instead. See the [installation guide](/getting-started/installation) for runtime requirements or the [TypeScript example](https://github.com/opencoredev/social-sdk/blob/main/examples/snippets/mock-quickstart.ts) in the repository.
 
 ## What the example proves
 
@@ -77,7 +85,7 @@ Publishing does not check this list. `social.posts.publish` accepts any non-empt
 
 ## Failure exercise
 
-The `mixed-success-failure` scenario fails every second target. Publish to both mock accounts:
+The `mixed-success-failure` scenario fails every second target. Append this to your file and run it again to try both mock accounts:
 
 ```ts
 const mixed = createSocial({
@@ -85,7 +93,7 @@ const mixed = createSocial({
   idempotencyStore: new MemoryIdempotencyStore(),
 });
 
-const result = await mixed.posts.publish({
+const mixedResult = await mixed.posts.publish({
   targets: [
     {
       account: connectedAccountRef({
@@ -107,8 +115,8 @@ const result = await mixed.posts.publish({
 });
 
 console.log(
-  result.status,
-  result.outcomes.map((outcome) => outcome.state),
+  mixedResult.status,
+  mixedResult.outcomes.map((outcome) => outcome.state),
 );
 // partial [ "published", "failed" ]
 ```
