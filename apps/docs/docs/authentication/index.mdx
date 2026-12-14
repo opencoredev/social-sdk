@@ -5,6 +5,8 @@ description: Separate application credentials, user grants, callbacks, token sto
 
 Authentication has two layers. The platform or managed provider authenticates the connection. Your application authenticates the user and decides which tenant may use that connection.
 
+Adding social account connections to a multi-tenant SaaS product? Read the <a href="/guides/social-media-api-for-saas">multi-tenant SaaS social media API guide</a> for direct OAuth versus managed-backend tradeoffs.
+
 ## Keep credentials server-side
 
 Platform app secrets, OAuth client secrets, access and refresh tokens, provider API keys, and webhook secrets belong in a server-side secret store. A browser can request a connection or operation through your application, but it must not receive unrestricted credentials or native clients.
