@@ -229,7 +229,7 @@ export const socialMediaApis: Guide = {
             describe themselves on their own sites (read ${fetched}):
           </p>
           <table>
-            <caption>Overview by fit: Ayrshare for broad 14-network SaaS profiles, Zernio for agent marketing infrastructure, Post for Me for unified developer posting, Outstand for agent schedulers, Upload-Post for video-heavy multi-network posting, bundle.social for publishing plus DMs, Blotato for MCP agent workflows, and Postiz or Mixpost for self-hosted schedulers.</caption>
+            <caption>Overview by fit: Ayrshare for broad 14-network SaaS profiles, Zernio for agent marketing infrastructure, Post for Me for unified developer posting, Outstand for agent schedulers, Upload-Post for video-heavy multi-network posting, bundle.social for publishing plus DMs, Blotato for MCP agent workflows, Rizamo for agents that also answer comments and messages, and Postiz or Mixpost for self-hosted schedulers.</caption>
             <thead><tr><th>Best for</th><th>Provider</th><th>Model and focus</th></tr></thead>
             <tbody>
               <tr><td>Ayrshare for 14-network SaaS profiles and linking URLs</td><td><a href="https://www.ayrshare.com">Ayrshare</a></td><td>Hosted unified API for publishing, scheduling, analytics, and MCP; bills per active social profile; requires your own X app (<a href="/guides/ayrshare-alternatives">Ayrshare alternatives</a>).</td></tr>
@@ -239,6 +239,7 @@ export const socialMediaApis: Guide = {
               <tr><td>Upload-Post for one-call posting across TikTok, Instagram, YouTube, and more</td><td><a href="https://www.upload-post.com">Upload-Post</a></td><td>Hosted posting API with Python and JavaScript SDKs covering TikTok, Instagram, YouTube, and 19 more platforms.</td></tr>
               <tr><td>bundle.social for unified publishing plus Meta DMs and TikTok comments</td><td><a href="https://bundle.social">bundle.social</a></td><td>Hosted unified API for publishing, analytics, comments, Instagram and Facebook DMs, and TikTok comments.</td></tr>
               <tr><td>Blotato for AI agent publishing across 11 platforms with MCP</td><td><a href="https://www.blotato.com">Blotato</a></td><td>Hosted social media API and MCP server aimed at AI agents, ChatGPT, and Claude.</td></tr>
+              <tr><td>Rizamo for AI agents that publish, measure, and answer comments and messages</td><td><a href="https://rizamo.com">Rizamo</a></td><td>Hosted social media API and MCP server for AI agents, with a webhook when anything changes.</td></tr>
               <tr><td>Postiz for a self-hosted or cloud open-source scheduler with API</td><td><a href="https://postiz.com">Postiz</a></td><td>Open-source (AGPL-3.0) scheduling platform you can self-host or use on Postiz Cloud. Supported Social SDK backend.</td></tr>
               <tr><td>PostFast for scheduled multi-platform posting with an API</td><td><a href="https://postfa.st">PostFast</a></td><td>Hosted scheduling platform with a developer API across major networks. Supported Social SDK backend.</td></tr>
               <tr><td>Buffer for teams already scheduling in Buffer with GraphQL access</td><td><a href="/guides/buffer-api">Buffer</a></td><td>Hosted scheduler with a GraphQL API. Supported Social SDK backend.</td></tr>
