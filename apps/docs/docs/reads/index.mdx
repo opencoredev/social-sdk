@@ -12,8 +12,8 @@ register each platform's adapter in one Social SDK client and call
 that platform's own API and returns a list of metrics with a `name`, a numeric
 `value`, a `unit`, a `period`, and a `source`. X returns likes, reposts,
 replies, quotes, impressions, and bookmarks; Instagram returns likes, comments,
-saved, shares, and reach from media insights; LinkedIn returns likes and
-comments. A metric the platform doesn't return is left out, not set to zero.
+saved, shares, and reach from media insights; the [LinkedIn direct adapter](/platforms/linkedin)
+returns likes and comments. A metric the platform doesn't return is left out, not set to zero.
 
 ```package-install
 @opencoredev/social-sdk

@@ -1,9 +1,18 @@
 ---
 title: Post for Me
 description: Configure Post for Me with server credentials, account-scoped publishing, feed analytics, and shared-secret webhooks.
+seo:
+  title: Post for Me API Backend for TypeScript
+  description: "Use the Post for Me API from Node.js, TypeScript, or Bun with Social SDK: scheduled posts, media uploads, feed analytics, and shared-secret webhooks."
 ---
 
-Post for Me is an optional managed backend with its own connected-account records and lifecycle semantics.
+[Post for Me](https://postforme.dev) is an optional [managed backend](/backends) with its own connected-account records and lifecycle semantics. Import `postForMe` from `@opencoredev/social-sdk/cloud/post-for-me` with a server-side Post for Me API key to publish and schedule posts, upload media, read feed analytics, and start hosted account connections across X, Bluesky, Threads, LinkedIn, Instagram, TikTok, YouTube, Facebook, and Pinterest. Inbound webhook verification uses a separate `webhookSecret` returned when you create a webhook subscription and checks the shared-secret header.
+
+```package-install
+@opencoredev/social-sdk
+```
+
+To compare Post for Me against direct platform APIs and other hosted options, read the <a href="/guides/social-media-apis">unified social media APIs guide</a>.
 
 ```ts
 import { readFile } from "node:fs/promises";

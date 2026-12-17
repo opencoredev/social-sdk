@@ -36,8 +36,8 @@ Pagination is route-specific:
 - X, Instagram, YouTube, and LinkedIn accept `limit` and return a cursor when
   more pages exist. X takes 10 through 100, Instagram 1 through 50, and YouTube
   and LinkedIn 1 through 100. Instagram, YouTube, and LinkedIn default to 25.
-- Threads ignores `limit` and returns Meta's default page size with an `after`
-  cursor.
+- The [Threads adapter replies](/platforms/threads) route ignores `limit` and
+  returns Meta's default page size with an `after` cursor.
 - Bluesky returns only the direct replies in the post's thread view, never
   returns a cursor, and rejects a `cursor` with `unsupported_capability`.
 

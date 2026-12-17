@@ -5,7 +5,7 @@
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
-const fetched = "28 October 2026";
+const fetched = "12 December 2026";
 
 const docs = "https://bsky.network/docs";
 
@@ -82,18 +82,96 @@ for (const outcome of result.outcomes) {
 
 const code = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
 
+type FaqItem = { readonly question: string; readonly answerHtml: string };
+
+const faqItems: readonly FaqItem[] = [
+  {
+    question: "Do I need an API key or developer account for Bluesky?",
+    answerHtml:
+      "No. You authenticate as a Bluesky account, and the rate limits above apply. Bots and scripts log in with the account's handle and an app password. Apps where other people sign in use AT Protocol OAuth, where your client ID is the URL of your client metadata document.",
+  },
+  {
+    question: "Why isn't my link clickable?",
+    answerHtml:
+      "Bluesky only links text that has a link facet. Add a facet with the URL's UTF-8 byte range, or use a library that adds it for you.",
+  },
+  {
+    question: 'What does "Token has expired" mean?',
+    answerHtml:
+      "The <code>accessJwt</code> is short-lived. Call <code>com.atproto.server.refreshSession</code> with the <code>refreshJwt</code> to get a new one, and only log in again if the refresh token has expired too.",
+  },
+  {
+    question: "What is public.api.bsky.app used for?",
+    answerHtml:
+      "<code>public.api.bsky.app</code> is Bluesky's unauthenticated, cached App View endpoint for reading public profiles, posts, and feeds. Authenticated calls such as posting go to <code>bsky.social</code> (the Entryway) or directly to the account's PDS.",
+  },
+  {
+    question: "Can I schedule Bluesky posts through the API?",
+    answerHtml:
+      "Not natively. The record's <code>createdAt</code> is a timestamp, not a schedule, and the post appears when you create it. Run your own job at the chosen time.",
+  },
+];
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const faqHtml = faqItems
+  .map(
+    (item) => `            <dt>${escapeHtml(item.question)}</dt>
+            <dd>
+              ${item.answerHtml}
+            </dd>`,
+  )
+  .join("\n");
+
+export const blueskyApiFaqJsonLd = `<script type="application/ld+json">${JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  mainEntity: faqItems.map((item) => ({
+    "@type": "Question",
+    name: item.question,
+    acceptedAnswer: {
+      "@type": "Answer",
+      text: stripTags(item.answerHtml),
+    },
+  })),
+}).replaceAll("<", "\\u003c")}</script>`;
+
 export const blueskyApi: Guide = {
   slug: "bluesky-api",
-  title: "Bluesky API: no API key needed, posting and limits",
+  title: "Bluesky API: no API key, posting, facets, and limits",
   description:
-    "The Bluesky API needs no developer account or API key: sign in with an app password or OAuth, post with createRecord, add links and images, mind rate limits.",
+    "Use the Bluesky (bsky) API with no API key: app passwords or OAuth, createRecord posting, UTF-8 facets, rate limits, and a tested TypeScript SDK.",
   summary:
-    "The Bluesky API end to end: hosts, app passwords and OAuth, posting with createRecord, links and mentions as facets, images and video, rate limits, and a TypeScript example.",
+    "The Bluesky API end to end: hosts, app passwords and OAuth, posting with createRecord, links and mentions as UTF-8 facets, images and video, rate limits, and a TypeScript example.",
   heading: "The Bluesky API, explained",
-  lede: "The Bluesky API is the set of AT Protocol endpoints that Bluesky's servers expose. It needs no developer account or API key: to post, you log in as the account and create an app.bsky.feed.post record in its repository. A post holds up to 300 characters and four images, and an account can create about 1,666 records an hour.",
+  lede: "The Bluesky API is the set of AT Protocol endpoints that Bluesky's servers expose. It needs no developer account or API key: to post, you log in as the account and create an app.bsky.feed.post record in its repository.",
   published: "2026-10-28",
-  updated: "2026-10-28",
+  updated: "2026-12-12",
   content: `
+          <ul>
+            <li><strong>Auth:</strong> No API key or developer review. Use an <strong>app password</strong> for bots/scripts or <strong>AT Protocol OAuth</strong> (PKCE, PAR, DPoP) for end-user apps.</li>
+            <li><strong>Core limits:</strong> <strong>300 graphemes</strong> (3,000 UTF-8 bytes) per post, up to <strong>4 images</strong> (2 MB each) in <code>app.bsky.embed.images</code>, and <strong>5,000 write points/hour</strong> (~1,666 new records/hour).</li>
+            <li><strong>TypeScript SDK:</strong> Use the <a href="/docs/platforms/bluesky">Bluesky adapter</a> (see <a href="/docs/getting-started/installation">installation</a>) for automatic UTF-8 link and hashtag facets, or test byte offsets in the <a href="/tools/bluesky-facets">Bluesky facets builder</a>.</li>
+          </ul>
+
+          <h2 id="how-to-post">How do I post to Bluesky with the API?</h2>
+          <p>
+            Authenticate with the account's PDS (or <code>bsky.social</code>) to get a bearer token,
+            then call <code>com.atproto.repo.createRecord</code> with an
+            <code>app.bsky.feed.post</code> record.
+          </p>
+          <ol>
+            <li>Create an app password in Bluesky settings for a bot or script, or set up an AT Protocol OAuth client for end users.</li>
+            <li>POST the handle and app password to <code>https://bsky.social/xrpc/com.atproto.server.createSession</code> to get the account <code>did</code>, <code>accessJwt</code>, and <code>refreshJwt</code>.</li>
+            <li>If the post has links, mentions, or hashtags, compute UTF-8 byte offsets for the <code>facets</code> array, and upload any images with <code>com.atproto.repo.uploadBlob</code> first.</li>
+            <li>POST the <code>app.bsky.feed.post</code> record to <code>com.atproto.repo.createRecord</code> with <code>Authorization: Bearer &lt;ACCESS_JWT&gt;</code>, and store the returned <code>uri</code> and <code>cid</code> for replies or deletes.</li>
+          </ol>
+
           <h2 id="what-it-is">What the Bluesky API is</h2>
           <p>
             Bluesky runs on the AT Protocol. Every account has a repository of records on a
@@ -182,7 +260,9 @@ export const blueskyApi: Guide = {
             <code>TextEncoder</code> first, or let a library build the facets. A mention facet
             needs the mentioned account's DID, so resolve the handle before posting. Facets
             can't overlap. To see the byte offsets for your own post, paste it into the
-            <a href="/tools/bluesky-facets">Bluesky facets builder</a>.
+            <a href="/tools/bluesky-facets">Bluesky facets builder</a>, or split a longer post
+            across Bluesky, X, and Threads with the
+            <a href="/tools/thread-splitter">thread splitter</a>.
           </p>
 
           <h2 id="media">Images and video</h2>
@@ -225,34 +305,35 @@ export const blueskyApi: Guide = {
             Bluesky says these limits will change over time, and other PDS hosts set their own.
             Its <a href="${docs}/developer-guidelines">developer guidelines</a> also forbid
             automated bulk interactions, such as mass follows, likes, or replies, whatever the
-            rate limit allows.
+            rate limit allows. You can compare Bluesky's post limits side by side with X,
+            Threads, and LinkedIn in the <a href="/tools/platform-limits">post limits checker</a>.
           </p>
 
           <h2 id="social-sdk">Posting to Bluesky from TypeScript with Social SDK</h2>
           <p>
             <a href="/">Social SDK</a> is an open-source TypeScript library with a Bluesky
             adapter. One <code>posts.publish</code> call checks the 300-grapheme and 3,000-byte
-            limits, adds link facets for URLs in the text with correct UTF-8 offsets, uploads
-            attached images, and creates the record. You get back a typed outcome with the
-            post's URI and CID. If the network fails after the request went out, the outcome is
-            <code>unknown</code> and the adapter doesn't retry it, so a flaky connection can't
-            post twice.
+            limits, adds link and hashtag facets for URLs and tags in the text with correct UTF-8
+            offsets, uploads attached images, and creates the record. You get back a typed outcome
+            with the post's URI and CID. If the network fails after the request went out, the
+            outcome is <code>unknown</code> and the adapter doesn't retry it, so a flaky
+            connection can't post twice.
           </p>
           <pre><code>npm install @opencoredev/social-sdk</code></pre>
           ${code(sdkExample)}
           <p>
-            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.5.0 from
-            npm and ran it on ${fetched} with a stub <code>fetch</code> standing in for
-            <code>bsky.social</code>. It made two calls, <code>createSession</code> and
-            <code>createRecord</code>, sent a link facet covering the URL, and printed the new
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
+            npm and ran it on ${fetched} with Node.js 24 and Bun against a stub <code>fetch</code>
+            standing in for <code>bsky.social</code>. It made two calls, <code>createSession</code>
+            and <code>createRecord</code>, sent a link facet covering the URL, and printed the new
             post's URI and CID. It runs on Node.js 22.12 or later and Bun. In a long-running
             service, store the session and refresh it instead of logging in on every run.
           </p>
           <p>
             For accounts your users connect, the SDK's <code>blueskyOAuth</code> provider
             implements AT Protocol OAuth with PKCE, PAR, and DPoP. Mentions with DIDs, language
-            tags, video uploads, likes, reposts, and search are on the
-            <a href="/docs/platforms/bluesky">Bluesky platform page</a>. The same client can post
+            tags, video uploads, 5 to 10 image galleries, threads, likes, reposts, and search are
+            on the <a href="/docs/platforms/bluesky">Bluesky platform page</a>. The same client can post
             to Bluesky, X, and Threads in one call; the
             <a href="/docs/platforms">platforms overview</a> shows how. To try it without an
             account, start with the <a href="/docs/getting-started/mock-quickstart">mock quickstart</a>.
@@ -260,29 +341,7 @@ export const blueskyApi: Guide = {
 
           <h2 id="faq">Common questions</h2>
           <dl class="faq">
-            <dt>Do I need an API key or developer account for Bluesky?</dt>
-            <dd>
-              No. You authenticate as a Bluesky account, and the rate limits above apply. Bots
-              and scripts log in with the account's handle and an app password. Apps
-              where other people sign in use AT Protocol OAuth, where your client ID is the URL
-              of your client metadata document.
-            </dd>
-            <dt>Why isn't my link clickable?</dt>
-            <dd>
-              Bluesky only links text that has a link facet. Add a facet with the URL's UTF-8
-              byte range, or use a library that adds it for you.
-            </dd>
-            <dt>What does "Token has expired" mean?</dt>
-            <dd>
-              The <code>accessJwt</code> is short-lived. Call
-              <code>com.atproto.server.refreshSession</code> with the <code>refreshJwt</code> to
-              get a new one, and only log in again if the refresh token has expired too.
-            </dd>
-            <dt>Can I schedule Bluesky posts through the API?</dt>
-            <dd>
-              Not natively. The record's <code>createdAt</code> is a timestamp, not a schedule,
-              and the post appears when you create it. Run your own job at the chosen time.
-            </dd>
+${faqHtml}
           </dl>
 
           <h2 id="sources">Sources</h2>

@@ -2,8 +2,14 @@
 // Threads API guide. The copy lives in _guides/threads-api.ts.
 import { withAnalytics } from "../../analytics";
 import { renderGuide } from "../_guides/guides";
-import { threadsApi } from "../_guides/threads-api";
+import { threadsApi, threadsApiFaqJsonLd } from "../_guides/threads-api";
 import { withFonts } from "../_home/fonts";
+
+const html = withAnalytics(withFonts(renderGuide(threadsApi))).replace(
+  "</head>",
+  `    ${threadsApiFaqJsonLd}
+  </head>`,
+);
 ---
 
-<Fragment set:html={withAnalytics(withFonts(renderGuide(threadsApi)))} />
+<Fragment set:html={html} />

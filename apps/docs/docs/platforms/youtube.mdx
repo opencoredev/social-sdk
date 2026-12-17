@@ -2,8 +2,8 @@
 title: YouTube
 description: Upload a video to a selected YouTube channel with explicit audience, visibility, media processing, and reconciliation fields.
 seo:
-  title: Upload to YouTube from Node.js and TypeScript
-  description: Upload videos to YouTube from Node.js or Bun with resumable uploads, explicit visibility and made-for-kids settings, processing checks and typed results.
+  title: YouTube API SDK for Node.js and TypeScript
+  description: Upload videos to YouTube from Node.js, TypeScript, and JavaScript with resumable uploads, tags, scheduling, made-for-kids fields, and typed status checks.
 ---
 
 To upload a video to YouTube from a server, start a resumable upload with the Data API's `videos.insert` method, send the file to the upload URL it returns, and authorize both calls with an OAuth access token that has the `youtube.upload` scope. The Social SDK YouTube adapter does this through `social.posts.publish`: you pass the video, a title, a visibility and the made-for-kids declaration, and it returns `processing` while YouTube processes the upload, or `published` with the video ID once processing is done.
@@ -905,3 +905,21 @@ Sources: YouTube Data API [videos.insert](https://developers.google.com/youtube/
 - `thirdPartyLinks` (list, insert, update, delete for `channelToStoreLink` and `channelToAffiliateProgramLink`): the discovery document exposes it, but Google publishes no reference page and it serves YouTube Shopping partners linking a channel to a store or affiliate program. The SDK does not wrap it.
 - `comments.markAsSpam`: deprecated in the [revision history](https://developers.google.com/youtube/v3/revision_history) (2023-09-12) and removed from the comments reference, although it remains in the discovery document. Use `native.commentsModeration` with `action: "setModerationStatus"` to hold or reject a comment instead.
 - Live chat ban lists: YouTube does not expose a `liveChatBans.list` or read method, so the adapter can insert and delete bans but not list them.
+
+## FAQ
+
+### Does uploading a YouTube video require OAuth or an API key?
+
+Uploading requires an OAuth 2.0 access token with the `https://www.googleapis.com/auth/youtube.upload` scope. API keys cannot write, and YouTube does not support service-account authorization for ordinary channels. Use `youtubeOAuth` with `ConnectionManager` to connect a channel and refresh tokens server-side, or read the <a href="/guides/youtube-data-api">YouTube Data API guide</a> for scope and quota rules.
+
+### How do I set tags, categoryId, and madeForKids on a YouTube upload?
+
+Pass `title`, `visibility`, and `madeForKids` as required target options, alongside optional `tags` and `categoryId`. The adapter writes `tags` to `snippet.tags` and checks before any request that tags are non-empty strings without commas and total at most 500 characters, counting separating commas and two extra characters for quotes around tags with spaces, failing with `youtube.tags` if exceeded.
+
+### Can the YouTube adapter schedule a video for a future publish time?
+
+Yes. Alongside Facebook Pages, YouTube is one of two direct adapters in Social SDK that accepts a future publish time. Pass `schedule: { at }` to `social.posts.publish`; the adapter uploads the video as `private` with `status.publishAt` and YouTube makes it `public` at release, overriding `visibility` even when you pass `private` or `unlisted`. The call returns a `scheduled` outcome whose `jobId` is the video ID, and you can cancel before release with `posts.cancelScheduled(job)` using the `youtube` scope and 51 quota units. If you want hosted OAuth and scheduling later, join the <a href="/cloud">Social SDK Cloud early-access list</a>.
+
+### How do YouTube upload quota and resumable sessions work?
+
+Google's quota calculator gives `videos.insert` a separate bucket of 100 calls per day at 1 unit per call, separate from channel upload caps. Pass `saveUploadSession` when configuring the adapter so interrupted uploads can resume without starting a duplicate video, and see the <a href="/guides/youtube-upload-api">YouTube upload API guide</a> for the resumable protocol.

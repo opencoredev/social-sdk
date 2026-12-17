@@ -2,8 +2,8 @@
 title: Threads
 description: Publish Threads containers, carousels, and media while preserving processing outcomes for explicit reconciliation.
 seo:
-  title: Post to Threads from Node.js and TypeScript
-  description: Post to Threads from Node.js or Bun with the Threads API, with text, images, video and carousels, container status checks and typed results.
+  title: Threads API SDK for Node.js and TypeScript
+  description: Post to Threads from Node.js, TypeScript, and JavaScript using THREADS_ACCESS_TOKEN, threadsOAuth, two-step containers, carousels, and typed results.
 ---
 
 To post to Threads from a server, create a media container with `POST /{threads-user-id}/threads`, then publish it with `POST /{threads-user-id}/threads_publish`, using a user access token with the `threads_basic` and `threads_content_publish` scopes. The Social SDK Threads adapter runs both steps through `social.posts.publish`, checks the container's status in between, and returns `published` with the new post ID, or `processing` while Meta is still preparing the container.
@@ -13,6 +13,8 @@ For Meta's access rules, token lifetimes, and daily limits in one place, read th
 ```package-install
 @opencoredev/social-sdk
 ```
+
+The package runs on Node.js 22.12 or later and on Bun, and is ESM-only; see [installation setup](/getting-started/installation) or test offline with the [offline mock quickstart](/getting-started/mock-quickstart).
 
 ```ts
 import { createSocial, connectedAccountRef } from "@opencoredev/social-sdk";
@@ -262,7 +264,7 @@ const meta = await native.lookupProfile({ account, username: "meta", context });
 console.log(meta.followerCount, meta.viewsCount);
 ```
 
-Username discovery additionally needs `threads_profile_discovery`. Meta limits it to public profiles with at least 100 followers and 1,000 lookups per user per rolling 24 hours. Standard access is limited to @meta, @threads, @instagram, and @facebook; broader access needs approval.
+Username discovery also needs `threads_profile_discovery`. Meta limits it to public profiles with at least 100 followers and 1,000 lookups per user per rolling 24 hours. Standard access is limited to @meta, @threads, @instagram, and @facebook; broader access needs approval.
 
 Both insight calls require `threads_basic` and `threads_manage_insights`:
 
@@ -372,7 +374,7 @@ const replies = await native.listOwnReplies({ account, limit: 25, context });
 
 `social.comments.list(post, { cursor })` reads top-level replies. It follows provider default page sizing; the adapter does not send a `limit`. Native `listReplies` reads the same `/replies` edge with every documented field, including `is_reply_owned_by_me` and `reply_audience`, plus `before` and `reverse`. Native `listConversation` returns a flattened conversation including nested replies. Native `listConversation` and `listPendingReplies` accept `fields` to replace their short default lists (`id,text,username,permalink,timestamp,is_reply,hide_status` and `id,text,username,timestamp,is_reply,hide_status,reply_approval_status`) with documented reply fields such as `is_verified`, `profile_picture_url`, `media_url`, `root_post`, `replied_to`, `reply_audience`, `gif_url`, and `topic_tag`, and both page with `cursor` (sent as `after`) or `before`, never both. `listReplies`, `listConversation`, and `listPendingReplies` accept `reverse`: Meta's default `true` lists newest first, `false` oldest first. Reply reads require `threads_basic` and `threads_read_replies`.
 
-`hideReply` requires `threads_basic` and `threads_manage_replies`. Target a top-level reply to your post: hiding it hides the whole reply subtree, and `hide: false` unhides it. Pending reads additionally need `threads_read_replies`. Use `approvalStatus: "pending"` or `"ignored"`; `approve: false` ignores a pending reply reversibly, and it can later be approved with `true`.
+`hideReply` requires `threads_basic` and `threads_manage_replies`. Target a top-level reply to your post: hiding it hides the whole reply subtree, and `hide: false` unhides it. Pending reads also need `threads_read_replies`. Use `approvalStatus: "pending"` or `"ignored"`; `approve: false` ignores a pending reply reversibly, and it can later be approved with `true`.
 
 ```ts
 const replies = await social.comments.list(post, {});
@@ -535,3 +537,21 @@ Scheduling, post updates, profile updates, profile search, graph reads, messages
 - Graph reads: Threads has no follower/following edges or follow, block, and mute operations; use the `followers_count` insight for the authorized user's aggregate count.
 - Messages and notifications: standard apps have no messaging or notification-inbox API.
 - Undoing a repost: the [publishing reference](https://developers.facebook.com/documentation/threads/reference/publishing) documents `POST /{threads-media-id}/repost` and no undo; `DELETE /{threads-media-id}` is documented for posts, not reposts. Try it with `native.request` only after checking the repost's ID.
+
+## FAQ
+
+### How do I get a `THREADS_ACCESS_TOKEN` and which scopes do I need?
+
+Create a Meta app with Threads API access and complete OAuth with `threadsOAuth` from `@opencoredev/social-sdk/server`, which requests `threads_basic` and `threads_content_publish` by default. When `clientSecret` is set, `complete` exchanges the 1-hour short-lived token for a 60-day long-lived token automatically; refresh an unexpired long-lived token with `refreshOAuthToken` once it is at least 24 hours old, and check validity and granted scopes with `native.debugToken` using `appAccessToken` (`TH|<APP_ID>|<APP_SECRET>`).
+
+### Does the Threads adapter work in TypeScript and JavaScript on Node.js or Bun?
+
+Yes. `@opencoredev/social-sdk` is an ESM-only server package targeting Node.js 22.12 or later and Bun, shipping TypeScript types and the `@opencoredev/social-sdk/threads` adapter alongside the <a href="/guides/threads-api">Threads API guide</a>.
+
+### What are the Threads API text, carousel, and publishing limits?
+
+The adapter checks up to 500 characters counted as graphemes (`text.too_long`), 2 to 20 carousel items (`media.too_many` over 20) using public HTTPS URLs, and declared `image/jpeg`, `image/png`, `video/mp4`, or `video/quicktime` MIME types (`media.format`). Meta documents up to 8 MB for images, 5 minutes and 1 GB for video, and 250 published posts per rolling 24 hours; check limits and split long drafts with the <a href="/tools/platform-limits">post limits checker</a> and <a href="/tools/thread-splitter">thread splitter</a>.
+
+### Can I schedule Threads posts through the API?
+
+No. Meta's Threads publishing endpoints have no native publish-time parameter (`threads_publish` publishes immediately), so `posts.prepare` rejects requests with `schedule` as `schedule.unsupported`. Schedule posts with [`SocialScheduler`](/publishing#schedule-with-socialscheduler) (`@opencoredev/social-sdk/server`) plus a cron or job runner, route through a [managed backend](/backends), or join the <a href="/cloud">Social SDK Cloud waitlist</a>.

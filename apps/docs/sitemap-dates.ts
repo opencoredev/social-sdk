@@ -144,6 +144,25 @@ export const pageSources: ReadonlyMap<string, PageSource> = new Map([
     },
   ],
   [
+    "/tools/thread-splitter",
+    {
+      files: [
+        "tools/thread-splitter.astro",
+        "_tools/thread-splitter.ts",
+        "_tools/thread-splitter-view.ts",
+        "_tools/split.client.ts",
+        "_tools/split.ts",
+        "_tools/text-count.ts",
+        "../../../packages/social-sdk/src/platforms/x-text.ts",
+        "../../../packages/social-sdk/src/platforms/x-tlds.ts",
+        "_tools/platforms.ts",
+        "_tools/tools.ts",
+        "_info/info.html",
+      ],
+      ranges: [shellHelpers],
+    },
+  ],
+  [
     "/tools/platform-limits",
     {
       files: [

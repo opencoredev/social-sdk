@@ -44,6 +44,8 @@ Replace `urn:li:person:abc123` with the member URN of the token's owner, or use 
 
 The direct LinkedIn adapter supports account reads, normalized text, article links, single-image, multi-image, single-video, and document publishing, native post reads, comment reads/replies, and returned social-action counts. Its typed native module adds administered-organization discovery, polls, reactions, reshares, updates, deletion, image, video and document status checks (single and batch), and organization analytics operations. Configure a member or organization author URN and an explicit monthly API version. Existing authorization is server-owned; this adapter does not grant organization roles or perform account selection for you.
 
+You can also reach LinkedIn through one of the [managed backends](/backends): Zernio, Post for Me, PostFast, Postiz and Buffer all post to LinkedIn, and all but Postiz accept LinkedIn document attachments.
+
 ## Setup
 
 <Steps>
@@ -75,9 +77,11 @@ The direct LinkedIn adapter supports account reads, normalized text, article lin
 
   </Step>
   <Step title="Pick the author URN and API version">
-    Configure a member or organization author URN and an explicit monthly API version such as
-    `202610`, the latest version as of 2026-11-04. Monthly versions sunset and need maintenance:
-    LinkedIn sunsets `202511` on 2026-11-16, and the examples on this page use `202610`. Review the
+    Configure a member or organization author URN and an explicit monthly API version. The latest
+    version on 2026-12-04 was `202611`; the examples on this page pin `202610`, which LinkedIn
+    supports until 2027-10-15. LinkedIn supports each version for at least one year, so pinned
+    versions need maintenance: `202511` was sunset on 2026-11-16, and `202601` sunsets on
+    2027-01-15 (see the [migration table](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/migrations#api-migration-status)). Review the
     [version guidance](https://learn.microsoft.com/en-us/linkedin/marketing/versioning) and
     [migration notes](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/recent-changes)
     before choosing or upgrading a supported header.

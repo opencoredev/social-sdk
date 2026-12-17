@@ -5,7 +5,7 @@
 import { escapeHtml } from "../_blog/render";
 import type { Guide } from "./guides";
 
-const fetched = "10 November 2026";
+const fetched = "12 December 2026";
 
 const yt = "https://developers.google.com/youtube";
 
@@ -36,18 +36,101 @@ const sdkExample =
 
 const code = (source: string) => `<pre><code>${escapeHtml(source)}</code></pre>`;
 
+type FaqItem = { readonly question: string; readonly answerHtml: string };
+
+const faqItems: readonly FaqItem[] = [
+  {
+    question: "Is the YouTube Analytics API free?",
+    answerHtml:
+      "Google's pages list no price for it. Usage is limited by quota instead: each request counts as one unit against your Google Cloud project's limits.",
+  },
+  {
+    question: "Can I get analytics for a channel I don't own?",
+    answerHtml:
+      "No. The user who authorizes the request must own the channel, or be the content owner it's linked to. For another channel's public view, subscriber, and video counts, use the Data API's <code>channels.list</code> and <code>videos.list</code>.",
+  },
+  {
+    question: "Can I use an API key with the YouTube Analytics API?",
+    answerHtml:
+      "No. Every request needs an OAuth 2.0 token with <code>yt-analytics.readonly</code> (or <code>yt-analytics-monetary.readonly</code>) and access to <code>youtube.readonly</code>.",
+  },
+  {
+    question: "Why doesn't the API show yesterday's views?",
+    answerHtml:
+      "Processing typically takes 48 to 72 hours, and the response stops at the last day for which all requested metrics are ready. For current counts, read <code>statistics.viewCount</code> from <code>videos.list</code>.",
+  },
+  {
+    question: "How do I get revenue from the YouTube Analytics API?",
+    answerHtml:
+      "Authorize with <code>yt-analytics-monetary.readonly</code> and request metrics such as <code>estimatedRevenue</code>. The channel must be in the YouTube Partner Program; otherwise the request returns 403.",
+  },
+  {
+    question: "How do I get my top videos?",
+    answerHtml:
+      "Use <code>dimensions=video</code> with <code>sort=-views</code> (or another supported metric) and <code>maxResults</code> of 200 or less. Both <code>sort</code> and <code>maxResults</code> are required for this report.",
+  },
+];
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const faqHtml = faqItems
+  .map(
+    (item) => `            <dt>${escapeHtml(item.question)}</dt>
+            <dd>
+              ${item.answerHtml}
+            </dd>`,
+  )
+  .join("\n");
+
+export const youtubeAnalyticsFaqJsonLd = `<script type="application/ld+json">${JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  mainEntity: faqItems.map((item) => ({
+    "@type": "Question",
+    name: item.question,
+    acceptedAnswer: {
+      "@type": "Answer",
+      text: stripTags(item.answerHtml),
+    },
+  })),
+}).replaceAll("<", "\\u003c")}</script>`;
+
 export const youtubeAnalyticsApi: Guide = {
   slug: "youtube-analytics-api",
-  title: "YouTube Analytics API: reports, scopes, quota",
+  title: "YouTube Analytics API: channel views, scopes, quota",
   description:
-    "How the YouTube Analytics API works: OAuth scopes, reports.query, metrics and dimensions, top-video reports, data delay, revenue access, and tested TypeScript.",
+    "Get YouTube channel views and watch time with the YouTube Analytics API: reports.query, OAuth scopes, 1-unit quota, 48-72h delay, and TypeScript.",
   summary:
-    "Reading a channel's views, watch time, and top videos with the YouTube Analytics API: scopes, reports.query parameters, report rules, the 48 to 72 hour delay, revenue access, the Reporting API, and TypeScript examples.",
+    "Reading a channel's views, watch time, and top videos with the YouTube Analytics API: scopes, reports.query parameters, report rules, the 48 to 72 hour delay, 2026 metric updates, revenue access, and TypeScript examples.",
   heading: "The YouTube Analytics API, explained",
-  lede: "The YouTube Analytics API returns a channel's analytics as a table: views, watch time, likes, subscribers gained, and, for monetized channels, estimated revenue, grouped by dimensions such as day, country, or video. Every report comes from one method, <code>reports.query</code>, a GET request to <code>/v2/reports</code> on <code>youtubeanalytics.googleapis.com</code>, and every request needs an OAuth 2.0 token from the channel's owner; API keys don't work. Data typically arrives 48 to 72 hours late, and each request counts as one unit of quota.",
+  lede: "The YouTube Analytics API returns a channel's analytics as a table: views, watch time, likes, subscribers gained, and, for monetized channels, estimated revenue, grouped by dimensions such as day, country, or video. Every report comes from one method, <code>reports.query</code>, a GET request to <code>/v2/reports</code> on <code>youtubeanalytics.googleapis.com</code>, and every request needs an OAuth 2.0 token from the channel's owner; API keys don't work.",
   published: "2026-11-10",
-  updated: "2026-11-10",
+  updated: "2026-12-12",
   content: `
+          <ul>
+            <li><strong>Auth &amp; scopes:</strong> OAuth 2.0 only (no API keys), requesting both <code>yt-analytics.readonly</code> and <code>youtube.readonly</code> for a channel the user owns.</li>
+            <li><strong>Quota &amp; delay:</strong> <strong>1 quota unit</strong> per <code>reports.query</code> call regardless of how many metrics you request; analytics data typically lags <strong>48 to 72 hours</strong>.</li>
+            <li><strong>TypeScript SDK:</strong> Call <code>social.analytics.getReport</code> from the <a href="/docs/platforms/youtube">YouTube adapter</a> (see <a href="/docs/getting-started/installation">installation</a>) or query <code>/v2/reports</code> directly with <code>fetch</code>.</li>
+          </ul>
+
+          <h2 id="how-to-get-channel-views">How do I get channel views from the YouTube Analytics API?</h2>
+          <p>
+            Send an authenticated <code>GET https://youtubeanalytics.googleapis.com/v2/reports</code>
+            request with <code>ids=channel==MINE</code>, a <code>startDate</code> and
+            <code>endDate</code>, and <code>metrics=views</code>.
+          </p>
+          <ol>
+            <li>Authorize the channel owner with OAuth 2.0 requesting both <code>https://www.googleapis.com/auth/yt-analytics.readonly</code> and <code>https://www.googleapis.com/auth/youtube.readonly</code>.</li>
+            <li>Set the required query parameters: <code>ids=channel==MINE</code> (or <code>channel==CHANNEL_ID</code>), <code>startDate</code>, <code>endDate</code>, and <code>metrics=views,estimatedMinutesWatched</code>, plus <code>dimensions=day</code> and <code>sort=day</code> for a daily series.</li>
+            <li>Send the <code>GET</code> request to <code>https://youtubeanalytics.googleapis.com/v2/reports</code> with <code>Authorization: Bearer &lt;ACCESS_TOKEN&gt;</code> (1 quota unit).</li>
+            <li>Map column indices from <code>columnHeaders</code> by name rather than fixed positions, and treat an omitted <code>rows</code> field as zero rows for that range.</li>
+          </ol>
+
           <h2 id="analytics-or-data-api">Analytics API or Data API?</h2>
           <p>
             YouTube has three APIs that return numbers, and they answer different questions:
@@ -149,7 +232,7 @@ export const youtubeAnalyticsApi: Guide = {
               <tr><td>Channel totals for the period</td><td>No dimensions; filter by <code>video</code>, <code>group</code>, or a country</td></tr>
               <tr><td>Views over time</td><td>Exactly one of <code>day</code> or <code>month</code></td></tr>
               <tr><td>Top videos</td><td><code>video</code>, with <code>sort</code> required and <code>maxResults</code> of 200 or less</td></tr>
-              <tr><td>Traffic sources, playback locations</td><td><code>insightTrafficSourceType</code>, <code>insightPlaybackLocationType</code>; the detail versions allow 25 rows at most and need <code>sort</code></td></tr>
+              <tr><td>Traffic sources, playback locations</td><td><code>insightTrafficSourceType</code> (including <code>SHORTS_CONTENT_LINKS</code>, documented 3 December 2026), <code>insightPlaybackLocationType</code> (including <code>IMMERSIVE_LIVE_FEED</code> and <code>SHORTS_FEED</code>, documented 6 November 2026); detail versions allow 25 rows at most and need <code>sort</code></td></tr>
               <tr><td>Geography</td><td><code>country</code>, or <code>province</code> with <code>country==US</code></td></tr>
               <tr><td>Devices</td><td><code>deviceType</code>, <code>operatingSystem</code></td></tr>
               <tr><td>Demographics</td><td><code>ageGroup</code>, <code>gender</code>, with the <code>viewerPercentage</code> metric</td></tr>
@@ -170,11 +253,12 @@ export const youtubeAnalyticsApi: Guide = {
             <li><strong>48 to 72 hours late.</strong> Processing typically takes that long, so a report never covers the last few days, and its end date is cut back to the last fully processed day. Numbers can differ from YouTube Studio's real-time view.</li>
             <li><strong>Small numbers are withheld.</strong> When a video, a country, a traffic source, or a demographic falls under an unpublished threshold, its rows are left out. A video's total can be 1,000 views while its by-country report only shows 998.</li>
             <li><strong>Deleted videos stay in totals.</strong> Channel-wide totals include views of videos later deleted, but per-video reports leave those videos out, so the per-video rows can add up to less.</li>
-            <li><strong>Views changed meaning in 2026.</strong> Since 27 August, public view counts start when a video begins to play, across long-form, Live, and Shorts. <code>engagedViews</code> keeps the older "past the first frame" sense and is what monetization uses.</li>
+            <li><strong>Views changed meaning in 2026.</strong> Since 27 August 2026, public view counts start when a video begins to play, across long-form, Live, and Shorts. Starting 16 November 2026, YouTube also includes TV co-views (multiple people watching together on a television screen) in <code>views</code>, <code>estimatedMinutesWatched</code>, <code>averageConcurrentViewers</code>, and <code>peakConcurrentViewers</code> across long-form, Live, and Shorts; <code>engagedViews</code>, creator earnings, ad revenue, and YouTube Partner Program eligibility do not include co-views.</li>
           </ul>
           <p>
             Sources: the <a href="${dataModel}">data model</a> page for the first three and the
-            <a href="${revisionHistory}">revision history</a> for the last.
+            <a href="${revisionHistory}">revision history</a> and <a href="${metricsDoc}">metrics</a>
+            reference for the 2026 view-count changes.
           </p>
 
           <h2 id="quota">Quota</h2>
@@ -235,7 +319,7 @@ export const youtubeAnalyticsApi: Guide = {
           <pre><code>npm install @opencoredev/social-sdk</code></pre>
           ${code(sdkExample)}
           <p>
-            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.5.0 from
+            We type-checked this example against <code>@opencoredev/social-sdk</code> 0.6.0 from
             npm and ran it on ${fetched} with Node.js 24 and Bun against a stub
             <code>fetch</code>. It sent two <code>GET /v2/reports</code> requests to
             <code>youtubeanalytics.googleapis.com</code>, both with the bearer token and
@@ -269,52 +353,18 @@ export const youtubeAnalyticsApi: Guide = {
 
           <h2 id="faq">Common questions</h2>
           <dl class="faq">
-            <dt>Is the YouTube Analytics API free?</dt>
-            <dd>
-              Google's pages list no price for it. Usage is limited by quota instead: each request
-              counts as one unit against your Google Cloud project's limits.
-            </dd>
-            <dt>Can I get analytics for a channel I don't own?</dt>
-            <dd>
-              No. The user who authorizes the request must own the channel, or be the content
-              owner it's linked to. For another channel's public view, subscriber, and video
-              counts, use the Data API's <code>channels.list</code> and <code>videos.list</code>.
-            </dd>
-            <dt>Can I use an API key with the YouTube Analytics API?</dt>
-            <dd>
-              No. Every request needs an OAuth 2.0 token with <code>yt-analytics.readonly</code>
-              (or <code>yt-analytics-monetary.readonly</code>) and access to
-              <code>youtube.readonly</code>.
-            </dd>
-            <dt>Why doesn't the API show yesterday's views?</dt>
-            <dd>
-              Processing typically takes 48 to 72 hours, and the response stops at the last day for
-              which all requested metrics are ready. For current counts, read
-              <code>statistics.viewCount</code> from <code>videos.list</code>.
-            </dd>
-            <dt>How do I get revenue from the YouTube Analytics API?</dt>
-            <dd>
-              Authorize with <code>yt-analytics-monetary.readonly</code> and request metrics such as
-              <code>estimatedRevenue</code>. The channel must be in the YouTube Partner Program;
-              otherwise the request returns 403.
-            </dd>
-            <dt>How do I get my top videos?</dt>
-            <dd>
-              Use <code>dimensions=video</code> with <code>sort=-views</code> (or another
-              supported metric) and <code>maxResults</code> of 200 or less. Both
-              <code>sort</code> and <code>maxResults</code> are required for this report.
-            </dd>
+${faqHtml}
           </dl>
 
           <h2 id="sources">Sources</h2>
           <p>Google's YouTube Analytics and Reporting API pages, read on ${fetched}:</p>
           <ul>
             <li><a href="${overview}">Analytics and Reporting APIs overview</a> (last updated 3 November 2026): targeted queries vs bulk reports, groups</li>
-            <li><a href="${query}">reports.query</a> (last updated 15 October 2026): parameters, scopes, the <code>youtube.readonly</code> requirement, response format</li>
-            <li><a href="${channelReports}">Channel reports</a> (last updated 15 October 2026): <code>ids</code>, ownership, monetary access, report tables, row limits</li>
-            <li><a href="${metricsDoc}">Metrics</a> (last updated 14 September 2026) and <a href="${dimensionsDoc}">dimensions</a> (last updated 9 November 2026)</li>
-            <li><a href="${dataModel}">Data model</a> (last updated 5 November 2026): data delay, header rows, deleted items, anonymization, quota</li>
-            <li><a href="${reporting}">Which API is right for you</a> (last updated 5 November 2026): Analytics API vs Reporting API</li>
-            <li><a href="${revisionHistory}">Revision history</a> (last updated 9 November 2026): the 2018 scope change and the 2026 changes above</li>
+            <li><a href="${query}">reports.query</a> (last updated 12 November 2026): parameters, scopes, the <code>youtube.readonly</code> requirement, response format</li>
+            <li><a href="${channelReports}">Channel reports</a> (last updated 3 December 2026): <code>ids</code>, ownership, monetary access, report tables, row limits</li>
+            <li><a href="${metricsDoc}">Metrics</a> (last updated 16 November 2026) and <a href="${dimensionsDoc}">dimensions</a> (last updated 7 December 2026)</li>
+            <li><a href="${dataModel}">Data model</a> (last updated 12 November 2026): data delay, header rows, deleted items, anonymization, quota</li>
+            <li><a href="${reporting}">Which API is right for you</a> (last updated 12 November 2026): Analytics API vs Reporting API</li>
+            <li><a href="${revisionHistory}">Revision history</a> (last updated 7 December 2026): the 2018 scope change and the 2026 changes above</li>
           </ul>`,
 };

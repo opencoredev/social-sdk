@@ -8,6 +8,8 @@ import type { Guide } from "./guides";
 
 const fetched = "29 October 2026";
 
+const docsChecked = "5 December 2026";
+
 const docs = "https://developers.buffer.com";
 
 const quickStart = `${docs}/guides/getting-started.html`;
@@ -23,6 +25,8 @@ const scheduling = `${docs}/guides/posts-and-scheduling.html`;
 const hostingMedia = `${docs}/guides/hosting-media.html`;
 
 const migration = `${docs}/guides/rest-migration.html`;
+
+const changelog = `${docs}/changelog.html`;
 
 const helpCenter = "https://support.buffer.com/articles/using-buffers-api-GtIYIQilz5";
 
@@ -132,13 +136,15 @@ export const bufferApi: Guide = {
   heading: "The Buffer API, explained",
   lede: "Yes, Buffer has a public API again. It is a GraphQL API at api.buffer.com, and Buffer's help center, read 29 October 2026, says it is included on every Buffer plan, including Free. A personal API key acts on your own Buffer account; apps that act for other Buffer users register an OAuth client and use the authorization-code flow with PKCE. The old REST API at api.bufferapp.com is the legacy version, and Buffer publishes a guide for moving off it.",
   published: "2026-10-29",
-  updated: "2026-11-26",
+  updated: "2026-12-05",
   content: `
           <p>
             Facts on this page come from Buffer's
             <a href="${docs}">developer documentation</a> and
-            <a href="${helpCenter}">help center</a>, read on ${fetched}. Buffer adds to the API
-            often, so check its changelog before you build on a detail.
+            <a href="${helpCenter}">help center</a>, first read on ${fetched}; media upload,
+            rate-limit, and schema details from Buffer's developer docs were rechecked on
+            ${docsChecked}. Buffer adds to the API often, so check its
+            <a href="${changelog}">changelog</a> before you build on a detail.
           </p>
 
           <h2 id="status">Is the Buffer API still available?</h2>
@@ -157,18 +163,22 @@ export const bufferApi: Guide = {
           </p>
 
           <h2 id="what-it-does">What the API can and can't do</h2>
-          <p>From Buffer's help center:</p>
+          <p>From Buffer's help center (${fetched}) and developer docs (${docsChecked}):</p>
           <ul>
             <li>
-              <strong>Can:</strong> create, edit, schedule, and delete posts, including images
-              and video from a public link, first comments, and threads on X, Bluesky, Threads,
-              and Mastodon; create and list ideas; read organizations, channels, and scheduled
-              and sent posts; manage tags (an early preview).
+              <strong>Can:</strong> create, edit, schedule, and delete posts, including images,
+              video, and PDF documents attached by uploaded asset ID or public HTTPS URL, first
+              comments, and threads on X, Bluesky, Threads, and Mastodon; upload media files or
+              import from a public URL through Buffer's separate upload service at
+              <code>https://uploads.buffer.com</code> (GraphQL asset-ID inputs added 30 November
+              2026); create and list
+              ideas; read organizations, channels, and scheduled and sent posts; manage tags (an
+              early preview).
             </li>
             <li>
               <strong>Can't yet:</strong> full analytics (only an experimental set of post
               metrics, readable with a personal key, not by OAuth apps), reading or replying to
-              comments, Start Page posts, custom video thumbnails, and direct file uploads.
+              comments, Start Page posts, and custom video thumbnails.
             </li>
           </ul>
           <p>
@@ -234,11 +244,20 @@ export const bufferApi: Guide = {
               in the reference.
             </li>
             <li>
-              <strong>Media is a URL, not an upload.</strong> There is no upload endpoint.
-              Host the file yourself at a public, direct HTTPS URL and pass it in
-              <code>assets</code>. Buffer fetches it when the post publishes, which can be days
-              later, so signed or expiring URLs fail after <code>createPost</code> succeeded
-              (<a href="${hostingMedia}">hosting media</a>).
+              <strong>Media uploads use a separate service.</strong> On 30 November 2026, Buffer
+              added asset-ID inputs to <code>createPost</code> and documented a separate
+              <a href="${hostingMedia}">tus upload service</a> at
+              <code>https://uploads.buffer.com</code> (checked ${docsChecked}). Send file bytes to
+              <code>POST /uploads</code> (up to 100 MB in one request, or chunked with a tus
+              client) or ask Buffer to fetch a public link at <code>POST /uploads/url</code>, with
+              the <code>assets:write</code> scope (and <code>assets:read</code> to poll the
+              <code>assets</code> query). Size limits are 10 MB for images, 15 MB for GIFs, 1 GB
+              for video, and 100 MB for PDFs; unattached assets expire after 7 days. A URL import
+              can return HTTP 202 with <code>status: &quot;processing&quot;</code>, so poll the
+              <code>assets</code> query until <code>status</code> is <code>ready</code> before
+              attaching the asset <code>id</code> in <code>assets</code> (or pass a public HTTPS
+              <code>url</code> instead; each asset input takes one or the other, and documents
+              need <code>thumbnailUrl</code> with <code>url</code>).
             </li>
           </ul>
 
@@ -300,6 +319,12 @@ export const bufferApi: Guide = {
             of 175,000 points, depth 25, 30 aliases, 50 directives, and 15,000 tokens.
           </p>
           <p>
+            Media uploads at <code>https://uploads.buffer.com</code> have their own rate limits
+            (checked ${docsChecked}): 30 uploads per minute and 300 per hour per account, counting
+            file uploads and URL imports together. Uploads do not use GraphQL request quota, but
+            polling the <code>assets</code> query does.
+          </p>
+          <p>
             These request limits are separate from each channel's daily posting limits, which
             you read with the <code>dailyPostingLimits</code> query.
           </p>
@@ -357,7 +382,9 @@ export const bufferApi: Guide = {
             Zernio, Post for Me, PostFast, and Postiz, so you can start on Buffer
             and switch later without rewriting your posting code. The
             <a href="/docs/backends/buffer">Buffer backend page</a> covers API keys, the OAuth
-            PKCE helpers, scheduling, media URLs, and how Buffer statuses map to outcomes.
+            PKCE helpers, scheduling, media URLs (the 0.6.0 adapter sends public HTTPS
+            <code>url</code> assets rather than calling <code>uploads.buffer.com</code>), and how
+            Buffer statuses map to outcomes.
           </p>
           <p>
             The Buffer adapter ships in the 0.6.0 npm release, alongside the Zernio, Post for Me,
@@ -391,8 +418,15 @@ export const bufferApi: Guide = {
             </dd>
             <dt>Can I upload images or video through the Buffer API?</dt>
             <dd>
-              Not as a file upload. Pass a public, stable HTTPS URL in <code>assets</code>, and
-              keep it reachable until the post publishes.
+              Yes, through Buffer's separate tus upload service at
+              <code>https://uploads.buffer.com</code> (checked ${docsChecked}). Upload a file (up
+              to 10 MB for images, 15 MB for GIFs, 1 GB for video, and 100 MB for PDFs) with
+              <code>assets:write</code>, or import from a URL with <code>assets:write</code> and
+              <code>assets:read</code> (polling the <code>assets</code> query if it returns 202
+              <code>processing</code>), then attach the asset <code>id</code> in
+              <code>createPost</code> once <code>status</code> is <code>ready</code>. GraphQL
+              asset inputs also still accept a public HTTPS <code>url</code> instead of an
+              <code>id</code>.
             </dd>
             <dt>Can I get analytics from the Buffer API?</dt>
             <dd>
@@ -407,16 +441,17 @@ export const bufferApi: Guide = {
           </dl>
 
           <h2 id="sources">Sources</h2>
-          <p>Read on ${fetched}:</p>
+          <p>Help center and initial docs read on ${fetched}; developer docs rechecked on ${docsChecked}:</p>
           <ul>
-            <li><a href="${helpCenter}">What is Buffer's API?</a> (help center): plans, supported channels, what is and isn't supported, approval drafts</li>
+            <li><a href="${helpCenter}">What is Buffer's API?</a> (help center, ${fetched}): plans, supported channels, what is and isn't supported, approval drafts</li>
             <li><a href="${quickStart}">Quick start</a>: endpoint, API key, first request</li>
             <li><a href="${authentication}">Authentication</a>: key scope, OAuth 2.0 with PKCE, scopes</li>
             <li><a href="${buildingApps}">Building apps</a>: app clients, redirect URIs, production</li>
             <li><a href="${scheduling}">Posts and scheduling</a>: modes, <code>dueAt</code>, statuses</li>
-            <li><a href="${hostingMedia}">Hosting media</a>: public URL requirements</li>
-            <li><a href="${limits}">Rate limits</a>: plan and app client limits, headers, 429 handling, query limits</li>
+            <li><a href="${hostingMedia}">Hosting media</a> (${docsChecked}): <code>uploads.buffer.com</code> tus file uploads, URL imports, size limits, <code>assets</code> query, and asset IDs</li>
+            <li><a href="${limits}">Rate limits</a> (${docsChecked}): plan, app client, and upload limits, headers, 429 handling, query limits</li>
+            <li><a href="${changelog}">API changelog</a> (${docsChecked}): 30 November 2026 addition of asset <code>id</code> fields and optional <code>url</code> inputs</li>
             <li><a href="${migration}">REST API migration</a>: legacy endpoint mapping</li>
-            <li><a href="${docs}/reference.html">API reference</a>: <code>createPost</code>, <code>ShareMode</code>, <code>SchedulingType</code>, <code>PostStatus</code></li>
+            <li><a href="${docs}/reference.html">API reference</a>: <code>createPost</code>, <code>ImageAssetInput</code>, <code>VideoAssetInput</code>, <code>DocumentAssetInput</code>, <code>ShareMode</code>, <code>SchedulingType</code>, <code>PostStatus</code></li>
           </ul>`,
 };

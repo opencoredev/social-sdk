@@ -62,11 +62,12 @@
         "@context": "https://schema.org",
         "@type": "SoftwareSourceCode",
         "name": "Social SDK",
-        "description": "A typed TypeScript SDK for posting to X, LinkedIn, YouTube and five more social platforms, with its own result from each one.",
+        "identifier": "@opencoredev/social-sdk",
+        "description": "OpenCore's server-only @opencoredev/social-sdk TypeScript library for posting to X, LinkedIn, YouTube and five more social platforms on Node.js 22.12+ and Bun (not Discord Social SDK or social.plus).",
         "url": "https://social-sdk.dev/",
         "codeRepository": "https://github.com/opencoredev/social-sdk",
         "programmingLanguage": "TypeScript",
-        "runtimePlatform": "Node.js",
+        "runtimePlatform": "Node.js 22.12+, Bun",
         "license": "https://opensource.org/license/mit"
       }
     </script>
@@ -75,7 +76,8 @@
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "Social SDK",
-        "description": "An open-source TypeScript library for publishing, reading, comments, messages, and webhooks across Bluesky, Facebook, Instagram, LinkedIn, Threads, TikTok, X, and YouTube, with direct integrations or optional managed backends.",
+        "identifier": "@opencoredev/social-sdk",
+        "description": "OpenCore's server-only @opencoredev/social-sdk open-source TypeScript library for Node.js 22.12+ and Bun (not Discord Social SDK or social.plus) for publishing, reading, comments, messages, and webhooks across Bluesky, Facebook, Instagram, LinkedIn, Threads, TikTok, X, and YouTube, with direct integrations or optional managed backends.",
         "url": "https://social-sdk.dev/",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Node.js 22.12+, Bun",
@@ -327,6 +329,17 @@
         border: 2px solid var(--ink);
         border-radius: 10px;
         transform: rotate(0.4deg);
+      }
+      .install-note {
+        margin-top: 16px;
+        max-width: 60ch;
+        font-size: 14px;
+        line-height: 1.5;
+        color: var(--ink-soft);
+      }
+      .install-note code {
+        font-family: var(--mono);
+        font-size: 0.92em;
       }
       .install-line code {
         flex: 1;
@@ -1200,6 +1213,10 @@
               </div>
             </div>
           </div>
+          <p class="install-note">
+            OpenCore's server-only <code>@opencoredev/social-sdk</code> for Node.js 22.12+ and Bun
+            (not Discord Social SDK or social.plus).
+          </p>
         </header>
 
         <!-- ================= platforms ================= -->

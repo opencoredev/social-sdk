@@ -180,8 +180,11 @@ export function renderGuidesIndex(): string {
           <h2 id="tools">Tools</h2>
           <p>
             Estimate a month of posting with the <a href="/tools/api-cost-calculator">API cost
-            calculator</a>, or check a post against every platform's limits with the
-            <a href="/tools/platform-limits">post limits checker</a>. Both are listed under
+            calculator</a>, check a post against every platform's limits with the
+            <a href="/tools/platform-limits">post limits checker</a>, build UTF-8 byte-offset
+            facets with the <a href="/tools/bluesky-facets">Bluesky facets builder</a>, or split a
+            long draft across X, Bluesky, and Threads with the
+            <a href="/tools/thread-splitter">thread splitter</a>. All four live under
             <a href="/tools">tools</a>.
           </p>
           ${cloudCallout}
