@@ -3500,6 +3500,9 @@ export function youtube(
                     languageTag.test(language) &&
                     (value === null ||
                       (isJsonObject(value) &&
+                        Object.keys(value).every(
+                          (key) => key === "title" || key === "description",
+                        ) &&
                         isString(value["title"]) &&
                         value["title"] !== "" &&
                         (value["description"] === undefined || isString(value["description"])))),

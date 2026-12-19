@@ -141,7 +141,8 @@ export interface ScheduleStore {
   /**
    * Atomically reserves a queue slot for a job. Succeeds when the slot is free or its
    * holder no longer occupies it (cancelled or moved). A holder leased at `now` may be
-   * mid-move into the slot, so it keeps the slot until its lease expires.
+   * moving or retrying into the slot. Keep its reservation while the matching lease is
+   * live, even if a retry has not yet changed the job from completed to active.
    */
   reserveSlot(input: {
     readonly scope: string;
@@ -600,8 +601,9 @@ export function createKeyValueScheduleStore(
         if (
           holder === undefined ||
           (activeStatuses.has(holder.job.status) &&
-            ((holder.job.queueId === input.queueId && holder.job.runAt === input.at) ||
-              (leaseLive && lease.owner === owner.token)))
+            holder.job.queueId === input.queueId &&
+            holder.job.runAt === input.at) ||
+          (holder.job.status !== "cancelled" && leaseLive && lease.owner === owner.token)
         )
           return false;
 

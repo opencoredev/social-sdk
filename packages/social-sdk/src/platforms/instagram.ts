@@ -57,6 +57,7 @@ import { fetchWithoutRedirects } from "../transport/redirect.js";
 import { remainingBudget } from "../transport/budget.js";
 import { verifyMetaWebhook } from "../server/webhooks.js";
 import { directWebhooks, webhookCapability } from "./webhook-adapter.js";
+import { runClaimedWorkflow } from "./workflow-claim.js";
 
 function publishIssueMessage(value: string, path: string): string {
   switch (value) {
@@ -1748,6 +1749,8 @@ export interface InstagramWorkflow {
   readonly backend: string;
   readonly accountId: string;
   readonly childIds: readonly string[];
+  /** Total requested by a carousel, including children still being created. */
+  readonly expectedChildCount?: number;
   readonly parentId?: string;
   readonly nativeId?: string;
   /**
@@ -2377,9 +2380,37 @@ export function instagram(
     if (workflow.parentId)
       return publishContainer(account, workflow.parentId, context, workflow.id);
 
+    // The creator saves each child separately. Only a complete list can become a parent.
+    if (workflow.childIds.length < 2) return processing(account, workflow.id, "CREATING_CHILDREN");
+
+    if (
+      workflow.expectedChildCount === undefined ||
+      !Number.isInteger(workflow.expectedChildCount) ||
+      workflow.expectedChildCount > 20 ||
+      workflow.childIds.length > workflow.expectedChildCount
+    )
+      return {
+        ...processing(account, workflow.id, "UNVERIFIED_CHILD_COUNT"),
+        state: "unknown",
+        reason: "unmapped-state",
+        diagnostic: "Verify the requested carousel size before resuming this workflow.",
+      };
+
+    if (workflow.childIds.length < workflow.expectedChildCount)
+      return processing(account, workflow.id, "CREATING_CHILDREN");
+
     for (const child of workflow.childIds) {
       const childStatus = await status(child, context);
       const code = string(childStatus["status_code"]);
+
+      if (code === "ERROR" || code === "EXPIRED")
+        return {
+          ...processing(account, workflow.id, code),
+          state: "failed",
+          code: "media_error",
+          message: "Instagram carousel child failed or expired before publication.",
+          retryDisposition: { kind: "never" },
+        };
 
       if (code !== "FINISHED") return processing(account, workflow.id, code);
     }
@@ -2410,13 +2441,11 @@ export function instagram(
   ) => {
     if (!(await workflows.claim(workflow.id))) return processing(account, workflow.id, "CLAIMED");
 
-    try {
+    return runClaimedWorkflow(workflows, workflow.id, async () => {
       const current = (await workflows.get(workflow.id)) ?? workflow;
 
-      return await continueWorkflow(current, account, context);
-    } finally {
-      await workflows.release?.(workflow.id);
-    }
+      return continueWorkflow(current, account, context);
+    });
   };
 
   /** Validated container fields for a normalized target: the single container or carousel parent. */
@@ -3246,7 +3275,10 @@ export function instagram(
           accountId: target.account.accountId,
           childIds: [],
           caption: target.content.text ?? "",
-          ...definedFields({ parentFields: media.length > 1 ? plan : undefined }),
+          ...definedFields({
+            parentFields: media.length > 1 ? plan : undefined,
+            expectedChildCount: media.length > 1 ? media.length : undefined,
+          }),
           stage: "children",
         });
 
@@ -3318,9 +3350,12 @@ export function instagram(
           return { ...result, targetIndex: target.targetIndex };
         }
 
-        await workflows.update(workflow.id, { parentId: containerId, stage: "parent" });
+        const saved = await workflows.update(workflow.id, {
+          parentId: containerId,
+          stage: "parent",
+        });
 
-        const result = await publishContainer(target.account, containerId, context, workflow.id);
+        const result = await resumeWorkflow(saved, target.account, context);
 
         return { ...result, targetIndex: target.targetIndex };
       },
@@ -3769,6 +3804,7 @@ export function instagram(
           backend: account.backend,
           accountId: account.accountId,
           childIds: [...children],
+          expectedChildCount: children.length,
           caption,
           parentFields,
           stage: "children",

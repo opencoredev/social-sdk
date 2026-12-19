@@ -43,6 +43,8 @@ import {
   type MessageRecord,
 } from "./projections.js";
 import {
+  claimPublication,
+  publicationIdentity,
   deriveTargetIdempotencyKey,
   fingerprint,
   type IdempotencyClaim,
@@ -1186,25 +1188,28 @@ export function createSocial(
       schedule: target.schedule,
     }));
 
-    const payloadFingerprint = await fingerprint(targetViews);
+    const identity = await publicationIdentity(targetViews, config.idempotencyStore !== undefined);
 
     const scope = JSON.stringify([
       options?.authorization?.tenantId ?? "credential-ready",
       "posts.publish",
     ]);
 
-    return { targets: plan.targets, payloadFingerprint, scope };
+    return { targets: plan.targets, ...identity, scope };
   }
 
   /**
    * Publishes one chained sequence item as a separate request per destination, each under
-   * `${itemKey}:${targetKey}`. Outcome indexes are positions in `submitted`. A destination
+   * `${itemKey}:${targetKey}`. Indexes refer to the original item. A destination
    * whose request throws gets a `not-submitted` outcome; the item throws only when every
    * destination does.
    */
   async function publishDestinations(
     item: KeyedPublishRequest,
-    submitted: readonly { readonly target: PublishRequest["targets"][number] }[],
+    submitted: readonly {
+      readonly target: PublishRequest["targets"][number];
+      readonly targetIndex: number;
+    }[],
     options: PublishCallOptions | undefined,
   ): Promise<PublishResult> {
     const outcomes: DeliveryOutcome[] = [];
@@ -1212,7 +1217,10 @@ export function createSocial(
     const publications: string[] = [];
     let refusal: SocialError | undefined;
 
-    for (const [position, { target }] of submitted.entries()) {
+    for (const { target, targetIndex } of submitted) {
+      const atDestination = (issue: PreparationIssue) =>
+        issue.targetIndex === undefined ? issue : { ...issue, targetIndex };
+
       try {
         const single = await publish(
           {
@@ -1224,10 +1232,15 @@ export function createSocial(
         );
 
         publications.push(single.publication.publicationId);
-        outcomes.push(...single.outcomes.map((outcome) => ({ ...outcome, targetIndex: position })));
-        warnings.push(
-          ...(single.warnings ?? []).map((warning) => ({ ...warning, targetIndex: position })),
-        );
+
+        for (const outcome of single.outcomes)
+          outcomes.push(
+            outcome.state === "not-submitted" && outcome.issues !== undefined
+              ? { ...outcome, targetIndex, issues: outcome.issues.map(atDestination) }
+              : { ...outcome, targetIndex },
+          );
+
+        warnings.push(...(single.warnings ?? []).map((warning) => ({ ...warning, targetIndex })));
       } catch (error) {
         if (!(error instanceof SocialError)) throw error;
 
@@ -1242,10 +1255,10 @@ export function createSocial(
                 : error.code === "idempotency_conflict"
                   ? "idempotency-conflict"
                   : "before-submission",
-          targetIndex: position,
+          targetIndex,
           account: target.account,
           observedAt: clock().toISOString(),
-          ...definedFields({ issues: error.issues }),
+          ...definedFields({ issues: error.issues?.map(atDestination) }),
         });
       }
     }
@@ -1512,7 +1525,14 @@ export function createSocial(
 
             if (staging !== undefined) staging.enteredAdapter = true;
 
-            return posts.publishTarget(dispatched, context);
+            try {
+              return await posts.publishTarget(dispatched, context);
+            } catch (error) {
+              if (error instanceof SocialError) throw error;
+
+              // A raw rejection after dispatch cannot confirm that the write failed.
+              return outcomeFromError(undefined, target, observedAt());
+            }
           },
         );
 
@@ -1607,16 +1627,23 @@ export function createSocial(
       });
 
     await authorizeRequest(request, executionOperation, options, correlationId);
-    const plan = await planPublication(request, options, correlationId, "execute");
+    let plan = await planPublication(request, options, correlationId, "execute");
     let claim: IdempotencyClaim | undefined;
 
     if (request.idempotencyKey !== undefined && config.idempotencyStore !== undefined) {
-      claim = await config.idempotencyStore.claim({
-        scope: plan.scope,
-        key: request.idempotencyKey,
-        fingerprint: plan.payloadFingerprint,
-        targetKeys: plan.targets.map((target) => target.targetKey),
-      });
+      const result = await claimPublication(
+        config.idempotencyStore,
+        {
+          scope: plan.scope,
+          key: request.idempotencyKey,
+          fingerprint: plan.payloadFingerprint,
+          targetKeys: plan.targets.map((target) => target.targetKey),
+        },
+        plan.legacyFingerprint,
+      );
+
+      claim = result.claim;
+      plan = { ...plan, payloadFingerprint: result.payloadFingerprint };
 
       if (claim.kind === "conflict") {
         throw new SocialError({
@@ -2299,13 +2326,9 @@ export function createSocial(
           const observedAt = clock().toISOString();
           const sent = new Set(submitted.map((entry) => entry.targetIndex));
 
-          // Report every destination: remap submitted outcomes to the item's target order and
-          // mark destinations whose previous link was not published as never submitted.
+          // Include destinations whose previous link was not published.
           const outcomes: DeliveryOutcome[] = [
-            ...result.outcomes.map((outcome) => ({
-              ...outcome,
-              targetIndex: submitted[outcome.targetIndex]?.targetIndex ?? outcome.targetIndex,
-            })),
+            ...result.outcomes,
             ...original.flatMap((target, targetIndex): DeliveryOutcome[] =>
               sent.has(targetIndex)
                 ? []
@@ -2330,12 +2353,7 @@ export function createSocial(
             ),
           ].sort((left, right) => left.targetIndex - right.targetIndex);
 
-          const warnings = result.warnings?.map((warning) => ({
-            ...warning,
-            targetIndex: submitted[warning.targetIndex]?.targetIndex ?? warning.targetIndex,
-          }));
-
-          result = { ...result, status: "partial", outcomes, ...definedFields({ warnings }) };
+          result = { ...result, status: "partial", outcomes };
         }
 
         results.push(result);

@@ -1380,6 +1380,9 @@ export class SocialScheduler {
     const revisions = new Map(input.job.lanes.map((lane) => [lane.id, lane.revision]));
 
     const updated = await this.#mutate(input.key, (current) => {
+      // Another caller may already have confirmed cancellation and freed this slot.
+      if (current.status === "cancelled") return undefined;
+
       let saved = false;
 
       // A confirmed withdrawal is a provider fact, so it is saved even if this operation lost
@@ -1430,7 +1433,9 @@ export class SocialScheduler {
       };
     });
 
-    return { job: updated?.job ?? input.job, unresolved };
+    const job = updated?.job ?? input.job;
+
+    return { job, unresolved: job.status === "cancelled" ? [] : unresolved };
   }
 
   /**
@@ -1516,6 +1521,8 @@ export class SocialScheduler {
     if (stored === undefined || stored.job.lease?.owner !== key.leaseOwner) return;
 
     const options = definedFields({ authorization: stored.job.authorization });
+    const releasedQueue = stored.job.status === "completed" ? stored.job.queueId : undefined;
+    let reserved = false;
 
     for (const lane of stored.job.lanes)
       for (const [stepIndex, step] of lane.steps.entries()) {
@@ -1527,6 +1534,21 @@ export class SocialScheduler {
         )
           continue;
 
+        // Completion frees the slot. Reserve it under this lease before reactivating
+        // the job, so another schedule cannot take it while the retry is in flight.
+        if (releasedQueue !== undefined && !reserved) {
+          reserved = await this.#store.reserveSlot({
+            scope: key.scope,
+            queueId: releasedQueue,
+            at: stored.job.runAt,
+            jobId: key.id,
+            token: key.leaseOwner,
+            now: this.#clock().toISOString(),
+          });
+
+          if (!reserved) throw invalid("The original queue slot is no longer available");
+        }
+
         // Marking the step in flight is the retry's dispatch fence, as in `#advance`: a
         // cancel that lands first makes this write fail, and one that lands during the
         // retry reports the step as unresolved instead of finalizing around it.
@@ -1536,7 +1558,7 @@ export class SocialScheduler {
             current.status === "cancelled" || current.status === "cancel-unresolved"
               ? undefined
               : withStep({
-                  job: current,
+                  job: reserved ? { ...current, status: "running" } : current,
                   laneId: lane.id,
                   stepIndex,
                   update: (saved) =>

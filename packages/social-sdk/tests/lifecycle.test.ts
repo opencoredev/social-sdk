@@ -127,47 +127,49 @@ test("lifecycle denies unauthorized references, wrong kinds, shared records and 
   }
 });
 
-test("Post for Me cancellation preserves schedule and content while reverting to draft", async () => {
-  const calls: string[] = [];
-  const media = [{ url: "https://cdn.example/photo.jpg" }];
+for (const caption of ["caption", ""]) {
+  test(`Post for Me preserves schedule and media when reverting caption "${caption}" to draft`, async () => {
+    const calls: string[] = [];
+    const media = [{ url: "https://cdn.example/photo.jpg" }];
 
-  const social = createSocial({
-    backend: postForMe({
-      apiKey: "fixture",
-      clock: now,
-      fetch: async (_url, init) => {
-        calls.push(init?.method ?? "GET");
+    const social = createSocial({
+      backend: postForMe({
+        apiKey: "fixture",
+        clock: now,
+        fetch: async (_url, init) => {
+          calls.push(init?.method ?? "GET");
 
-        if (init?.method === "PUT") {
-          assert.deepEqual(JSON.parse(String(init.body)), {
-            caption: "caption",
-            social_accounts: ["account"],
+          if (init?.method === "PUT") {
+            assert.deepEqual(JSON.parse(String(init.body)), {
+              caption,
+              social_accounts: ["account"],
+              scheduled_at: at,
+              isDraft: true,
+              media,
+            });
+
+            return Response.json({ id: "record", status: "draft" });
+          }
+
+          return Response.json({
+            id: "record",
+            status: "scheduled",
             scheduled_at: at,
-            isDraft: true,
+            caption,
             media,
+            social_accounts: [{ id: "account", platform: "threads" }],
           });
+        },
+      }),
+    });
 
-          return Response.json({ id: "record", status: "draft" });
-        }
-
-        return Response.json({
-          id: "record",
-          status: "scheduled",
-          scheduled_at: at,
-          caption: "caption",
-          media,
-          social_accounts: [{ id: "account", platform: "threads" }],
-        });
-      },
-    }),
+    assert.deepEqual(await social.posts.cancelScheduled(job), {
+      state: "cancelled",
+      backendRecord: "retained",
+    });
+    assert.deepEqual(calls, ["GET", "PUT"]);
   });
-
-  assert.deepEqual(await social.posts.cancelScheduled(job), {
-    state: "cancelled",
-    backendRecord: "retained",
-  });
-  assert.deepEqual(calls, ["GET", "PUT"]);
-});
+}
 
 test("backend record deletion accepts drafts only and checks provider confirmation", async () => {
   for (const status of ["draft", "scheduled", "processed"]) {

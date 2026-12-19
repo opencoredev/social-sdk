@@ -261,7 +261,8 @@ export function postForMeLifecycle(request: Request, now: () => string): RecordL
       }
 
       const body = {
-        caption: string(record["caption"]),
+        // A media-only schedule has an empty caption. Missing or malformed fields still fail.
+        caption: record["caption"] === "" ? "" : string(record["caption"]),
         social_accounts: [ref.accountId],
         scheduled_at: scheduledAt,
         isDraft: true,

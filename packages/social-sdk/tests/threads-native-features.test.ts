@@ -436,3 +436,53 @@ test("Threads autoPublishText sends auto_publish_text, skips threads_publish and
     ["options.auto_publish_text"],
   );
 });
+
+for (const committed of [false, true]) {
+  test(`Threads keeps a confirmed post on final save failure (committed=${committed})`, async () => {
+    const { posts, store, seen } = publishing({
+      id: "native-1",
+      crossreshare_to_ig_status: "FAILED",
+    });
+
+    const update = store.update.bind(store);
+
+    store.update = async (id, patch) => {
+      if (!patch.nativeId) return update(id, patch);
+
+      if (committed) await update(id, patch);
+      throw new Error("workflow save failed");
+    };
+
+    const outcome = await posts.publishTarget(target({ media: [image, image] }, {}), context);
+    assert.ok(outcome.state === "published");
+    assert.equal(outcome.post.postId, "native-1");
+    assert.equal(outcome.backendState, "PUBLISHED_WORKFLOW_SAVE_FAILED");
+    assert.equal(outcome.issues?.[0]?.code, "FAILED");
+    assert.ok(outcome.delivery);
+    const saved = await store.get(outcome.delivery.deliveryId);
+    assert.equal(saved?.stage, committed ? "published" : "unknown");
+    const observed = await posts.getDelivery?.(outcome.delivery, context);
+    assert.equal(observed?.state, committed ? "published" : "unknown");
+    assert.equal(seen.filter(({ url }) => url.pathname.endsWith("/threads_publish")).length, 1);
+  });
+}
+
+test("Threads keeps a confirmed post and Story warning when claim release fails", async () => {
+  const { posts, store } = publishing({ id: "native-1", crossreshare_to_ig_status: "FAILED" });
+  const release = store.release.bind(store);
+
+  store.release = async (id) => {
+    await release(id);
+    throw new Error("release acknowledgement lost");
+  };
+
+  const outcome = await posts.publishTarget(target({ media: [image, image] }, {}), context);
+  assert.ok(outcome.state === "published");
+  assert.equal(outcome.post.postId, "native-1");
+  assert.ok(outcome.delivery);
+  assert.deepEqual(
+    outcome.issues?.map((issue) => issue.code),
+    ["FAILED", "workflow.claim_release_failed"],
+  );
+  assert.equal((await posts.getDelivery?.(outcome.delivery, context))?.state, "published");
+});

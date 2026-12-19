@@ -1,9 +1,11 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  bytes,
   connectedAccountRef,
   createSocial,
   defineAdapter,
+  platformPostRef,
   type CapabilityManifest,
   type ConnectedAccountRef,
   type DeliveryOutcome,
@@ -12,6 +14,7 @@ import {
 } from "../src/index.js";
 import { zernio } from "../src/cloud/zernio.js";
 import { postForMe } from "../src/cloud/post-for-me.js";
+import { localMediaStaging } from "../src/media-staging.js";
 import { outcomeRecovery } from "../src/server/index.js";
 import { MemoryIdempotencyStore } from "../src/testing/index.js";
 
@@ -104,6 +107,68 @@ const item = (text: string, accounts = [alice, bob]) => ({
 });
 
 describe("multi-destination reply chains", () => {
+  test("a post made from a connected account is a valid reply parent", () => {
+    const { adapter } = chainAdapter();
+    const social = createSocial({ backend: adapter });
+    const parent = platformPostRef({ ...alice, postId: "root" });
+
+    assert.equal(parent.kind, "platform-post");
+    assert.equal(social.posts.prepare({ ...item("reply", [alice]), replyTo: parent }).ok, true);
+  });
+
+  for (const skipAlice of [false, true]) {
+    test(`a staging issue points to Bob's original index (skip Alice: ${skipAlice})`, async () => {
+      const { adapter, sent } = chainAdapter(
+        (target) => skipAlice && target.account.accountId === "alice",
+      );
+
+      const social = createSocial({
+        backend: {
+          ...adapter,
+          capabilities: {
+            ...manifest,
+            capabilities: manifest.capabilities.map((capability) => ({
+              ...capability,
+              constraints: { mediaSources: ["https-url"] },
+            })),
+          },
+        },
+        mediaStaging: localMediaStaging({
+          origin: "https://media.example.com",
+          async stageMedia(_, context) {
+            if (context.account.accountId === "bob") throw new Error("staging unavailable");
+
+            return { url: "https://media.example.com/alice.png" };
+          },
+        }),
+      });
+
+      const source = await bytes(new Uint8Array([1, 2, 3]));
+
+      const result = await social.posts.publishSequence({
+        idempotencyKey: "thread-staging",
+        replyToPrevious: true,
+        stopOnFailure: false,
+        items: [
+          item("root"),
+          {
+            ...item("reply"),
+            content: { text: "reply", media: [{ kind: "image", mimeType: "image/png", source }] },
+          },
+        ],
+      });
+
+      const reply = result.items[1]?.outcomes[1];
+
+      assert.equal(reply?.state, "not-submitted");
+      assert.equal(reply.account.accountId, "bob");
+      assert.equal(reply.targetIndex, 1);
+      assert.equal(reply.issues?.[0]?.code, "media.staging_failed");
+      assert.equal(reply.issues?.[0]?.targetIndex, 1);
+      assert.deepEqual(chains(sent)["bob"], [["root", undefined]]);
+    });
+  }
+
   test("each destination replies to its own previous post", async () => {
     const { adapter, sent } = chainAdapter();
     const social = createSocial({ backend: adapter });
