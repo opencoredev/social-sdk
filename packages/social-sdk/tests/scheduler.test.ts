@@ -152,6 +152,77 @@ function publication(key: string, ...accounts: root.ConnectedAccountRef[]): Publ
 
 const inOneHour = { kind: "instant" as const, at: "2026-03-01T11:00:00Z" };
 
+test("a completed retry cannot reuse a slot occupied by another job", async () => {
+  const h = harness({ native: true });
+
+  const schedule = (id: string) =>
+    h.scheduler.schedule({
+      id,
+      work: { kind: "publish", request: publication(id, xAccount) },
+      at: { kind: "queue", queueId: "daily", timeZone: "UTC", slots: [{ time: "11:00" }] },
+    });
+
+  h.mock.testing.setScenario("expired-permission");
+  const first = await schedule("first");
+  await h.scheduler.runDue();
+  assert.equal((await h.scheduler.get(first.id))?.status, "completed");
+  h.mock.testing.setScenario("immediate-text-success");
+  const second = await schedule("second");
+  assert.equal(second.runAt, first.runAt);
+  await h.scheduler.runDue();
+
+  await assert.rejects(h.scheduler.retryFailed(first.id), { code: "invalid_input" });
+  assert.equal(h.publishes().length, 2);
+  assert.equal((await h.scheduler.get(first.id))?.status, "completed");
+  assert.equal((await h.scheduler.cancel(second.id)).state, "cancelled");
+  assert.equal((await h.scheduler.retryFailed(first.id))?.status, "scheduled");
+  assert.equal(h.publishes().length, 3);
+  assert.notEqual((await schedule("third")).runAt, first.runAt);
+});
+
+test("a late cancellation failure cannot undo another caller's confirmation", async () => {
+  const h = harness({ native: true });
+  const posts = h.mock.posts;
+  assert.ok(posts !== undefined);
+
+  const job = await h.scheduler.schedule({
+    work: { kind: "publish", request: publication("overlap", xAccount) },
+    at: inOneHour,
+  });
+
+  await h.scheduler.runDue();
+  let calls = 0;
+  let enter = () => {};
+  let release = () => {};
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const resume = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  posts.cancelScheduled = async () => {
+    if (++calls === 1) {
+      enter();
+      await resume;
+      throw new Error("unconfirmed");
+    }
+
+    return { state: "cancelled", backendRecord: "retained" };
+  };
+
+  const slow = h.scheduler.cancel(job.id);
+  await entered;
+  try {
+    assert.equal((await h.scheduler.cancel(job.id)).state, "cancelled");
+  } finally {
+    release();
+  }
+  assert.equal((await slow).state, "cancelled");
+  assert.equal((await h.scheduler.get(job.id))?.status, "cancelled");
+  assert.equal(calls, 2);
+});
+
 test("a reschedule whose lease is revoked before it commits reports in-flight and frees its slot", async () => {
   let now = start;
   const clock = () => now;
@@ -1285,6 +1356,31 @@ describe("key-value schedule store", () => {
       updatedAt: start.toISOString(),
     };
   }
+
+  test("a retry owns its slot between reservation and reactivation until its lease expires", async () => {
+    const store = createKeyValueScheduleStore(new MemoryKeyValueStore());
+    const job = sampleJob("retry");
+    const lease = { owner: "retry-lease", until: "2026-03-01T10:05:00.000Z" };
+    await store.create({ ...job, status: "completed", queueId: "daily", lease });
+    const slot = { scope: job.scope, queueId: "daily", at: job.runAt, now: job.createdAt };
+    const other = { ...slot, jobId: "other", token: "other" };
+
+    assert.equal(await store.reserveSlot({ ...slot, jobId: job.id, token: lease.owner }), true);
+    assert.equal(await store.reserveSlot(other), false);
+    assert.equal(await store.reserveSlot({ ...other, now: lease.until }), true);
+    assert.equal((await store.get(job))?.job.lease, undefined);
+  });
+
+  test("confirmed cancellation frees a reservation even with a live lease", async () => {
+    const store = createKeyValueScheduleStore(new MemoryKeyValueStore());
+    const job = sampleJob("cancel");
+    const lease = { owner: "holder", until: "2026-03-01T10:05:00.000Z" };
+    const slot = { scope: job.scope, queueId: "daily", at: job.runAt, now: job.createdAt };
+
+    assert.equal(await store.reserveSlot({ ...slot, jobId: job.id, token: lease.owner }), true);
+    await store.create({ ...job, status: "cancelled", queueId: "daily", lease });
+    assert.equal(await store.reserveSlot({ ...slot, jobId: "next", token: "next" }), true);
+  });
 
   test("a second operation on a leased job's ID cannot take or free its reservation", async () => {
     const store = createKeyValueScheduleStore(new MemoryKeyValueStore());

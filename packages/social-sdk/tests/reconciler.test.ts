@@ -85,6 +85,47 @@ test("identical failures get distinct persisted retry attempts and provider keys
   assert.notEqual(first.outcomes[0]?.retryAttemptId, second.outcomes[0]?.retryAttemptId);
 });
 
+test("polling and replay preserve the accepted retry attempt", async () => {
+  const accepted: DeliveryOutcome = {
+    state: "accepted",
+    targetIndex: 0,
+    account: account("a"),
+    observedAt,
+    delivery: deliveryRef("a", "delivery-a"),
+  };
+  let sends = 0;
+
+  const { adapter } = programmableAdapter({
+    publish: () =>
+      ++sends === 1
+        ? {
+            ...accepted,
+            state: "failed",
+            code: "rate_limited",
+            message: "fixture",
+            retryDisposition: { kind: "after-delay", delayMs: 0 },
+          }
+        : accepted,
+    poll: () => ({ ...accepted, state: "processing" }),
+  });
+
+  const social = createSocial({
+    recovery: outcomeRecovery(),
+    backend: adapter,
+    idempotencyStore: new MemoryIdempotencyStore(),
+  });
+
+  await social.posts.publish(request("a"));
+  const retry = await social.posts.retryFailed(request("a"));
+  const id = retry.outcomes[0]?.retryAttemptId;
+  assert.ok(id);
+  const polled = await social.posts.reconcile(request("a"));
+  assert.equal(polled.outcomes[0]?.state, "processing");
+  assert.equal(polled.outcomes[0]?.retryAttemptId, id);
+  assert.equal((await social.posts.publish(request("a"))).outcomes[0]?.retryAttemptId, id);
+  assert.equal(sends, 2);
+});
+
 test("conflicting delivery identity and malformed poll results preserve the saved claim", async () => {
   const accepted: DeliveryOutcome = {
     state: "accepted",
@@ -201,6 +242,37 @@ function request(...accountIds: string[]): PublishRequest {
 }
 
 describe("core reconcile", () => {
+  test("reconciliation polls the same adapter instance as direct delivery reads", async () => {
+    const delivery = deliveryRef("a", "delivery-a");
+    const base = { account: account("a"), targetIndex: 0, observedAt, delivery };
+
+    const posts = {
+      post: platformPostRef({ backend: "default", platform: "x", accountId: "a", postId: "p" }),
+      prepareTarget: () => [],
+      async publishTarget(): Promise<DeliveryOutcome> {
+        return { ...base, state: "accepted" };
+      },
+      async getDelivery(): Promise<DeliveryOutcome> {
+        return { ...base, state: "published", post: this.post };
+      },
+    };
+
+    const social = createSocial({
+      recovery: outcomeRecovery(),
+      backend: defineAdapter({ id: "test", capabilities: manifest, posts }),
+      idempotencyStore: new MemoryIdempotencyStore(),
+    });
+
+    await social.posts.publish(request("a"));
+    const direct = await social.posts.getDelivery(delivery);
+    const reconciled = await social.posts.reconcile(request("a"));
+
+    assert.equal(direct.state, "published");
+    assert.deepEqual(reconciled.pollErrors, []);
+    assert.deepEqual(reconciled.outcomes, [direct]);
+    assert.deepEqual((await social.posts.publish(request("a"))).outcomes, [direct]);
+  });
+
   test("settles a pending delivery through the durable SQL idempotency store", async () => {
     const stores = createSqlStores({
       executor: createSqliteExecutor(new DatabaseSync(":memory:")),

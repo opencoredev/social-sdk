@@ -538,6 +538,38 @@ for (const resource of ["playlists", "playlistItems"] as const) {
   });
 }
 
+it("rejects unsupported localization fields before writing a video", async () => {
+  let writes = 0;
+
+  const adapter = youtube({
+    auth: { accessToken: "test", channelId: "channel1" },
+    fetch: async (_input, init) => {
+      if (init?.method === "PUT") {
+        writes += 1;
+
+        return Response.json({ id: "video1" });
+      }
+
+      return Response.json({ items: [video] });
+    },
+  });
+
+  const native = adapter.native;
+  assert.ok(native);
+  await assert.rejects(
+    native.updateVideo({
+      videoId: "video1",
+      body: {
+        snippet: { defaultLanguage: "en" },
+        localizations: { fr: { title: "Titre", extra: "unsupported" } },
+      },
+      context: context(),
+    }),
+    { code: "invalid_input" },
+  );
+  assert.equal(writes, 0);
+});
+
 it("video patches write only mutable fields, clear null fields, and clear schedules for public privacy", async () => {
   let written: unknown;
 

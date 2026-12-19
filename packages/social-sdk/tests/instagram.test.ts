@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { it } from "node:test";
+import { object, string } from "../src/transport/validation.js";
 import {
   instagram,
   type InstagramWorkflow,
@@ -1248,4 +1249,180 @@ it("sends Unified Login messaging to graph.facebook.com/{ig-user-id} [feature:in
       ?.availability,
     "available",
   );
+});
+
+const workflowAccount = connectedAccountRef({
+  backend: "instagram",
+  platform: "instagram",
+  accountId: "ig1",
+});
+
+function publishingWorkflow(store: TestWorkflowStore, fetch: typeof globalThis.fetch) {
+  const adapter = instagram({
+    auth: { accessToken: "fixture", accountId: workflowAccount.accountId },
+    workflowStore: store,
+    fetch,
+  });
+
+  const posts = adapter.posts;
+  assert.ok(posts);
+
+  return posts;
+}
+
+function workflowTarget(count: number) {
+  return target(
+    workflowAccount,
+    Array.from({ length: count }, (_, i) => ({
+      kind: "image",
+      source: { kind: "https-url", url: `https://cdn.example/${i}.jpg` },
+      mimeType: "image/jpeg",
+      width: 1080,
+      height: 1080,
+    })),
+  );
+}
+
+it("waits for all requested Instagram carousel children before a worker creates the parent", async () => {
+  const store = new TestWorkflowStore();
+  const parents: string[] = [];
+  let children = 0;
+  let publishes = 0;
+
+  const fetcher: typeof fetch = async (input, init) => {
+    if (String(input).endsWith("/media")) {
+      const body = object(await new Response(init?.body).json());
+
+      if (body["media_type"] === "CAROUSEL") {
+        parents.push(string(body["children"]));
+
+        return Response.json({ id: "parent" });
+      }
+
+      return Response.json({ id: `c${++children}` });
+    }
+
+    if (String(input).endsWith("/media_publish")) {
+      publishes++;
+
+      return Response.json({ id: "confirmed" });
+    }
+
+    return Response.json({ status_code: "FINISHED" });
+  };
+
+  const worker = publishingWorkflow(store, fetcher);
+  const update = store.update.bind(store);
+  let resumed: string | undefined;
+
+  store.update = async (id, patch) => {
+    const row = await update(id, patch);
+
+    if (patch.childIds?.length === 2) {
+      const outcome = await worker.getDelivery?.(
+        { ...workflowAccount, kind: "delivery", deliveryId: id },
+        context(),
+      );
+
+      resumed = outcome?.state;
+    }
+
+    return row;
+  };
+
+  const creator = publishingWorkflow(store, fetcher);
+  const result = await creator.publishTarget(workflowTarget(3), context());
+  assert.deepEqual(parents, ["c1,c2,c3"]);
+  assert.equal(resumed, "processing");
+  assert.equal(result.state, "published");
+  assert.equal(publishes, 1);
+});
+
+it("serializes the first Instagram single-image publish with delivery recovery", async () => {
+  const store = new TestWorkflowStore();
+  let reads = 0;
+  let publishes = 0;
+  let resumed: string | undefined;
+
+  const fetcher: typeof fetch = async (input) => {
+    if (String(input).endsWith("/media")) return Response.json({ id: "container" });
+
+    if (String(input).endsWith("/media_publish")) {
+      publishes++;
+
+      return Response.json({ id: "confirmed" });
+    }
+
+    if (++reads === 1) {
+      const [deliveryId] = store.rows.keys();
+      assert.ok(deliveryId);
+
+      const outcome = await worker.getDelivery?.(
+        { ...workflowAccount, kind: "delivery", deliveryId },
+        context(),
+      );
+
+      resumed = outcome?.backendState;
+    }
+
+    return Response.json({ status_code: "FINISHED" });
+  };
+
+  const worker = publishingWorkflow(store, fetcher);
+  const creator = publishingWorkflow(store, fetcher);
+  const result = await creator.publishTarget(workflowTarget(1), context());
+  assert.equal(publishes, 1);
+  assert.equal(resumed, "CLAIMED");
+  assert.equal(result.state, "published");
+  assert.equal(store.claims.size, 0);
+});
+
+for (const status of ["ERROR", "EXPIRED"]) {
+  it(`fails an Instagram carousel when a child reports ${status}`, async () => {
+    let writes = 0;
+
+    const posts = publishingWorkflow(new TestWorkflowStore(), async (input, init) => {
+      if (init?.method === "POST") return Response.json({ id: `c${++writes}` });
+
+      const isSecondChild = new URL(String(input)).pathname.endsWith("/c2");
+
+      return Response.json({ status_code: isSecondChild ? status : "FINISHED" });
+    });
+
+    const result = await posts.publishTarget(workflowTarget(2), context());
+    assert.ok(result.state === "failed");
+    assert.equal(result.code, "media_error");
+    assert.equal(result.backendState, status);
+    assert.equal(result.retryDisposition.kind, "never");
+    assert.ok(result.delivery);
+    assert.equal(writes, 2);
+  });
+}
+
+it("keeps the confirmed Instagram post and provider warnings when claim release fails", async () => {
+  const store = new TestWorkflowStore();
+
+  store.release = async (id) => {
+    store.claims.delete(id);
+    throw new Error("release acknowledgement lost");
+  };
+
+  const posts = publishingWorkflow(store, async (input, init) => {
+    if (String(input).endsWith("/media_publish"))
+      return Response.json({ id: "confirmed", config_issue: "CAPTION_NOT_ATTACHED" });
+
+    if (init?.method === "POST") return Response.json({ id: "container" });
+
+    return Response.json({ status_code: "FINISHED" });
+  });
+
+  const result = await posts.publishTarget(workflowTarget(2), context());
+  assert.ok(result.state === "published");
+  assert.equal(result.post.postId, "confirmed");
+  assert.ok(result.delivery);
+  assert.deepEqual(
+    result.issues?.map((issue) => issue.code),
+    ["CAPTION_NOT_ATTACHED", "workflow.claim_release_failed"],
+  );
+  assert.equal((await posts.getDelivery?.(result.delivery, context()))?.state, "published");
 });
