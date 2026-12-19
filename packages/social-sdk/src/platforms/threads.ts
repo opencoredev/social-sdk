@@ -2490,9 +2490,7 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
 
       if (!(await store.claim(id))) return processing(a, id, "CLAIMED");
 
-      return runClaimedWorkflow(store, id, async () =>
-        resume((await store.get(id)) ?? w, a, c),
-      );
+      return runClaimedWorkflow(store, id, async () => resume((await store.get(id)) ?? w, a, c));
     },
     async quotePost({ account, postId, text, context }) {
       authorize(account, "threads.posts.quote");

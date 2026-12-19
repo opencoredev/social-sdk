@@ -93,6 +93,7 @@ test("polling and replay preserve the accepted retry attempt", async () => {
     observedAt,
     delivery: deliveryRef("a", "delivery-a"),
   };
+
   let sends = 0;
 
   const { adapter } = programmableAdapter({

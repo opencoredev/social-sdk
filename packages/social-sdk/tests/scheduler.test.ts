@@ -193,10 +193,13 @@ test("a late cancellation failure cannot undo another caller's confirmation", as
   await h.scheduler.runDue();
   let calls = 0;
   let enter = () => {};
+
   let release = () => {};
+
   const entered = new Promise<void>((resolve) => {
     enter = resolve;
   });
+
   const resume = new Promise<void>((resolve) => {
     release = resolve;
   });
@@ -213,11 +216,13 @@ test("a late cancellation failure cannot undo another caller's confirmation", as
 
   const slow = h.scheduler.cancel(job.id);
   await entered;
+
   try {
     assert.equal((await h.scheduler.cancel(job.id)).state, "cancelled");
   } finally {
     release();
   }
+
   assert.equal((await slow).state, "cancelled");
   assert.equal((await h.scheduler.get(job.id))?.status, "cancelled");
   assert.equal(calls, 2);

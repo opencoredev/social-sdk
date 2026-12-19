@@ -150,6 +150,7 @@ export function executionOperationFor(request: PublishRequest): "posts.publish" 
 export interface PublicationPlan {
   readonly targets: readonly PreparedPublishTarget[];
   readonly payloadFingerprint: string;
+  readonly legacyFingerprint?: string;
   readonly scope: string;
 }
 

@@ -371,6 +371,9 @@ export function decodeOutcome(value: JsonField, path: string): DeliveryOutcome {
     account: decodeAccount(o["account"], `${path}.account`),
     observedAt: str(o["observedAt"], `${path}.observedAt`),
     ...definedFields({
+      issues: optional(o["issues"], `${path}.issues`, (issues, at) =>
+        list(issues, at, decodeIssue),
+      ),
       delivery: optional(o["delivery"], `${path}.delivery`, decodeDeliveryRef),
       backendState: optStr(o["backendState"], `${path}.backendState`),
       retryAttemptId: optStr(o["retryAttemptId"], `${path}.retryAttemptId`),
@@ -400,11 +403,6 @@ export function decodeOutcome(value: JsonField, path: string): DeliveryOutcome {
           "capacity",
           "before-submission",
         ]),
-        ...definedFields({
-          issues: optional(o["issues"], `${path}.issues`, (issues, at) =>
-            list(issues, at, decodeIssue),
-          ),
-        }),
       };
     case "scheduled":
       return { ...base, state, job: decodeJobRef(o["job"], `${path}.job`) };
@@ -425,9 +423,6 @@ export function decodeOutcome(value: JsonField, path: string): DeliveryOutcome {
         post: decodePostRef(o["post"], `${path}.post`),
         ...definedFields({
           url: optStr(o["url"], `${path}.url`),
-          issues: optional(o["issues"], `${path}.issues`, (issues, at) =>
-            list(issues, at, decodeIssue),
-          ),
         }),
       };
     case "failed":

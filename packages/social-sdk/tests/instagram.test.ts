@@ -353,9 +353,16 @@ it("reconstructs a carousel workflow and resumes without recreating children", a
   assert.equal(calls.filter((x) => x.includes("POST") && x.endsWith("/media")).length, 3);
 });
 
-it("polls a single video workflow through getDelivery and publishes after FINISHED", async () => {
+it("retains a pending video delivery after a lost release acknowledgement and publishes after FINISHED", async () => {
   const store = new TestWorkflowStore();
   let statusCode = "IN_PROGRESS";
+
+  store.release = async (id) => {
+    store.claims.delete(id);
+
+    if (statusCode === "IN_PROGRESS") throw new Error("release acknowledgement lost");
+  };
+
   const calls: Array<{ method: string; body: string }> = [];
 
   const adapter = instagram({
@@ -394,6 +401,7 @@ it("polls a single video workflow through getDelivery and publishes after FINISH
 
   const deliveryId = pending?.delivery?.deliveryId;
   assert.equal(pending?.state, "processing");
+  assert.equal(pending.issues?.[0]?.code, "workflow.claim_release_failed");
   assert.ok(deliveryId);
   assert.equal(deliveryId, [...store.rows.keys()][0]);
   statusCode = "FINISHED";
@@ -415,6 +423,31 @@ it("polls a single video workflow through getDelivery and publishes after FINISH
   assert.ok(
     calls.some(({ method, body }) => method === "POST" && body.includes("video-container")),
   );
+});
+
+it("does not publish a legacy carousel until its requested size is verified", async () => {
+  const store = new TestWorkflowStore();
+  let requests = 0;
+
+  const posts = publishingWorkflow(store, async () => {
+    requests++;
+
+    return Response.json({ status_code: "FINISHED" });
+  });
+
+  const row = await store.create({
+    backend: workflowAccount.backend,
+    accountId: workflowAccount.accountId,
+    childIds: ["c1", "c2"],
+    caption: "three photos",
+    stage: "children",
+  });
+
+  const delivery = { ...workflowAccount, kind: "delivery" as const, deliveryId: row.id };
+  const result = await posts.getDelivery?.(delivery, context());
+  assert.equal(result?.state, "unknown");
+  assert.equal(result?.delivery?.deliveryId, row.id);
+  assert.equal(requests, 0);
 });
 
 it("serializes concurrent carousel resumes and rejects unauthorized handles", async () => {
@@ -439,6 +472,7 @@ it("serializes concurrent carousel resumes and rejects unauthorized handles", as
     backend: "instagram",
     accountId: "ig1",
     childIds: ["c1", "c2"],
+    expectedChildCount: 2,
     caption: "x",
     stage: "children",
   });

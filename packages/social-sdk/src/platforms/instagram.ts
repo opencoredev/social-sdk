@@ -1749,7 +1749,7 @@ export interface InstagramWorkflow {
   readonly backend: string;
   readonly accountId: string;
   readonly childIds: readonly string[];
-  /** Total requested by a normalized carousel, including children still being created. */
+  /** Total requested by a carousel, including children still being created. */
   readonly expectedChildCount?: number;
   readonly parentId?: string;
   readonly nativeId?: string;
@@ -2381,7 +2381,22 @@ export function instagram(
       return publishContainer(account, workflow.parentId, context, workflow.id);
 
     // The creator saves each child separately. Only a complete list can become a parent.
-    if (workflow.childIds.length < (workflow.expectedChildCount ?? 2))
+    if (workflow.childIds.length < 2) return processing(account, workflow.id, "CREATING_CHILDREN");
+
+    if (
+      workflow.expectedChildCount === undefined ||
+      !Number.isInteger(workflow.expectedChildCount) ||
+      workflow.expectedChildCount > 20 ||
+      workflow.childIds.length > workflow.expectedChildCount
+    )
+      return {
+        ...processing(account, workflow.id, "UNVERIFIED_CHILD_COUNT"),
+        state: "unknown",
+        reason: "unmapped-state",
+        diagnostic: "Verify the requested carousel size before resuming this workflow.",
+      };
+
+    if (workflow.childIds.length < workflow.expectedChildCount)
       return processing(account, workflow.id, "CREATING_CHILDREN");
 
     for (const child of workflow.childIds) {
@@ -3789,6 +3804,7 @@ export function instagram(
           backend: account.backend,
           accountId: account.accountId,
           childIds: [...children],
+          expectedChildCount: children.length,
           caption,
           parentFields,
           stage: "children",

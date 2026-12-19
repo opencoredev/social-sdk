@@ -43,6 +43,8 @@ import {
   type MessageRecord,
 } from "./projections.js";
 import {
+  claimPublication,
+  publicationIdentity,
   deriveTargetIdempotencyKey,
   fingerprint,
   type IdempotencyClaim,
@@ -1186,14 +1188,14 @@ export function createSocial(
       schedule: target.schedule,
     }));
 
-    const payloadFingerprint = await fingerprint(targetViews);
+    const identity = await publicationIdentity(targetViews, config.idempotencyStore !== undefined);
 
     const scope = JSON.stringify([
       options?.authorization?.tenantId ?? "credential-ready",
       "posts.publish",
     ]);
 
-    return { targets: plan.targets, payloadFingerprint, scope };
+    return { targets: plan.targets, ...identity, scope };
   }
 
   /**
@@ -1625,16 +1627,23 @@ export function createSocial(
       });
 
     await authorizeRequest(request, executionOperation, options, correlationId);
-    const plan = await planPublication(request, options, correlationId, "execute");
+    let plan = await planPublication(request, options, correlationId, "execute");
     let claim: IdempotencyClaim | undefined;
 
     if (request.idempotencyKey !== undefined && config.idempotencyStore !== undefined) {
-      claim = await config.idempotencyStore.claim({
-        scope: plan.scope,
-        key: request.idempotencyKey,
-        fingerprint: plan.payloadFingerprint,
-        targetKeys: plan.targets.map((target) => target.targetKey),
-      });
+      const result = await claimPublication(
+        config.idempotencyStore,
+        {
+          scope: plan.scope,
+          key: request.idempotencyKey,
+          fingerprint: plan.payloadFingerprint,
+          targetKeys: plan.targets.map((target) => target.targetKey),
+        },
+        plan.legacyFingerprint,
+      );
+
+      claim = result.claim;
+      plan = { ...plan, payloadFingerprint: result.payloadFingerprint };
 
       if (claim.kind === "conflict") {
         throw new SocialError({

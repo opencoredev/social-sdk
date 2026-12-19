@@ -144,6 +144,7 @@ describe("multi-destination reply chains", () => {
       });
 
       const source = await bytes(new Uint8Array([1, 2, 3]));
+
       const result = await social.posts.publishSequence({
         idempotencyKey: "thread-staging",
         replyToPrevious: true,

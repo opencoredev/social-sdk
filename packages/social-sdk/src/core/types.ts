@@ -795,6 +795,11 @@ interface OutcomeBase<S extends string> {
   readonly delivery?: DeliveryRef;
   readonly backendState?: string;
   readonly observedAt: string;
+  /**
+   * Validation issues before submission, or warnings that preserve a known delivery state.
+   * Published posts may report provider omissions such as a caption that did not attach.
+   */
+  readonly issues?: readonly PreparationIssue[];
   /** SDK recovery attempt identity, persisted to fence stale retries and observations. */
   readonly retryAttemptId?: string;
 }
@@ -807,7 +812,6 @@ export type DeliveryOutcome =
         | "idempotency-conflict"
         | "capacity"
         | "before-submission";
-      readonly issues?: readonly PreparationIssue[];
     })
   | (OutcomeBase<"scheduled"> & { readonly job: ScheduledJobRef })
   | (OutcomeBase<"accepted"> & {
@@ -821,11 +825,6 @@ export type DeliveryOutcome =
   | (OutcomeBase<"published"> & {
       readonly post: PlatformPostRef;
       readonly url?: string;
-      /**
-       * Provider warnings about parts of the request that were dropped although the post went
-       * live, such as an Instagram caption or poll that did not attach. Always `warning` severity.
-       */
-      readonly issues?: readonly PreparationIssue[];
     })
   | (OutcomeBase<"failed"> & {
       /** Opaque upload ID retained for media recovery before another submission. */

@@ -1,6 +1,10 @@
 import { SocialError } from "../core/errors.js";
 import { definedFields } from "../core/fields.js";
-import { deriveTargetIdempotencyKey, stableSerialize } from "../core/idempotency.js";
+import {
+  claimPublication,
+  deriveTargetIdempotencyKey,
+  stableSerialize,
+} from "../core/idempotency.js";
 import { decodeOutcome } from "../core/persisted-codec.js";
 import {
   executionOperationFor,
@@ -111,7 +115,7 @@ export function outcomeRecovery(): OutcomeRecovery {
         operation === "posts.reconcile" ? "recovery" : "execute",
       );
 
-      const claimInput = {
+      let claimInput = {
         scope: plan.scope,
         key,
         fingerprint: plan.payloadFingerprint,
@@ -119,7 +123,8 @@ export function outcomeRecovery(): OutcomeRecovery {
       };
 
       const readClaim = async () => {
-        const claim = await store.claim(claimInput);
+        const result = await claimPublication(store, claimInput, plan.legacyFingerprint);
+        const { claim } = result;
 
         if (claim.kind === "conflict")
           throw new SocialError({
@@ -128,6 +133,9 @@ export function outcomeRecovery(): OutcomeRecovery {
             message: "The idempotency key was already used with a different target or payload",
             correlationId,
           });
+
+        if (claimInput.fingerprint !== result.payloadFingerprint)
+          claimInput = { ...claimInput, fingerprint: result.payloadFingerprint };
 
         return claim;
       };
@@ -156,7 +164,7 @@ export function outcomeRecovery(): OutcomeRecovery {
       const reload = async () => (await readClaim()).outcomes;
 
       return {
-        plan,
+        plan: { ...plan, payloadFingerprint: claimInput.fingerprint },
         claimId: claim.claimId,
         outcomes: claim.kind === "new" ? await reload() : claim.outcomes,
         compareAndSet,
