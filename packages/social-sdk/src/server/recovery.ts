@@ -4,6 +4,7 @@ import { deriveTargetIdempotencyKey, stableSerialize } from "../core/idempotency
 import { decodeOutcome } from "../core/persisted-codec.js";
 import {
   executionOperationFor,
+  implementsMethod,
   isNonBlankStringInput,
   isObjectInput,
   isSettledOutcome,
@@ -184,6 +185,7 @@ export function outcomeRecovery(): OutcomeRecovery {
       candidate: DeliveryOutcome,
       target: PreparedPublishTarget,
       ref: DeliveryRef,
+      retryAttemptId: string | undefined,
     ): DeliveryOutcome | undefined {
       let polled: DeliveryOutcome;
 
@@ -221,8 +223,16 @@ export function outcomeRecovery(): OutcomeRecovery {
       )
         return undefined;
 
-      // Managed backends often report index 0; outcomes keep the original target index.
-      return { ...polled, targetIndex: target.targetIndex, account: target.account, delivery: ref };
+      // The target index and retry identity belong to the saved SDK attempt, not the poll.
+      const { retryAttemptId: _ignored, ...observation } = polled;
+
+      return {
+        ...observation,
+        targetIndex: target.targetIndex,
+        account: target.account,
+        delivery: ref,
+        ...definedFields({ retryAttemptId }),
+      };
     }
 
     async function reconcile(
@@ -263,9 +273,9 @@ export function outcomeRecovery(): OutcomeRecovery {
           return;
         }
 
-        const getDelivery = adapter?.posts?.getDelivery;
+        const posts = adapter?.posts;
 
-        if (adapter === undefined || getDelivery === undefined) {
+        if (adapter === undefined || !implementsMethod(posts, "getDelivery")) {
           pollErrors.push({
             targetIndex: target.targetIndex,
             code: "unsupported_capability",
@@ -288,7 +298,8 @@ export function outcomeRecovery(): OutcomeRecovery {
             target.account.backend,
             options?.signal,
             "posts.getDelivery",
-            () => getDelivery(ref, makeContext(target.account.backend, correlationId, options)),
+            () =>
+              posts.getDelivery(ref, makeContext(target.account.backend, correlationId, options)),
           );
         } catch (error) {
           pollErrors.push({
@@ -301,7 +312,7 @@ export function outcomeRecovery(): OutcomeRecovery {
           return;
         }
 
-        const next = polledOutcome(polled, target, ref);
+        const next = polledOutcome(polled, target, ref, saved.retryAttemptId);
 
         if (next === undefined) {
           pollErrors.push({

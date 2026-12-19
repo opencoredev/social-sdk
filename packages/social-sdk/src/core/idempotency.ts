@@ -85,7 +85,14 @@ function normalizeForJson<Payload>(value: Payload, seen: Set<object>): JsonValue
   if (seen.has(value)) throw new TypeError("Idempotency payload must not contain cycles");
   seen.add(value);
   const entries = Object.entries(value);
-  entries.sort(([left], [right]) => left.localeCompare(right));
+
+  // Keep existing fingerprints except where distinct keys collate equally.
+  entries.sort(([left], [right]) => {
+    if (left === right) return 0;
+
+    return left.localeCompare(right) || (left < right ? -1 : 1);
+  });
+
   const result: { [key: string]: JsonValue } = {};
 
   for (const [key, entry] of entries) {

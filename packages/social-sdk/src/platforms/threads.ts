@@ -49,6 +49,7 @@ import {
 import { httpsUrl } from "../transport/upload.js";
 import { verifyMetaWebhook } from "../server/webhooks.js";
 import { directWebhooks, webhookCapability } from "./webhook-adapter.js";
+import { runClaimedWorkflow } from "./workflow-claim.js";
 
 export interface ThreadsAuthorization {
   readonly userId: string;
@@ -1797,14 +1798,21 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
       const instagramStoryStatus =
         storyField === "SUCCESS" || storyField === "FAILED" ? storyField : undefined;
 
-      await store.update(cur.id, {
-        nativeId,
-        stage: "published",
-        backendState: "PUBLISHED",
-        ...definedFields({ instagramStoryStatus }),
-      });
+      const outcome = published(a, cur.id, nativeId, instagramStoryStatus);
 
-      return published(a, cur.id, nativeId, instagramStoryStatus);
+      try {
+        await store.update(cur.id, {
+          nativeId,
+          stage: "published",
+          backendState: "PUBLISHED",
+          ...definedFields({ instagramStoryStatus }),
+        });
+      } catch {
+        // The pre-dispatch marker prevents replay if this save never committed.
+        return { ...outcome, backendState: "PUBLISHED_WORKFLOW_SAVE_FAILED" };
+      }
+
+      return outcome;
     } catch (e) {
       // Code 190 rejects the token before publication, so the container stays publishable.
       if (e instanceof SocialError && e.code === "reconnect_required") {
@@ -2482,11 +2490,9 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
 
       if (!(await store.claim(id))) return processing(a, id, "CLAIMED");
 
-      try {
-        return await resume((await store.get(id)) ?? w, a, c);
-      } finally {
-        await store.release?.(id);
-      }
+      return runClaimedWorkflow(store, id, async () =>
+        resume((await store.get(id)) ?? w, a, c),
+      );
     },
     async quotePost({ account, postId, text, context }) {
       authorize(account, "threads.posts.quote");
@@ -3011,7 +3017,7 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
 
         if (!(await store.claim(w.id))) return processing(target.account, w.id, "CLAIMED");
 
-        try {
+        return runClaimedWorkflow(store, w.id, async () => {
           try {
             const outcome = await resume((await store.get(w.id)) ?? w, target.account, context);
 
@@ -3025,9 +3031,7 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
 
             throw error;
           }
-        } finally {
-          await store.release?.(w.id);
-        }
+        });
       },
       async get(ref, c) {
         authorize(ref, "threads.posts.get");
@@ -3064,11 +3068,9 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
 
         if (!(await store.claim(w.id))) return processing(owner, w.id, "CLAIMED");
 
-        try {
-          return await resume((await store.get(w.id)) ?? w, owner, c);
-        } finally {
-          await store.release?.(w.id);
-        }
+        return runClaimedWorkflow(store, w.id, async () =>
+          resume((await store.get(w.id)) ?? w, owner, c),
+        );
       },
     },
     comments: {

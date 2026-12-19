@@ -4771,17 +4771,9 @@ export function linkedin(
 
         const items = array(result["elements"]).map(commentRecord);
 
-        const paging = result["paging"] === undefined ? {} : object(result["paging"]);
+        if (result["paging"] !== undefined) object(result["paging"]);
 
-        const total = optionalNumber(paging["total"]);
-
-        // An empty page cannot advance the offset, so it ends the walk even when total is larger.
-        const next =
-          total !== undefined && items.length > 0 && start + items.length < total
-            ? String(start + items.length)
-            : undefined;
-
-        return { items, ...definedFields({ nextCursor: next }) };
+        return { items, ...definedFields({ nextCursor: nextOffset(result, start, items.length) }) };
       },
       async reply(
         ref: CommentRef,

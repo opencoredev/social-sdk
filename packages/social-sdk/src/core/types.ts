@@ -139,7 +139,7 @@ export function platformPostRef<P extends Platform>(input: {
   accountId: string;
   postId: string;
 }): PlatformPostRef<P> {
-  return { kind: "platform-post", version: 1, ...input };
+  return { ...input, kind: "platform-post", version: 1 };
 }
 
 export type MediaInput =
