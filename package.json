@@ -11,6 +11,7 @@
     "dev": "turbo run dev",
     "build": "turbo run build",
     "check-types": "turbo run check-types",
+    "typecheck": "bun run check-types",
     "test": "turbo run test",
     "test:node": "node scripts/test-node.mjs packages/social-sdk/tests/*.test.ts",
     "lint": "turbo run lint && oxlint . && bun scripts/check-lint-policy.ts",

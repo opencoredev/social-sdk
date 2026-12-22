@@ -1,6 +1,8 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
 import { createSocial, connectedAccountRef } from "../src/index.js";
+import { outcomeRecovery } from "../src/server/index.js";
+import { MemoryIdempotencyStore } from "../src/testing/index.js";
 import { postfast } from "../src/cloud/postfast.js";
 import { postiz } from "../src/cloud/postiz.js";
 import { postForMe } from "../src/cloud/post-for-me.js";
@@ -719,6 +721,89 @@ it("Post for Me keeps single-use claims consumed after dispatch failure and cloc
   assert.equal((await social.posts.publish(request)).outcomes[0]?.state, "failed");
   assert.equal(creates, 1);
   assert.equal((await store.get(ref.mediaId))?.consumedAt, clock().toISOString());
+});
+
+it("Zernio recovery retries a rate limit once but never resends a conflicted create", async () => {
+  for (const existingPostId of [undefined, "post-123"]) {
+    let now = clock().getTime();
+    const keys: (string | null)[] = [];
+
+    const social = createSocial({
+      backend: zernio({
+        apiKey: "test",
+        fetch: async (_input, init) => {
+          keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+
+          const headers = { "Retry-After": "2" };
+
+          if (keys.length === 1) return Response.json({}, { status: 429, headers });
+
+          return Response.json(
+            { code: "idempotency_conflict", existingPostId },
+            { status: 409, headers },
+          );
+        },
+      }),
+      clock: () => new Date(now),
+      idempotencyStore: new MemoryIdempotencyStore(),
+      recovery: outcomeRecovery(),
+    });
+
+    const request = { targets: [{ account }], content: { text: "retry" }, idempotencyKey: "retry" };
+
+    await social.posts.publish(request);
+    const early = await social.posts.retryFailed(request);
+    assert.deepEqual(early.skipped, [{ targetIndex: 0, reason: "retry-not-due" }]);
+
+    now += 2000;
+    const retry = await social.posts.retryFailed(request);
+    assert.deepEqual(retry.retried, [0]);
+    assert.ok(keys[0] && keys[1]);
+    assert.notEqual(keys[0], keys[1]);
+
+    const conflict = retry.outcomes[0];
+    assert.ok(conflict?.state === "failed");
+    assert.equal(conflict.code, "idempotency_conflict");
+    assert.equal(conflict.delivery?.deliveryId, existingPostId);
+
+    now += 2000;
+    const result = await social.posts.retryFailed(request);
+    assert.equal(keys.length, 2);
+    assert.deepEqual(result.skipped, [{ targetIndex: 0, reason: "not-retryable" }]);
+    assert.deepEqual(result.outcomes, retry.outcomes);
+  }
+});
+
+it("Zernio read deadlines preserve only provider-supplied rate limit delays", async () => {
+  for (const retryAfter of [undefined, "2"]) {
+    let calls = 0;
+
+    const social = createSocial({
+      backend: zernio({
+        apiKey: "test",
+        now: () => 0,
+        random: () => 0.5,
+        fetch: async () => {
+          calls++;
+          const headers = new Headers();
+
+          if (retryAfter) headers.set("Retry-After", retryAfter);
+
+          return Response.json({}, { status: 429, headers });
+        },
+      }),
+    });
+
+    await assert.rejects(
+      social.accounts.list({ retryBudget: { maxAttempts: 2, maxElapsedMs: 100 } }),
+      {
+        code: "rate_limited",
+        upstreamStatus: 429,
+        retryDisposition: retryAfter ? { kind: "after-delay", delayMs: 2000 } : { kind: "never" },
+      },
+    );
+    assert.equal(calls, 1);
+  }
 });
 
 it("Zernio duplicate recovery survives the public facade without replay or provider text", async () => {

@@ -327,6 +327,7 @@ export function createHttp(options: HttpOptions = {}) {
         const attemptStarted = now();
         let status: number | undefined;
         let delay: number | undefined;
+        let rateLimit: HttpError | undefined;
 
         try {
           dispatched = true;
@@ -403,6 +404,8 @@ export function createHttp(options: HttpOptions = {}) {
             );
           }
 
+          if (error instanceof HttpError && error.status === 429) rateLimit = error;
+
           delay ??=
             Math.min(200 * 2 ** (attempt - 1), 5_000) * (0.5 + Math.max(0, Math.min(1, random())));
         } finally {
@@ -427,14 +430,8 @@ export function createHttp(options: HttpOptions = {}) {
 
         if (delay !== undefined) {
           if (now() - started + delay >= deadlineMs) {
-            if (status === 429)
-              throw new HttpError(
-                "Upstream request failed with HTTP 429.",
-                "http",
-                dispatched,
-                status,
-                delay,
-              );
+            if (rateLimit) throw rateLimit;
+
             throw new HttpError(
               "Retry delay exceeds the request deadline.",
               "timeout",
