@@ -79,7 +79,22 @@ async function bounded<T>(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const timeout = new Promise<never>((_, reject) => {
+  let abort: () => void = () => {};
+
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () =>
+      reject(
+        new SocialError({
+          code: "cancelled",
+          operation: "youtube.upload",
+          message: "Upload was cancelled.",
+          retryDisposition: { kind: "never" },
+        }),
+      );
+
+    if (signal?.aborted) return abort();
+
+    signal?.addEventListener("abort", abort, { once: true });
     timer = setTimeout(
       () =>
         reject(
@@ -94,30 +109,11 @@ async function bounded<T>(
     );
   });
 
-  operation.catch(() => undefined);
-
-  const cancelled = signal
-    ? new Promise<never>((_, reject) =>
-        signal.addEventListener(
-          "abort",
-          () =>
-            reject(
-              new SocialError({
-                code: "cancelled",
-                operation: "youtube.upload",
-                message: "Upload was cancelled.",
-                retryDisposition: { kind: "never" },
-              }),
-            ),
-          { once: true },
-        ),
-      )
-    : undefined;
-
   try {
-    return await Promise.race(cancelled ? [operation, timeout, cancelled] : [operation, timeout]);
+    return await Promise.race([operation, interrupted]);
   } finally {
     if (timer) clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -193,7 +189,7 @@ async function uploadRequest(
       let reason: string | undefined;
 
       try {
-        const payload = object(await readJson(response.clone(), 64 * 1024));
+        const payload = object(await readJson(response, 64 * 1024, controller.signal));
 
         // Google nests reasons under error.errors; accept a top-level list too.
         const errors = array(
@@ -204,10 +200,22 @@ async function uploadRequest(
 
         if (first !== undefined) reason = optionalString(object(first)["reason"]);
       } catch {
+        if (controller.signal.aborted) {
+          const cancelled = options.signal?.aborted;
+
+          throw new SocialError({
+            code: cancelled ? "cancelled" : "timeout",
+            operation: "youtube.upload",
+            message: cancelled
+              ? "Upload was cancelled."
+              : "YouTube upload response exceeded its total deadline.",
+            upstreamStatus: response.status,
+            retryDisposition: cancelled ? { kind: "never" } : { kind: "reconcile-first" },
+          });
+        }
         // Preserve the HTTP status when the provider omits a parseable error body.
       }
 
-      void response.body?.cancel().catch(() => undefined);
       throw new SocialError({
         code:
           response.status === 401
