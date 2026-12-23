@@ -201,12 +201,13 @@ describe("multi-destination reply chains", () => {
     );
 
     const social = createSocial({ backend: adapter });
+    const row = { ...bob, internalNote: "extra" };
 
     const result = await social.posts.publishSequence({
       idempotencyKey: "thread-partial",
       replyToPrevious: true,
       stopOnFailure: false,
-      items: [item("1"), item("2")],
+      items: [item("1"), item("2", [alice, row])],
     });
 
     assert.equal(result.status, "partial");
@@ -235,10 +236,44 @@ describe("multi-destination reply chains", () => {
 
     const skipped = second?.outcomes[1];
 
+    assert.deepEqual(skipped?.account, bob);
     assert.equal(
       skipped?.state === "not-submitted" ? skipped.issues?.[0]?.code : undefined,
       "sequence.parent_unpublished",
     );
+  });
+
+  test("a reply refused after authorization changes omits extra account fields", async () => {
+    const { adapter, sent } = chainAdapter();
+
+    const social = createSocial({
+      backend: adapter,
+      authorization: {
+        async authorizeTargets({ accounts }) {
+          const bobPosted = sent.some((entry) => entry.account === bob.accountId);
+
+          return accounts.map((account) => ({
+            account,
+            allowed: account.accountId !== bob.accountId || !bobPosted,
+          }));
+        },
+      },
+    });
+
+    const row = { ...bob, internalNote: "extra" };
+
+    const result = await social.posts.publishSequence({
+      idempotencyKey: "thread-revoked",
+      replyToPrevious: true,
+      stopOnFailure: false,
+      items: [item("1"), item("2", [alice, row])],
+    });
+
+    const refused = result.items[1]?.outcomes[1];
+    assert.equal(refused?.state, "not-submitted");
+    assert.equal(refused.reason, "unauthorized");
+    assert.deepEqual(refused.account, bob);
+    assert.deepEqual(chains(sent)["bob"], [["1", undefined]]);
   });
 
   test("stops by default after an item with a failed destination", async () => {

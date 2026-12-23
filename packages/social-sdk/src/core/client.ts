@@ -1258,7 +1258,7 @@ export function createSocial(
                   ? "idempotency-conflict"
                   : "before-submission",
           targetIndex,
-          account: target.account,
+          account: accountOf(target.account),
           observedAt: clock().toISOString(),
           ...definedFields({ issues: error.issues?.map(atDestination) }),
         });
@@ -2339,7 +2339,7 @@ export function createSocial(
                       state: "not-submitted",
                       reason: "before-submission",
                       targetIndex,
-                      account: target.account,
+                      account: accountOf(target.account),
                       observedAt,
                       issues: [
                         {
