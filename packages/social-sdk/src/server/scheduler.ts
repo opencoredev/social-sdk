@@ -144,6 +144,7 @@ export type RescheduleResult =
   | { readonly state: "not-found" };
 
 export interface RunDueInput {
+  /** Fixes the time for the scan and every claim. By default each claim reads the clock again. */
   readonly now?: Date;
   /** Maximum jobs claimed by this call, 1 through 1000. Defaults to 25. */
   readonly limit?: number;
@@ -971,7 +972,13 @@ export class SocialScheduler {
     const due = await this.#store.listDue({ now: now.toISOString(), limit });
 
     const processed = await mapLimited(due, concurrency, (stored) =>
-      this.#process({ stored, now, force: false, retry: false, advance: true }),
+      this.#process({
+        stored,
+        now: input.now ?? this.#clock(),
+        force: false,
+        retry: false,
+        advance: true,
+      }),
     );
 
     const jobs = processed.flatMap((job) =>

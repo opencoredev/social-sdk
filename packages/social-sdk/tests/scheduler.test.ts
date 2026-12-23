@@ -413,6 +413,37 @@ test("the scheduler inherits JobRunner from createSocial configuration", async (
   assert.deepEqual(hints, ["social-sdk.schedule.run-due"]);
 });
 
+test("a job waiting for a serial runner gets its full lease when claimed", async () => {
+  const h = harness();
+  const posts = h.mock.posts;
+  assert.ok(posts);
+  const publish = posts.publishTarget.bind(posts);
+  let competingClaims = 0;
+
+  posts.publishTarget = async (target, context) => {
+    if (h.publishes().length === 0) h.advance(300_001);
+    else competingClaims = (await h.scheduler.runDue()).claimed;
+
+    return publish(target, context);
+  };
+
+  for (const id of ["first", "second"])
+    await h.scheduler.schedule({
+      id,
+      work: { kind: "publish", request: publication(id, xAccount) },
+      at: inOneHour,
+    });
+
+  h.advance(3_600_000);
+  const result = await h.scheduler.runDue({ concurrency: 1 });
+  assert.equal(competingClaims, 0);
+  assert.deepEqual(
+    result.jobs.map((job) => job.status),
+    ["completed", "completed"],
+  );
+  assert.equal(h.publishes().length, 2);
+});
+
 test("an overlapping run on the same instance after lease expiry cannot resend or overwrite", async () => {
   const h = harness();
   const posts = h.mock.posts;

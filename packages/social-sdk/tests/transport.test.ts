@@ -156,7 +156,10 @@ describe("HTTP transport", () => {
       fetch: async () => {
         calls++;
 
-        return new Response(null, { status: 429, headers: { "Retry-After": "2" } });
+        return new Response(null, {
+          status: 429,
+          headers: { "Retry-After": "2", "X-Request-Id": "limited-read" },
+        });
       },
     });
 
@@ -166,7 +169,8 @@ describe("HTTP transport", () => {
         error instanceof HttpError &&
         error.kind === "http" &&
         error.status === 429 &&
-        error.retryAfterMs === 2000,
+        error.retryAfterMs === 2000 &&
+        error.requestId === "limited-read",
     );
     assert.equal(calls, 1);
   });

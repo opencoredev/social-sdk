@@ -130,7 +130,13 @@ export function connectedAccountRef<P extends Platform>(input: {
   platform: P;
   accountId: string;
 }): ConnectedAccountRef<P> {
-  return { kind: "connected-account", version: 1, ...input };
+  return {
+    kind: "connected-account",
+    version: 1,
+    backend: input.backend,
+    platform: input.platform,
+    accountId: input.accountId,
+  };
 }
 
 export function platformPostRef<P extends Platform>(input: {

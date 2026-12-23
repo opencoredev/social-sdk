@@ -371,6 +371,10 @@ export function outcomeRecovery(): OutcomeRecovery {
           )
             return "retry-not-due";
 
+          // An in-progress create requires the same provider key. Recovery issues a fresh one.
+          if (disposition.kind === "after-delay" && saved.code === "idempotency_conflict")
+            return "not-retryable";
+
           return undefined;
         }
 

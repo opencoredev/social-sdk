@@ -5,6 +5,7 @@ import {
   isString,
   type JsonField,
 } from "../transport/validation.js";
+import { connectedAccountRef } from "./types.js";
 import type {
   ConnectedAccountRef,
   JsonObject,
@@ -85,7 +86,9 @@ export class SocialError extends Error {
     this.code = options.code;
     this.operation = options.operation;
     this.backend = options.backend;
-    this.account = options.account;
+    this.account = isConnectedAccountRef(options.account)
+      ? connectedAccountRef(options.account)
+      : undefined;
     this.issues = options.issues;
     this.correlationId = options.correlationId;
     this.upstreamStatus = options.upstreamStatus;
@@ -204,9 +207,14 @@ function decodeRetryDisposition(value: JsonField): RetryDisposition {
   return invalidSerializedError("retryDisposition");
 }
 
-function isConnectedAccountRef(value: JsonField): value is ConnectedAccountRef & JsonObject {
+function isConnectedAccountRef<T extends JsonField | ConnectedAccountRef>(
+  value: T,
+): value is T & ConnectedAccountRef {
   return (
-    isJsonObject(value) &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    "kind" in value &&
     value["kind"] === "connected-account" &&
     value["version"] === 1 &&
     isString(value["backend"]) &&

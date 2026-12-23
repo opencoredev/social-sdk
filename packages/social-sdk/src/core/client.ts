@@ -781,7 +781,8 @@ export function createSocial(
         continue;
       }
 
-      const key = targetKey(target.account);
+      const account = accountOf(target.account);
+      const key = targetKey(account);
 
       if (seen.has(key)) {
         issues.push(preparationIssue("target.duplicate", "Duplicate target", targetIndex));
@@ -872,7 +873,7 @@ export function createSocial(
       const prepared: PreparedPublishTarget = {
         targetIndex,
         targetKey: key,
-        account: target.account,
+        account,
         content,
       };
 
@@ -1181,7 +1182,8 @@ export function createSocial(
     }
 
     const targetViews = plan.targets.map((target) => ({
-      account: target.account,
+      // Hash the original input so existing claims and provider retry keys stay valid.
+      account: request.targets[target.targetIndex]?.account ?? target.account,
       content: mediaFingerprintView(target.content),
       options: target.options,
       replyTo: target.replyTo,
@@ -1256,7 +1258,7 @@ export function createSocial(
                   ? "idempotency-conflict"
                   : "before-submission",
           targetIndex,
-          account: target.account,
+          account: accountOf(target.account),
           observedAt: clock().toISOString(),
           ...definedFields({ issues: error.issues?.map(atDestination) }),
         });
@@ -2337,7 +2339,7 @@ export function createSocial(
                       state: "not-submitted",
                       reason: "before-submission",
                       targetIndex,
-                      account: target.account,
+                      account: accountOf(target.account),
                       observedAt,
                       issues: [
                         {
