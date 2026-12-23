@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { it } from "node:test";
 import { createSocial, connectedAccountRef, type AdapterOperationContext } from "../src/index.js";
 import { youtube } from "../src/platforms/youtube.js";
@@ -614,13 +615,70 @@ it("video patches write only mutable fields, clear null fields, and clear schedu
   );
 });
 
+const uploadSession = {
+  url: "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test",
+  size: 1,
+  mimeType: "video/mp4",
+  channelId: "channel1",
+};
+
+it("resuming an upload releases abort listeners after the last read", async () => {
+  const { signal } = new AbortController();
+  let requests = 0;
+
+  const adapter = youtube({
+    auth: { accessToken: "test", channelId: "channel1" },
+    fetch: async () =>
+      ++requests === 1 ? new Response(null, { status: 308 }) : Response.json({ id: "video1" }),
+  });
+
+  assert.ok(adapter.native);
+  const result = await adapter.native.resumeUpload(uploadSession, media, { ...context(), signal });
+  assert.equal(result.state, "complete");
+  assert.equal(requests, 2);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+});
+
+for (const code of ["timeout", "cancelled"]) {
+  it(`query stops reading a stalled upload error body with code ${code}`, async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          if (code === "cancelled") controller.abort();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+
+    const adapter = youtube({
+      auth: { accessToken: "test", channelId: "channel1" },
+      clock: () => new Date(0),
+      fetch: async () => new Response(body, { status: 403 }),
+    });
+
+    assert.ok(adapter.native);
+
+    await assert.rejects(
+      adapter.native.queryUpload(uploadSession, {
+        ...context(),
+        signal: controller.signal,
+        retryBudget: { maxAttempts: 1, maxElapsedMs: 20 },
+      }),
+      { code, upstreamStatus: 403 },
+    );
+    assert.equal(cancelled, true);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  });
+}
+
 it("query honors a short budget while resume retains its upload minimum and both honor abort", async () => {
-  const session = {
-    url: "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=test",
-    size: 1,
-    mimeType: "video/mp4",
-    channelId: "channel1",
-  };
+  const session = uploadSession;
 
   const adapter = youtube({
     auth: { accessToken: "test", channelId: "channel1" },

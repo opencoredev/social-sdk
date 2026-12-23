@@ -45,6 +45,37 @@ function adapterFor(
   });
 }
 
+test("connected account references keep only identity fields from a wider row", () => {
+  const row = { backend: "default", platform: "x", accountId: "42", internalNote: "extra" };
+  assert.deepEqual(connectedAccountRef(row), {
+    kind: "connected-account",
+    version: 1,
+    backend: "default",
+    platform: "x",
+    accountId: "42",
+  });
+});
+
+test("denied account reads and restored errors omit extra account fields", async () => {
+  const ref = account("default", "42");
+  const row = { ...ref, internalNote: "extra" };
+
+  const social = createSocial({
+    backend: mockBackend(),
+    authorization: { authorizeTargets: async () => [] },
+  });
+
+  await assert.rejects(social.accounts.get(row), (error) => {
+    assert.ok(error instanceof SocialError);
+    assert.equal(error.code, "unauthorized");
+    assert.deepEqual(error.account, ref);
+    assert.deepEqual(error.toJSON().account, ref);
+    assert.deepEqual(SocialError.fromJSON({ ...error.toJSON(), account: row }).account, ref);
+
+    return true;
+  });
+});
+
 describe("core publication contract", () => {
   test("prepares every target before dispatch and preserves per-target results", async () => {
     const mock = mockBackend();
