@@ -5,6 +5,8 @@ description: Enforce account ownership and server-only credential boundaries whe
 
 Social SDK references help detect routing mistakes, but they do not replace application authorization. Before every account-scoped operation, server code must map the authenticated tenant or user to the selected account.
 
+Building multi-tenant social features for SaaS customers? See the <a href="/guides/social-media-api-for-saas">multi-tenant SaaS social media API guide</a> for how direct OAuth and managed backends fit together.
+
 ## Authorization is opt in
 
 The client checks account access only when you configure an `AuthorizationPolicy` in `createSocial`. With a policy, every facade call (publish, reads, comments, messages, graph, analytics, delivery status) asks the policy before dispatch and throws `unauthorized` when any account is denied. Without a policy, the client skips the check entirely.

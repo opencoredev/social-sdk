@@ -80,6 +80,7 @@ export const pageSources: ReadonlyMap<string, PageSource> = new Map([
       files: ["guides/index.astro", "_guides/guides.ts", "_info/info.html"],
       ranges: [
         shellHelpers,
+        { file: "_guides/social-media-api-for-saas.ts", from: "^  slug:", to: "^  updated:" },
         { file: "_guides/youtube-analytics-api.ts", from: "^  slug:", to: "^  updated:" },
         { file: "_guides/youtube-data-api.ts", from: "^  slug:", to: "^  updated:" },
         { file: "_guides/facebook-page-access-token.ts", from: "^  slug:", to: "^  updated:" },
@@ -94,6 +95,7 @@ export const pageSources: ReadonlyMap<string, PageSource> = new Map([
       ],
     },
   ],
+  ["/guides/social-media-api-for-saas", guidePage("social-media-api-for-saas")],
   ["/guides/youtube-analytics-api", guidePage("youtube-analytics-api")],
   ["/guides/youtube-data-api", guidePage("youtube-data-api")],
   ["/guides/facebook-page-access-token", guidePage("facebook-page-access-token")],

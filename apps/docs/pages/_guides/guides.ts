@@ -8,6 +8,7 @@ import { blueskyApi } from "./bluesky-api";
 import { bufferApi } from "./buffer-api";
 import { facebookPageAccessToken } from "./facebook-page-access-token";
 import { linkedinPostsApi } from "./linkedin-posts-api";
+import { socialMediaApiForSaas } from "./social-media-api-for-saas";
 import { socialMediaApis } from "./social-media-apis";
 import { threadsApi } from "./threads-api";
 import { xApiPricing } from "./x-api-pricing";
@@ -35,6 +36,7 @@ const SITE = "https://social-sdk.dev";
 const GUIDES_PATH = "/guides";
 
 export const guides: readonly Guide[] = [
+  socialMediaApiForSaas,
   youtubeAnalyticsApi,
   youtubeDataApi,
   facebookPageAccessToken,
