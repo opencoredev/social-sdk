@@ -35,6 +35,7 @@ import { definedFields } from "../core/fields.js";
 import {
   object,
   array,
+  exceedsGraphemes,
   isJsonArray,
   isBoolean,
   isFiniteNumber,
@@ -600,23 +601,12 @@ function confirmWrite(result: JsonObject, operation: string, message: string): J
   return result;
 }
 
-let graphemes: Intl.Segmenter | undefined;
-
 // Meta's docs describe the 500-character text limit with emoji as UTF-8 bytes, but
 // issue #174 reports that the live API published 400 "🙂" (1,600 bytes) and 400 "é"
 // on 2026-09-01. Those posts do not show how Threads counts multi-code-point
 // sequences, so the adapter counts graphemes, the most permissive reading: a flag,
-// keycap, skin-tone or joined emoji sequence counts as one. Checks at most
-// `limit + 1` segments.
-function threadsTextExceeds(text: string, limit: number): boolean {
-  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-  const segments = graphemes.segment(text)[Symbol.iterator]();
-
-  for (let read = 0; read <= limit; read += 1) if (segments.next().done === true) return false;
-
-  return true;
-}
+// keycap, skin-tone or joined emoji sequence counts as one.
+const maxTextGraphemes = 500;
 
 type ThreadsReplyControl = NonNullable<ThreadsPublishOptions["replyControl"]>;
 
@@ -2892,7 +2882,7 @@ export function threads(options: ThreadsOptions): SocialAdapter<ThreadsNative> {
 
         const media = target.content.media ?? [];
 
-        if (threadsTextExceeds(target.content.text ?? "", 500))
+        if (exceedsGraphemes(target.content.text ?? "", maxTextGraphemes))
           add("text.too_long", "Threads text is limited to 500 characters, counted as graphemes.");
 
         if (media.length > 20)

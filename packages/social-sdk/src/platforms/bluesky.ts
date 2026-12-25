@@ -41,6 +41,7 @@ import {
 } from "../core/raw-request.js";
 import {
   array,
+  exceedsGraphemes,
   isBoolean,
   isFiniteNumber,
   isJsonArray,
@@ -2681,7 +2682,7 @@ function postTags(values: readonly string[]): string[] {
     if (
       tag.length === 0 ||
       /\s/u.test(tag) ||
-      graphemeCount(tag) > 64 ||
+      exceedsGraphemes(tag, 64) ||
       new TextEncoder().encode(tag).byteLength > 640
     )
       invalidRichText("Each Bluesky tag needs 1-64 graphemes, at most 640 bytes, and no spaces.");
@@ -2968,7 +2969,7 @@ function draftJson(draft: BlueskyDraft): JsonObject {
       if (media.path.length < 1 || new TextEncoder().encode(media.path).byteLength > 1024)
         invalidRichText("Draft media paths are 1 to 1,024 UTF-8 bytes.", "bluesky.drafts");
 
-      if (media.alt !== undefined && graphemeCount(media.alt) > 2000)
+      if (media.alt !== undefined && exceedsGraphemes(media.alt, 2000))
         invalidRichText("Draft alt text is limited to 2,000 graphemes.", "bluesky.drafts");
 
       return { localRef: { path: media.path }, ...definedFields({ alt: media.alt }) };
@@ -3059,7 +3060,7 @@ function profileChanges(
 
     if (
       isStringItem(value) &&
-      (graphemeCount(value) > limit.graphemes ||
+      (exceedsGraphemes(value, limit.graphemes) ||
         new TextEncoder().encode(value).byteLength > limit.bytes)
     )
       invalidRichText(`Profile ${field} is limited to ${limit.graphemes} graphemes.`, operation);
@@ -3329,14 +3330,8 @@ const publicFeedPost: PublicProjection = {
   },
 };
 
-function graphemeCount(text: string): number {
-  return Intl.Segmenter === undefined
-    ? Array.from(text).length
-    : [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].length;
-}
-
 function validatePostText(text: string, operation = "bluesky.prepare"): void {
-  if (new TextEncoder().encode(text).byteLength > 3000 || graphemeCount(text) > 300)
+  if (new TextEncoder().encode(text).byteLength > 3000 || exceedsGraphemes(text, 300))
     invalidRichText(
       "Bluesky posts must be at most 300 graphemes and 3,000 UTF-8 bytes.",
       operation,
@@ -4960,7 +4955,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   const groupName = (value: string, operation: string): string => {
     if (
       !value.trim() ||
-      graphemeCount(value) > 50 ||
+      exceedsGraphemes(value, 50) ||
       new TextEncoder().encode(value).byteLength > 500
     )
       throw new SocialError({
@@ -4977,7 +4972,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   const messageJson = (input: BlueskyMessageInput): JsonObject => {
     if (
       !input.text.trim() ||
-      graphemeCount(input.text) > 1000 ||
+      exceedsGraphemes(input.text, 1000) ||
       new TextEncoder().encode(input.text).byteLength > 10_000
     )
       invalidRichText(
@@ -5022,7 +5017,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
   ): Promise<JsonObject> => {
     const operation = "bluesky.chat.reaction";
 
-    if (!input.value || input.value.length > 64 || graphemeCount(input.value) !== 1)
+    if (!input.value || input.value.length > 64 || exceedsGraphemes(input.value, 1))
       throw new SocialError({
         code: "invalid_input",
         operation,
@@ -5329,10 +5324,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       if (
         !name ||
-        graphemeCount(name) > 50 ||
+        exceedsGraphemes(name, 50) ||
         new TextEncoder().encode(name).byteLength > 500 ||
         (input.description !== undefined &&
-          (graphemeCount(input.description) > 300 ||
+          (exceedsGraphemes(input.description, 300) ||
             new TextEncoder().encode(input.description).byteLength > 3000)) ||
         feeds.length > 3
       )
@@ -7229,7 +7224,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
       if (
         !/^https:\/\/[^\s]+$/i.test(input.url) ||
         (input.title !== undefined &&
-          (graphemeCount(input.title) > 40 ||
+          (exceedsGraphemes(input.title, 40) ||
             new TextEncoder().encode(input.title).byteLength > 320)) ||
         (input.icon !== undefined &&
           !blobRefFits(
@@ -7276,10 +7271,10 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
         input.rkey === ".." ||
         !DID.test(input.did) ||
         !input.displayName.trim() ||
-        graphemeCount(input.displayName) > 24 ||
+        exceedsGraphemes(input.displayName, 24) ||
         new TextEncoder().encode(input.displayName).byteLength > 240 ||
         (description !== undefined &&
-          (graphemeCount(description) > 300 ||
+          (exceedsGraphemes(description, 300) ||
             new TextEncoder().encode(description).byteLength > 3000)) ||
         (input.avatar !== undefined &&
           !blobRefFits(
@@ -7344,8 +7339,8 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             (locale) =>
               !locale.lang.trim() ||
               !locale.name.trim() ||
-              graphemeCount(locale.name) > 64 ||
-              graphemeCount(locale.description) > 10_000,
+              exceedsGraphemes(locale.name, 64) ||
+              exceedsGraphemes(locale.description, 10_000),
           ),
       );
 
@@ -8106,8 +8101,8 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
 
       if (
         Object.values(filters).some((list) => list?.some((item) => !item.trim())) ||
-        [...(filters.hashtags ?? []), ...(filters.excludeHashtags ?? [])].some(
-          (tag) => graphemeCount(tag) > 64,
+        [...(filters.hashtags ?? []), ...(filters.excludeHashtags ?? [])].some((tag) =>
+          exceedsGraphemes(tag, 64),
         ) ||
         (input.sort !== undefined && input.sort !== "recent" && input.sort !== "top") ||
         (input.repliesOnly === true && input.excludeReplies === true)
@@ -9533,7 +9528,7 @@ export function bluesky(options: BlueskyOptions): SocialAdapter<BlueskyNative> {
             severity: "error" as const,
           });
 
-        if (new TextEncoder().encode(text).byteLength > 3000 || graphemeCount(text) > 300)
+        if (new TextEncoder().encode(text).byteLength > 3000 || exceedsGraphemes(text, 300))
           issues.push({
             code: "text.too_long",
             message: "Bluesky posts must be at most 300 graphemes and 3,000 UTF-8 bytes.",

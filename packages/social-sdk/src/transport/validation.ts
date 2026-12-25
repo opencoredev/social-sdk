@@ -79,3 +79,25 @@ export function optionalObject(value: JsonField): JsonObject | undefined {
 export function optionalArray(value: JsonField): readonly JsonValue[] | undefined {
   return isJsonArray(value) ? value : undefined;
 }
+
+let graphemes: Intl.Segmenter | undefined;
+
+/**
+ * Whether `text` has more than `limit` user-perceived characters. Every grapheme holds at least one
+ * UTF-16 unit, so text within the limit by length needs no segmentation, and longer text is read
+ * only until it passes the limit.
+ */
+export function exceedsGraphemes(input: string, limit: number): boolean {
+  // Untyped callers can pass other values, which segmenting reads as their string form.
+  const text = `${input}`;
+
+  if (text.length <= limit) return false;
+
+  if (Intl.Segmenter === undefined) return Array.from(text).length > limit;
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const segments = graphemes.segment(text)[Symbol.iterator]();
+
+  for (let read = 0; read <= limit; read += 1) if (segments.next().done === true) return false;
+
+  return true;
+}
