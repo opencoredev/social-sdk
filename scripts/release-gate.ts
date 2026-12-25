@@ -31,6 +31,9 @@ type Step = {
 // keep their priority. More would only make the tests' own worker processes compete.
 const capacity = Math.min(6, availableParallelism() + 2);
 
+/** Whether other required CI jobs run part of the checks. See `selectedSteps`. */
+const splitJobs = process.argv.includes("--split-jobs");
+
 const running = new Set<ChildProcess>();
 
 /** Runs one step and prints its output in one piece when it ends, so steps do not interleave. */
@@ -202,7 +205,8 @@ const steps: readonly Step[] = [
     label: "Node tests",
     command: "bun",
     args: ["run", "test:node"],
-    slots: 2,
+    // Some SDK tests have a time limit, so in a full run neither SDK suite shares the machine.
+    slots: splitJobs ? 2 : capacity,
   },
   {
     label: "Node example and OAuth recipe tests",
@@ -216,7 +220,7 @@ const steps: readonly Step[] = [
     command: "bun",
     args: ["run", "test"],
     cwd: sdk,
-    slots: 2,
+    slots: capacity,
     urgent: true,
     otherJob: {
       workflow: ".github/workflows/ci.yml",
@@ -370,11 +374,14 @@ async function requireWorkspaceScripts(): Promise<void> {
     }
 }
 
-/** Whether a job in `workflow` runs `command` with no condition and without ignoring its failure. */
+/** Settings that can skip a check, ignore its failure or run it somewhere else. */
+const loosening = ["if", "continue-on-error", "needs", "defaults", "working-directory"];
+
+/** Whether a job in `workflow` runs `command` with none of the `loosening` settings. */
 async function alwaysRuns(workflow: string, command: string): Promise<boolean> {
   const parsed: unknown = Bun.YAML.parse(await readFile(resolve(root, workflow), "utf8"));
   const jobs = isJsonValue(parsed) && isJsonObject(parsed) ? parsed["jobs"] : undefined;
-  const binding = (part: JsonObject) => !("if" in part) && !("continue-on-error" in part);
+  const binding = (part: JsonObject) => !loosening.some((setting) => setting in part);
 
   return (
     isJsonObject(jobs) &&
@@ -393,7 +400,7 @@ async function alwaysRuns(workflow: string, command: string): Promise<boolean> {
  * runs it. That is refused when the job's workflow does not always run the check.
  */
 async function selectedSteps(): Promise<readonly Step[]> {
-  if (!process.argv.includes("--split-jobs")) return steps;
+  if (!splitJobs) return steps;
 
   const selected: Step[] = [];
 
