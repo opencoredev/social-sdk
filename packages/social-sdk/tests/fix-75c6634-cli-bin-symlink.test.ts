@@ -1,6 +1,6 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,24 @@ function installs(random: Random) {
   return { directories: directories(random), binName: `${segment(random)}-${salts(random)}` };
 }
 
+type Installation = ReturnType<typeof installs>;
+
+const installations = array(installs, 12, 12);
+
+type Exit = {
+  readonly error: Error | null;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+function runNode(args: readonly string[], env: NodeJS.ProcessEnv): Promise<Exit> {
+  return new Promise((resolve) => {
+    execFile("node", args, { cwd: packageRoot, env, timeout: 30_000 }, (error, stdout, stderr) =>
+      resolve({ error, stdout, stderr }),
+    );
+  });
+}
+
 it("the CLI runs under node when invoked through a bin symlink at any install path", async () => {
   const manifest = parseJson(
     readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"),
@@ -34,38 +52,49 @@ it("the CLI runs under node when invoked through a bin symlink at any install pa
 
   const root = mkdtempSync(join(tmpdir(), "cli-bin-"));
 
+  const runsThroughLink = async ({ directories, binName }: Installation) => {
+    const binDirectory = join(root, "node_modules", ...directories, ".bin");
+    mkdirSync(binDirectory, { recursive: true });
+
+    const link = join(binDirectory, binName);
+    symlinkSync(cliPath, link);
+
+    const { error, stdout, stderr } = await runNode(["--import", "tsx", link, "--version"], {
+      ...process.env,
+      SOCIAL_SDK_TELEMETRY_DISABLED: "1",
+      HOME: root,
+    });
+
+    assert.equal(error, null, stderr);
+    assert.notEqual(stdout.trim(), "", `the CLI printed nothing through the bin symlink ${link}`);
+
+    assert.deepEqual(parseJson(stdout), {
+      schemaVersion: 1,
+      command: "version",
+      ok: true,
+      data: { version },
+    });
+  };
+
   try {
     await check(
-      installs,
-      ({ directories, binName }) => {
-        const binDirectory = join(root, "node_modules", ...directories, ".bin");
-        mkdirSync(binDirectory, { recursive: true });
+      installations,
+      async (batch) => {
+        const queue = batch.values();
 
-        const link = join(binDirectory, binName);
-        symlinkSync(cliPath, link);
-
-        const result = spawnSync("node", ["--import", "tsx", link, "--version"], {
-          cwd: packageRoot,
-          encoding: "utf8",
-          timeout: 30_000,
-          env: { ...process.env, SOCIAL_SDK_TELEMETRY_DISABLED: "1", HOME: root },
+        // Each case starts a Node process, so a few run at a time.
+        const workers = Array.from({ length: 4 }, async () => {
+          for (const installation of queue) await runsThroughLink(installation);
         });
 
-        assert.equal(result.status, 0, result.stderr);
-        assert.notEqual(
-          result.stdout.trim(),
-          "",
-          "the CLI printed nothing through the bin symlink",
-        );
-
-        assert.deepEqual(parseJson(result.stdout), {
-          schemaVersion: 1,
-          command: "version",
-          ok: true,
-          data: { version },
-        });
+        try {
+          await Promise.all(workers);
+        } finally {
+          // After a failure the other workers still use the directory that is removed below.
+          await Promise.allSettled(workers);
+        }
       },
-      12,
+      1,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

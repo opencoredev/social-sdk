@@ -1,14 +1,18 @@
-// Runs the Node test suite in four processes. Each process loads its share of the test files once
-// instead of starting a fresh tsx process per file, so modules are transpiled four times, not once
-// per file. Output is printed per shard after it finishes, and the exit code fails if any shard
+// Runs the Node test suite in four processes, or in N with --shards=N. Each process loads its share of the test files once
+// instead of starting a fresh tsx process per file, so modules are transpiled once per process, not
+// once per file. Output is printed per shard after it finishes, and the exit code fails if any shard
 // fails, runs no tests, or has a test file that threw while loading.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const shards = 4;
+const [first = "", ...rest] = process.argv.slice(2);
 
-const files = process.argv.slice(2);
+const requested = /^--shards=([1-9])$/u.exec(first)?.[1];
+
+const shards = Number(requested ?? 4);
+
+const files = requested === undefined ? process.argv.slice(2) : rest;
 
 if (files.length === 0) {
   console.error("usage: node scripts/test-node.mjs <test files>");

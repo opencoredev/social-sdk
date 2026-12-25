@@ -40,7 +40,73 @@ export function decodeUtf8(bytes: Uint8Array): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
+/**
+ * True when every member of a freshly parsed document is JSON. `JSON.parse` returns a tree of plain
+ * objects and arrays, so this skips the cycle and prototype checks {@link isJsonValue} needs for
+ * caller values. A number too large for a double, such as `1e999`, still fails.
+ */
+function isParsedJson(value: unknown): value is JsonValue {
+  if (typeof value !== "object")
+    return typeof value === "string" || typeof value === "boolean" || Number.isFinite(value);
+
+  if (value === null) return true;
+
+  return Array.isArray(value) ? value.every(isParsedJson) : hasParsedMembers(value);
+}
+
+function hasParsedMembers<Value extends object>(value: Value): boolean {
+  for (const key in value) if (!isParsedJson(value[key])) return false;
+
+  return true;
+}
+
+function isDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+/**
+ * Whether valid JSON `text` holds a bare integer of 16 or more digits, the shortest that can exceed
+ * `MAX_SAFE_INTEGER`. A run that long covers at least one of any 16 consecutive positions, so most
+ * characters are never read. Digits inside a string can match too, which only costs time.
+ */
+function hasLongInteger(text: string): boolean {
+  for (let at = 15; at < text.length; at += 16) {
+    if (!isDigit(text.charCodeAt(at))) continue;
+    let start = at;
+
+    while (isDigit(text.charCodeAt(start - 1))) start -= 1;
+
+    while (isDigit(text.charCodeAt(at + 1))) at += 1;
+
+    // `charAt` is empty at either end of the text, where a number may also start or stop. A colon
+    // before a number follows a key, unlike one in a URN such as `urn:li:share:7123456789012345678`.
+    if (
+      at - start >= 15 &&
+      " \n\r\t,]}".includes(text.charAt(at + 1)) &&
+      (" \n\r\t,[-".includes(text.charAt(start - 1)) ||
+        (text.charAt(start - 1) === ":" && '" \n\r\t'.includes(text.charAt(start - 2))))
+    )
+      return true;
+  }
+
+  return false;
+}
+
 export function parseJson(text: string): JsonValue {
+  if (!hasLongInteger(text)) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+
+      if (isParsedJson(parsed)) return parsed;
+    } catch {
+      // The lossless path below decides what invalid text means and which error it throws.
+    }
+  }
+
+  return parseLosslessJson(text);
+}
+
+function parseLosslessJson(text: string): JsonValue {
   // Match quoted strings first so digits within strings are never rewritten.
   const lossless = text.replace(
     /"(?:[^"\\]|\\[\s\S])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/g,

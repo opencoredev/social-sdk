@@ -5,7 +5,7 @@ import { zernio } from "@opencoredev/social-sdk/cloud/zernio";
 import { postForMe } from "@opencoredev/social-sdk/cloud/post-for-me";
 import type { JsonValue } from "@opencoredev/social-sdk";
 import { createExampleHandler, type ExampleOptions } from "../src/app.js";
-import { openExampleDatabase } from "../src/storage.js";
+import { openTestDatabase } from "./database.js";
 
 const request = (path: string, value: JsonValue, headers: Record<string, string> = {}) =>
   new Request(`http://localhost:3030${path}`, {
@@ -21,7 +21,7 @@ const session = { principal: "user", tenantId: "tenant" };
 const membership = (_session: NonNullable<ExampleOptions["session"]>, id: string) => id === "a";
 
 test("Zernio event survives restart, uses saved delivery, quarantines unknown mapping and preserves removal reports", async () => {
-  const db = await openExampleDatabase();
+  const db = await openTestDatabase();
   let published = false;
   let writes = 0;
 
@@ -127,7 +127,7 @@ test("Zernio event survives restart, uses saved delivery, quarantines unknown ma
 });
 
 test("Post for Me result webhook resolves post_id without using result ID or payload tenant", async () => {
-  const db = await openExampleDatabase();
+  const db = await openTestDatabase();
   let allowed = true;
   let reads = 0;
 

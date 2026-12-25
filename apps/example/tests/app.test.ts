@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createExampleHandler } from "../src/app.js";
 import { mockBackend } from "@opencoredev/social-sdk/testing";
-import { openExampleDatabase } from "../src/storage.js";
+import { openTestDatabase } from "./database.js";
 import { SocialError, type JsonValue } from "@opencoredev/social-sdk";
 
 function request(path: string, value?: JsonValue, headers: Record<string, string> = {}) {
@@ -27,7 +27,8 @@ const publication = {
 
 test("selects server-authorized accounts, prepares and publishes under the actual backend name", async () => {
   const backend = mockBackend({ backendInstance: "demo" });
-  const { handle } = createExampleHandler({ backend, backendName: "demo" });
+  // No `database`, so the handler opens its own on the first request.
+  const { handle, close } = createExampleHandler({ backend, backendName: "demo" });
   const accounts = await (await handle(request("/api/accounts"))).json();
   assert.equal(accounts.accounts[0].ref.backend, "demo");
   assert.equal(
@@ -54,11 +55,13 @@ test("selects server-authorized accounts, prepares and publishes under the actua
     (await handle(request("/api/publish", { ...publication, text: "different intent" }))).status,
     409,
   );
+  await close();
 });
 
 test("rejects arbitrary accounts, missing intentional keys, malformed and oversized bodies before dispatch", async () => {
   const backend = mockBackend();
-  const { handle } = createExampleHandler({ backend });
+  const database = await openTestDatabase();
+  const { handle } = createExampleHandler({ backend, database });
   assert.equal(
     (await handle(request("/api/publish", { ...publication, accountIds: ["unauthorized"] })))
       .status,
@@ -102,10 +105,11 @@ test("rejects arbitrary accounts, missing intentional keys, malformed and oversi
     backend.testing.history().filter((entry) => entry.operation === "posts.publishTarget").length,
     0,
   );
+  await database.close();
 });
 
 test("keeps video processing durable and reconciles after handler reconstruction", async () => {
-  const db = await openExampleDatabase();
+  const db = await openTestDatabase();
   const backend = mockBackend({ scenario: "media-processing-then-success" });
   const first = createExampleHandler({ backend, database: db });
 
@@ -140,7 +144,7 @@ test("keeps video processing durable and reconciles after handler reconstruction
 });
 
 test("applies a verified pending event after restart, deduplicates and keeps terminal results", async () => {
-  const db = await openExampleDatabase();
+  const db = await openTestDatabase();
   const backend = mockBackend({ scenario: "media-processing-then-success" });
   const first = createExampleHandler({ backend, database: db });
   await first.handle(request("/api/publish", publication));
@@ -192,8 +196,11 @@ test("applies a verified pending event after restart, deduplicates and keeps ter
 });
 
 test("reports each mixed outcome, keeps metrics server-side and replies to a returned comment", async () => {
+  const database = await openTestDatabase();
+
   const { handle } = createExampleHandler({
     backend: mockBackend({ scenario: "mixed-success-failure" }),
+    database,
   });
 
   const result = await (
@@ -218,6 +225,7 @@ test("reports each mixed outcome, keeps metrics server-side and replies to a ret
 
   assert.equal(reply.status, 200);
   assert.match((await reply.json()).comment.commentId, /^mock-reply-/);
+  await database.close();
 });
 
 test("blocks cross-origin browser mutations before backend dispatch", async () => {
@@ -257,8 +265,7 @@ test("rejects unallowlisted hosts and origins before backend dispatch", async ()
 });
 
 test("maps SocialError codes to their HTTP status", async () => {
-  // Each PGlite open runs the migrations and takes over a second on CI, so the cases share one.
-  const db = await openExampleDatabase();
+  const db = await openTestDatabase();
 
   try {
     for (const [code, status] of [

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { it, mock } from "node:test";
 import {
@@ -391,7 +393,7 @@ it("cross-posts one local image through staging to Instagram and TikTok photo pu
 
 it("the real CLI validate command reports machine-readable media limits offline", async () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
-  const directory = await mkdtemp(`${root}tmp-track6-cli-`);
+  const directory = await mkdtemp(join(tmpdir(), "track6-cli-"));
 
   try {
     const request = (count: number) => ({

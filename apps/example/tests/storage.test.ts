@@ -10,6 +10,7 @@ import {
   PostgresIdempotencyStore,
   isStoredCredential,
 } from "../src/storage.js";
+import { openTestDatabase } from "./database.js";
 
 describe("durable example storage", () => {
   test("accepts only plaintext that matches StoredCredential", () => {
@@ -39,7 +40,7 @@ describe("durable example storage", () => {
   });
 
   test("encrypts credentials and supports CAS", async () => {
-    const { db, close } = await openExampleDatabase();
+    const { db, close } = await openTestDatabase();
     const store = new EncryptedPostgresCredentialStore(db, "test-only-key-from-environment");
 
     const first = await store.compareAndSet({
@@ -93,7 +94,7 @@ describe("durable example storage", () => {
     await close();
   });
   test("deduplicates idempotency and event delivery across calls", async () => {
-    const { db, close } = await openExampleDatabase();
+    const { db, close } = await openTestDatabase();
     const idempotency = new PostgresIdempotencyStore(db);
     const input = { scope: "tenant:publish", key: "one", fingerprint: "f", targetKeys: ["a"] };
     const first = await idempotency.claim(input);
@@ -109,7 +110,7 @@ describe("durable example storage", () => {
 });
 
 test("idempotency claims conflict on changed intent and keep saved outcomes", async () => {
-  const { db, close } = await openExampleDatabase();
+  const { db, close } = await openTestDatabase();
   const store = new PostgresIdempotencyStore(db);
   const input = { scope: "tenant", key: "intent", fingerprint: "f", targetKeys: ["a", "b"] };
   const claim = await store.claim(input);
@@ -145,7 +146,7 @@ test("idempotency claims conflict on changed intent and keep saved outcomes", as
 });
 
 test("the inbox returns pending events in arrival order, 100 at a time, and skips quarantine", async () => {
-  const { db, close } = await openExampleDatabase();
+  const { db, close } = await openTestDatabase();
   const inbox = new DrizzleEventInbox(db);
   assert.equal(await inbox.accept("quarantined", { n: -1 }, true), "accepted");
 
@@ -166,7 +167,7 @@ test("the inbox returns pending events in arrival order, 100 at a time, and skip
 });
 
 test("the inbox keeps provider payloads that contain NUL characters", async () => {
-  const { db, close } = await openExampleDatabase();
+  const { db, close } = await openTestDatabase();
   const inbox = new DrizzleEventInbox(db);
   assert.equal(await inbox.accept("nul", { text: "a\u0000b" }, false), "accepted");
   assert.deepEqual(
@@ -177,7 +178,7 @@ test("the inbox keeps provider payloads that contain NUL characters", async () =
 });
 
 test("credentials reject encrypted row swaps and event database errors remain failures", async () => {
-  const database = await openExampleDatabase();
+  const database = await openTestDatabase();
   const { db } = database;
   const store = new EncryptedPostgresCredentialStore(db, "test-key");
   await store.compareAndSet({
@@ -241,7 +242,7 @@ test("late reconciliation cannot overwrite a durable published result", async ()
   const { DrizzlePublicationStore } = await import("../src/storage.js");
   const { createSocial } = await import("@opencoredev/social-sdk");
   const { mockBackend } = await import("@opencoredev/social-sdk/testing");
-  const database = await openExampleDatabase();
+  const database = await openTestDatabase();
   const backend = mockBackend();
   const social = createSocial({ backend });
   const account = (await social.accounts.list()).items[0]!.ref;
@@ -265,7 +266,7 @@ test("a later native URL can enrich a published result without changing its post
   const { DrizzlePublicationStore } = await import("../src/storage.js");
   const { createSocial } = await import("@opencoredev/social-sdk");
   const { mockBackend } = await import("@opencoredev/social-sdk/testing");
-  const database = await openExampleDatabase();
+  const database = await openTestDatabase();
   const social = createSocial({ backend: mockBackend() });
   const account = (await social.accounts.list()).items[0]!.ref;
   const result = await social.posts.publish({ targets: [{ account }], content: { text: "hello" } });

@@ -127,6 +127,25 @@ function timestamp(value: JsonField): string | undefined {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
+/** The first usable time, formatting epoch `times` only when no field holds one as text. */
+function creationTime(fields: {
+  readonly texts: readonly JsonField[];
+  readonly times: readonly JsonField[];
+  readonly fallbacks: readonly JsonField[];
+}): string | undefined {
+  const text = fields.texts.find(isString);
+
+  if (text !== undefined) return text;
+
+  for (const time of fields.times) {
+    const formatted = timestamp(time);
+
+    if (formatted !== undefined) return formatted;
+  }
+
+  return fields.fallbacks.find(isString);
+}
+
 function normalizeRecord(row: JsonObject): NormalizedReadRecord {
   const snippet = record(row["snippet"]);
   const topComment = record(snippet["topLevelComment"]);
@@ -148,18 +167,18 @@ function normalizeRecord(row: JsonObject): NormalizedReadRecord {
     ? references.find((entry) => isJsonObject(entry) && entry["type"] === "replied_to")
     : undefined;
 
-  const fields = { ...row };
-
-  for (const key of [
-    "id",
-    "authorId",
-    "authorHandle",
-    "authorName",
-    "text",
-    "createdAt",
-    "parentId",
-  ])
-    delete fields[key];
+  // The spread reads each field of the caller's row once, in order. Rest syntax then drops the
+  // portable names; deleting them instead made every later read and spread of the record slow.
+  const {
+    id: _id,
+    authorId: _authorId,
+    authorHandle: _authorHandle,
+    authorName: _authorName,
+    text: _text,
+    createdAt: _createdAt,
+    parentId: _parentId,
+    ...fields
+  } = { ...row };
 
   return {
     ...fields,
@@ -218,20 +237,20 @@ function normalizeRecord(row: JsonObject): NormalizedReadRecord {
         lastMessage["message"],
         row["lastMessage"],
       ),
-      createdAt: firstString(
-        row["createdAt"],
-        row["created_at"],
-        row["createdTime"],
-        row["created_time"],
-        row["timestamp"],
-        row["publishedAt"],
-        content["createdAt"],
-        details["publishedAt"],
-        timestamp(created["time"]),
-        timestamp(row["created_timestamp"]),
-        lastMessage["createdAt"],
-        lastMessage["createdTime"],
-      ),
+      createdAt: creationTime({
+        texts: [
+          row["createdAt"],
+          row["created_at"],
+          row["createdTime"],
+          row["created_time"],
+          row["timestamp"],
+          row["publishedAt"],
+          content["createdAt"],
+          details["publishedAt"],
+        ],
+        times: [created["time"], row["created_timestamp"]],
+        fallbacks: [lastMessage["createdAt"], lastMessage["createdTime"]],
+      }),
       parentId: identifier(
         row["parentId"],
         row["parent_id"],
