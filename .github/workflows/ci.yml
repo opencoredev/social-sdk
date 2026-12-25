@@ -48,7 +48,9 @@ jobs:
           node-version: 22.12.0
           package-manager-cache: false
       - run: bun install --frozen-lockfile
-      - run: bun run release:ci
+      # The Lint and Node 24 jobs run some of these checks on this commit. The gate leaves those out
+      # and fails if their workflow no longer runs them.
+      - run: bun run release:ci --split-jobs
 
   node-24:
     name: Node 24 tests
@@ -67,3 +69,6 @@ jobs:
           package-manager-cache: false
       - run: bun install --frozen-lockfile
       - run: bun run test:node
+      # Runs here because this job finishes long before Offline verification.
+      - name: SDK Bun tests
+        run: bun run --cwd packages/social-sdk test

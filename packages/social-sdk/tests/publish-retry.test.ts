@@ -249,7 +249,8 @@ it("does not dispatch a retry after the shared deadline expires while waiting in
   assert.equal(result.outcomes[0]?.state, "failed");
 });
 
-it("enforces the shared deadline and recomputes remaining budget on the first queued publish attempt", async () => {
+it("enforces the shared deadline and recomputes remaining budget on the first queued publish attempt", async (t) => {
+  const delays = fakeClock(t);
   let nowMs = 1_000;
   let calls = 0;
   let receivedBudget: number | undefined;
@@ -306,12 +307,14 @@ it("enforces the shared deadline and recomputes remaining budget on the first qu
     retryBudget: { maxAttempts: 1, maxElapsedMs: 50 },
   });
 
-  await new Promise<void>((resolve) => setTimeout(resolve, 15));
+  // The publish waits in the queue under its 50 ms deadline, and 20 ms of that pass.
+  await until(() => delays.includes(50));
+  t.mock.timers.tick(20);
   nowMs = 1_020;
   releaseBlocker?.();
 
-  const published = await pending;
-  await blocker;
+  const published = await settled(pending);
+  await settled(blocker);
 
   assert.equal(calls, 1);
   assert.equal(receivedBudget, 30);
@@ -367,13 +370,17 @@ it("enforces the shared deadline and recomputes remaining budget on the first qu
   const blocker2 = social2.accounts.get(account);
   await secondGate;
 
-  const expired = await social2.posts.publish(request, {
+  const expiring = social2.posts.publish(request, {
     retry: { maxAttempts: 2 },
     retryBudget: { maxAttempts: 1, maxElapsedMs: 25 },
   });
 
+  await until(() => delays.includes(25));
+  t.mock.timers.tick(25);
+  const expired = await settled(expiring);
+
   releaseSecond?.();
-  await blocker2;
+  await settled(blocker2);
 
   assert.equal(expiredCalls, 0);
   assert.equal(expired.outcomes[0]?.state, "not-submitted");
