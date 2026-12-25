@@ -3,7 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { availableParallelism, constants, setPriority } from "node:os";
 import { resolve } from "node:path";
 import { isJsonValue } from "../packages/social-sdk/src/transport/json.js";
-import { isJsonObject } from "../packages/social-sdk/src/transport/validation.js";
+import type { JsonObject } from "../packages/social-sdk/src/core/types.js";
+import { isJsonArray, isJsonObject } from "../packages/social-sdk/src/transport/validation.js";
 
 const root = resolve(import.meta.dir, "..");
 
@@ -369,9 +370,27 @@ async function requireWorkspaceScripts(): Promise<void> {
     }
 }
 
+/** Whether a job in `workflow` runs `command` with no condition and without ignoring its failure. */
+async function alwaysRuns(workflow: string, command: string): Promise<boolean> {
+  const parsed: unknown = Bun.YAML.parse(await readFile(resolve(root, workflow), "utf8"));
+  const jobs = isJsonValue(parsed) && isJsonObject(parsed) ? parsed["jobs"] : undefined;
+  const binding = (part: JsonObject) => !("if" in part) && !("continue-on-error" in part);
+
+  return (
+    isJsonObject(jobs) &&
+    Object.values(jobs).some(
+      (job) =>
+        isJsonObject(job) &&
+        binding(job) &&
+        isJsonArray(job["steps"]) &&
+        job["steps"].some((step) => isJsonObject(step) && binding(step) && step["run"] === command),
+    )
+  );
+}
+
 /**
  * The steps for this run. CI passes --split-jobs to leave a check to the other required job that
- * runs it. That is refused when the job's workflow does not contain the check.
+ * runs it. That is refused when the job's workflow does not always run the check.
  */
 async function selectedSteps(): Promise<readonly Step[]> {
   if (!process.argv.includes("--split-jobs")) return steps;
@@ -385,10 +404,9 @@ async function selectedSteps(): Promise<readonly Step[]> {
     }
 
     const { workflow, run: command } = step.otherJob;
-    const lines = (await readFile(resolve(root, workflow), "utf8")).split("\n");
 
-    if (!lines.some((line) => line.trim().replace(/^- /, "") === `run: ${command}`))
-      throw new Error(`${workflow} must run "${command}" before this gate can leave it out`);
+    if (!(await alwaysRuns(workflow, command)))
+      throw new Error(`${workflow} must always run "${command}" before this gate can leave it out`);
 
     console.log(`[release-gate] ${step.label} runs in ${workflow}`);
   }

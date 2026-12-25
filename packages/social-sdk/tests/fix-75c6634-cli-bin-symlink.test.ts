@@ -83,11 +83,16 @@ it("the CLI runs under node when invoked through a bin symlink at any install pa
         const queue = batch.values();
 
         // Each case starts a Node process, so a few run at a time.
-        await Promise.all(
-          Array.from({ length: 4 }, async () => {
-            for (const installation of queue) await runsThroughLink(installation);
-          }),
-        );
+        const workers = Array.from({ length: 4 }, async () => {
+          for (const installation of queue) await runsThroughLink(installation);
+        });
+
+        try {
+          await Promise.all(workers);
+        } finally {
+          // After a failure the other workers still use the directory that is removed below.
+          await Promise.allSettled(workers);
+        }
       },
       1,
     );

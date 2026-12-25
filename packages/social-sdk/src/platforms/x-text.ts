@@ -69,6 +69,9 @@ const linkPatterns = new Map<string, RegExp>();
 
 const maxLinkPatterns = 100;
 
+/** Text with more domains than this shares one pattern with all of them, so it compiles once. */
+const maxListedDomains = 20;
+
 /** Folds case at least as widely as the `iu` flags do, such as the long s in `ſhop`. */
 function foldCase(text: string): string {
   return text.toUpperCase().toLowerCase();
@@ -108,12 +111,13 @@ function linkPatternFor(text: string): RegExp | undefined {
   if (topLevelDomains === undefined || (found.size === 0 && !punycode)) return undefined;
 
   const { names } = topLevelDomains;
+  const listsAll = found.size > maxListedDomains;
 
-  const domains = [...found]
-    .sort((left, right) => left - right)
-    .map((position) => names[position])
-    .concat(punycode ? "xn--[a-z0-9-]+" : [])
-    .join("|");
+  const listed = listsAll
+    ? names
+    : [...found].sort((left, right) => left - right).map((position) => names[position]);
+
+  const domains = [...listed, ...(listsAll || punycode ? ["xn--[a-z0-9-]+"] : [])].join("|");
 
   let pattern = linkPatterns.get(domains);
 

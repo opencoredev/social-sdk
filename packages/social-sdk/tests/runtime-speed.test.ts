@@ -3,6 +3,7 @@ import { it } from "node:test";
 import { normalizeComment } from "../src/core/projections.js";
 import type { JsonObject } from "../src/core/types.js";
 import { isValidXText, xWeightedLength } from "../src/platforms/x-text.js";
+import { xTopLevelDomains } from "../src/platforms/x-tlds.js";
 import { parseJson } from "../src/transport/json.js";
 import { exceedsGraphemes } from "../src/transport/validation.js";
 
@@ -55,6 +56,21 @@ it("X links are found by any listed top-level domain, in any case, and weigh 23"
     weighted: 23 + 23 + "see  and ".length,
     urls: 2,
   });
+});
+
+it("X links weigh the same in text with many different top-level domains", () => {
+  const domains = xTopLevelDomains.split(" ").filter((name) => /^[a-z]{2}$/u.test(name));
+
+  for (const count of [20, 21, 60]) {
+    const text = [...domains.slice(0, count).map((domain) => `a.${domain}`), "a.xn--p1ai"].join(
+      " ",
+    );
+
+    assert.deepEqual(xWeightedLength(text), {
+      weighted: 23 * (count + 1) + count,
+      urls: count + 1,
+    });
+  }
 });
 
 it("X text weighs one joined emoji as two characters", () => {

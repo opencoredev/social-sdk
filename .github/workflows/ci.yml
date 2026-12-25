@@ -49,8 +49,9 @@ jobs:
           package-manager-cache: false
       - run: bun install --frozen-lockfile
       # The Lint and Node 24 jobs run some of these checks on this commit. The gate leaves those out
-      # and fails if their workflow no longer runs them.
-      - run: bun run release:ci --split-jobs
+      # and fails if their workflow no longer runs them. A manual run starts only this workflow, so
+      # it runs every check here.
+      - run: bun run release:ci ${{ github.event_name != 'workflow_dispatch' && '--split-jobs' || '' }}
 
   node-24:
     name: Node 24 tests
